@@ -35,6 +35,20 @@ uv pip install -e ".[dev,test]"
 - `Related to #123`
 - `Issue: #123`
 
+## Remote 与推送规范
+
+仓库 remote 布局：
+
+- `origin`：`git@gitea.jiulu.ltd:narrativeos/narrative-operator-MinerU.git`（主远端，push/pull 默认目标）
+- `origin-github`：`git@github.com:narrativeos/narrative-operator-MinerU.git`（GitHub 镜像）
+- `upstream`：`git@github.com:opendatalab/MinerU.git`（只读上游）
+
+推送规则：
+
+- 日常 `git push` 只推送到 `origin`（gitea）。
+- `origin-github` **不自动同步**：仅在用户明确要求时才推送。
+- `upstream` 只用于 fetch/merge 上游更新，不推送。
+
 ## Import 规范
 
 mineru 模块内部子模块之间的引用统一使用 **relative import**，不使用 `import mineru.xxx` 形式的绝对导入。
