@@ -23,6 +23,16 @@ MinerU 4.0 在 macOS 上有两条推理路径：
 解析档位（tier）：`flash`（纯文本提取，无模型）、`basic`（小模型）、
 `standard` / `advanced`（小模型 + VLM）。
 
+## 桌面应用（推荐）
+
+`desktop/` 提供 Windows / macOS / Linux 三平台统一的 Tauri 桌面客户端，
+全部通过 V1 HTTP API 对接解析服务。API 可随桌面端一起启动（默认，桌面端
+自动完成 uv/venv/模型准备并监管 api-server；Apple Silicon 上使用 mlx 引擎），
+也可独立启动后在桌面端「连接设置」中切换为外部 API。构建与使用说明见
+`desktop/README.md`。
+
+以下为 API 独立启动方式。
+
 ## 第一步：安装 MinerU
 
 ```bash

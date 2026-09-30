@@ -4,6 +4,19 @@
 
 本文档用于快速在本地环境启动 MinerU（不使用容器），并使用一键脚本管理服务。
 
+## 0. 桌面应用（个人用户推荐）
+
+`desktop/` 提供 **Windows / macOS / Linux 三平台统一**的 Tauri 桌面客户端
+（`desktop/README.md`）。桌面端只通过 V1 HTTP API 对接解析服务，API 有两种
+运行方式：
+
+- **随桌面端启动（managed，默认）**：桌面端自动完成 uv/venv/模型准备，并监管
+  启动 `mineru-kit api-server`（及独立 vlm-server）。
+- **独立启动（external）**：用本文档的脚本 / CLI / Docker 自行启动 API，
+  桌面端在「连接设置」中切换到外部 API 并填写地址（如 `http://127.0.0.1:8401`）。
+
+下文为 API 独立启动（脚本 / CLI）方式。
+
 ## 1. 前置条件
 
 - 已在本机安装依赖（建议使用 uv 管理的 `.venv` 环境）
@@ -26,13 +39,26 @@ export MINERU_MODEL_SOURCE=huggingface   # 例如改用 Hugging Face
 
 ## 2. 一键启动脚本
 
-已提供脚本：`scripts/start_mineru_local.sh`
+已提供脚本：`scripts/start_mineru_local.sh`（macOS / Linux）
 
 查看帮助：
 
 ```bash
 bash scripts/start_mineru_local.sh --help
 ```
+
+### Windows
+
+Windows 个人用户推荐直接使用桌面应用（见上文「桌面应用」）。API 独立启动
+使用 PowerShell 移植版脚本 `scripts/start_mineru_local.ps1`，模式与
+环境变量一致，并内置 Windows 引擎映射（NVIDIA → lmdeploy；无 NVIDIA →
+llama.cpp 内联，`openai` 模式不可用）：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\start_mineru_local.ps1 gradio
+```
+
+完整说明见 [Windows 部署指南](docs/zh/usage/windows_setup.md)。
 
 支持模式（4.0 起统一通过 `mineru-kit` 子命令启动）：
 

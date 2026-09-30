@@ -25,6 +25,18 @@ MinerU 4.0 has two inference paths on macOS:
 Parsing tiers: `flash` (plain text extraction, no models), `basic` (small models),
 `standard` / `advanced` (small models + VLM).
 
+## Desktop App (Recommended)
+
+`desktop/` provides a unified Tauri desktop client for Windows / macOS / Linux
+that talks to the parsing service exclusively through the V1 HTTP API. The API
+can be started together with the desktop app (default — the app prepares
+uv/venv/models and supervises the api-server; Apple Silicon uses the mlx
+engine), or started standalone and then selected in the app's "Connection
+Settings" as an external API. See `desktop/README.md` for build and usage
+instructions.
+
+The rest of this guide covers starting the API standalone.
+
 ## Step 1: Install MinerU
 
 ```bash

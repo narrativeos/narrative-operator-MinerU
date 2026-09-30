@@ -1,0 +1,4 @@
+# 固定 Rust 工具链：services.rs 使用 std 的 pre_exec（旧名 preexec_fn 已移除），
+# 需要较新的 stable。CI 使用 dtolnay/rust-toolchain@stable 保持一致。
+[toolchain]
+channel = "1.93.0"
