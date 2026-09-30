@@ -47,25 +47,26 @@ export default function App() {
       setSetup(s);
       setPlatform(p);
       setConn(c);
-      if (s.phase === "running" || s.phase === "failed") {
-        unlisten = await onSetupProgress((event) => {
-          if (event.done) {
-            setSetup({
-              phase: event.error ? "failed" : "ready",
-              step: event.step,
-              detail: event.detail,
-              error: event.error,
-            });
-          } else {
-            setSetup((prev) => ({
-              phase: "running",
-              step: event.step,
-              detail: event.detail,
-              error: prev?.error ?? null,
-            }));
-          }
-        });
-      }
+      // 无条件注册进度监听：用户点击"开始准备"后，Rust 侧通过
+      // setup-progress 事件推送进度；若仅在初始 phase 为 running/failed
+      // 时注册，idle 状态下启动 setup 将收不到任何进度更新。
+      unlisten = await onSetupProgress((event) => {
+        if (event.done) {
+          setSetup({
+            phase: event.error ? "failed" : "ready",
+            step: event.step,
+            detail: event.detail,
+            error: event.error,
+          });
+        } else {
+          setSetup((prev) => ({
+            phase: "running",
+            step: event.step,
+            detail: event.detail,
+            error: prev?.error ?? null,
+          }));
+        }
+      });
     })();
     return () => unlisten?.();
   }, []);
@@ -199,10 +200,18 @@ export default function App() {
           setup={setup}
           platform={platform}
           onRunSetup={async () => {
+            // 立即进入 running 状态：禁用按钮并展示进度，避免重复点击。
+            setSetup({ phase: "running", step: "uv", detail: "checking uv...", error: null });
             try {
               await runSetup();
             } catch (e) {
-              setBanner(`setup failed: ${e instanceof Error ? e.message : String(e)}`);
+              const message = e instanceof Error ? e.message : String(e);
+              if (message.includes("already in progress")) {
+                // 已有 setup 在后台运行，其进度事件会持续驱动 UI，无需报错。
+                return;
+              }
+              setSetup({ phase: "failed", step: "uv", detail: "", error: message });
+              setBanner(`setup failed: ${message}`);
             }
           }}
         />

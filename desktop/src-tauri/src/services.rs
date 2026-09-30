@@ -2,8 +2,10 @@
 //!
 //! 只通过 `mineru-kit` 公开 CLI 启动服务，不导入任何 Python 私有模块。
 
+use std::io::{BufRead, BufReader};
 use std::net::TcpStream;
-use std::process::{Child, Command};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 #[cfg(unix)]
@@ -14,13 +16,40 @@ use serde::Serialize;
 use crate::platform::PlatformInfo;
 use crate::runtime::RuntimePaths;
 
+/// 服务日志环形缓冲，由监管线程与子进程输出读取线程共享。
+type LogBuffer = Arc<Mutex<Vec<String>>>;
+
+const LOG_LIMIT: usize = 500;
+
+fn append_log(logs: &LogBuffer, line: String) {
+    let mut guard = logs.lock().unwrap();
+    guard.push(line);
+    if guard.len() > LOG_LIMIT {
+        let drain = guard.len() - LOG_LIMIT;
+        guard.drain(..drain);
+    }
+}
+
 /// 启动服务子进程。
 ///
-/// Unix 上把子进程放入独立进程组（pgid == 子进程 pid），停止时整组清理，
-/// 避免 mineru-kit 派生的孙进程（uvicorn worker 等）残留占端口。
-fn spawn_service(program: &std::path::Path, args: &[&str], env: &[(&str, &str)]) -> Result<Child, String> {
+/// - cwd 显式设为运行时根目录：GUI 应用的 cwd 是 `/`（不可写），api-server 的
+///   `--upload-dir` 空值会被 click 按 cwd 做可写校验并直接退出。
+/// - 捕获 stdout/stderr 写入日志环形缓冲，进程异常退出时前端能看到真实报错。
+/// - Unix 上把子进程放入独立进程组（pgid == 子进程 pid），停止时整组清理，
+///   避免 mineru-kit 派生的孙进程（uvicorn worker 等）残留占端口。
+fn spawn_service(
+    program: &std::path::Path,
+    args: &[&str],
+    env: &[(&str, &str)],
+    cwd: &std::path::Path,
+    logs: &LogBuffer,
+) -> Result<Child, String> {
     let mut cmd = Command::new(program);
-    cmd.args(args).envs(env.iter().copied());
+    cmd.args(args)
+        .envs(env.iter().copied())
+        .current_dir(cwd)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     #[cfg(unix)]
     unsafe {
         // 注意：Rust 1.93+ 中方法名为 pre_exec（旧名 preexec_fn 已移除）。
@@ -29,7 +58,29 @@ fn spawn_service(program: &std::path::Path, args: &[&str], env: &[(&str, &str)])
             Ok(())
         });
     }
-    cmd.spawn().map_err(|e| format!("failed to spawn {:?}: {e}", program.file_name().unwrap_or_default()))
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("failed to spawn {:?}: {e}", program.file_name().unwrap_or_default()))?;
+    if let Some(stdout) = child.stdout.take() {
+        spawn_log_reader(stdout, logs.clone());
+    }
+    if let Some(stderr) = child.stderr.take() {
+        spawn_log_reader(stderr, logs.clone());
+    }
+    Ok(child)
+}
+
+/// 读取子进程输出流，逐行写入日志环形缓冲；流关闭（进程退出）后线程结束。
+fn spawn_log_reader(stream: impl std::io::Read + Send + 'static, logs: LogBuffer) {
+    std::thread::spawn(move || {
+        let reader = BufReader::new(stream);
+        for line in reader.lines() {
+            match line {
+                Ok(text) => append_log(&logs, text),
+                Err(_) => break,
+            }
+        }
+    });
 }
 
 /// 终止服务进程（含其派生的整个进程组）。
@@ -97,7 +148,7 @@ pub struct ServiceManager {
     api_port: Option<u16>,
     vlm_port: Option<u16>,
     /// 服务日志尾部（供前端展示）。
-    logs: Vec<String>,
+    logs: LogBuffer,
 }
 
 impl Default for ServiceManager {
@@ -107,7 +158,7 @@ impl Default for ServiceManager {
             vlm_proc: None,
             api_port: None,
             vlm_port: None,
-            logs: Vec::new(),
+            logs: Arc::new(Mutex::new(Vec::new())),
         }
     }
 }
@@ -118,15 +169,11 @@ impl ServiceManager {
     }
 
     fn push_log(&mut self, line: String) {
-        self.logs.push(line);
-        if self.logs.len() > 500 {
-            let drain = self.logs.len() - 500;
-            self.logs.drain(..drain);
-        }
+        append_log(&self.logs, line);
     }
 
     pub fn logs(&self) -> Vec<String> {
-        self.logs.clone()
+        self.logs.lock().unwrap().clone()
     }
 
     fn is_alive(proc: &mut Option<Child>) -> bool {
@@ -172,6 +219,8 @@ impl ServiceManager {
                     &port.to_string(),
                 ],
                 &[("MINERU_MODEL_SOURCE", "modelscope")],
+                &paths.base,
+                &self.logs,
             )?);
         }
 
@@ -190,7 +239,7 @@ impl ServiceManager {
         }
         let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
         self.push_log(format!("[start] api-server on :{api_port}"));
-        let api_proc = spawn_service(&paths.mineru_kit, &arg_refs, &[("MINERU_MODEL_SOURCE", "modelscope")])?;
+        let api_proc = spawn_service(&paths.mineru_kit, &arg_refs, &[("MINERU_MODEL_SOURCE", "modelscope")], &paths.base, &self.logs)?;
 
         self.vlm_proc = vlm_proc;
         self.api_proc = Some(api_proc);
@@ -218,7 +267,7 @@ impl ServiceManager {
             if !Self::is_alive(&mut self.api_proc) {
                 return Err(format!(
                     "api-server exited before becoming healthy; logs:\n{}",
-                    self.logs.join("\n")
+                    self.logs.lock().unwrap().join("\n")
                 ));
             }
             match client.get(format!("http://127.0.0.1:{port}/v1/health")).send() {

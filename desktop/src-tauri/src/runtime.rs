@@ -19,7 +19,7 @@ use crate::platform::PlatformInfo;
 /// 固定 uv 版本与发行物 SHA256（astral-sh/uv releases）。
 pub const UV_VERSION: &str = "0.7.16";
 const UV_SHA256_WINDOWS_X86_64: &str = "409d19c14a9b1ce83bf7331dbda89984802efb3a2fbf9ffdf149b22ab9cf2826";
-const UV_SHA256_MACOS_AARCH64: &str = "10c362f95353dc01345cb45f7ba2957d5e0b502fabfcad933e0bda2261dda158";
+const UV_SHA256_MACOS_AARCH64: &str = "a157919a2a615fac5de0fcef5120a63de7e6582fb6e0ae4428238af347ed1054";
 const UV_SHA256_MACOS_X86_64: &str = "414cb3c348b0482bc88fdabbc267973a11401e684a78fd471b2c4553fa8b6965";
 const UV_SHA256_LINUX_X86_64: &str = "c51f5dc9fd33e789992839d2957d6cfe0b6dce1cd7ec641740af456b12e9d468";
 const UV_SHA256_LINUX_AARCH64: &str = "4ff5b8542514b453073cad1dfba08db751ada21981b869c69a2ac29fd639b586";
@@ -177,12 +177,39 @@ fn which(name: &str) -> Option<PathBuf> {
         .find(|candidate| candidate.is_file())
 }
 
+/// 查找 uv：先 PATH，再常见安装位置。
+///
+/// 从 Dock/Finder 启动的 GUI 应用 PATH 极简（仅 /usr/bin:/bin 等），
+/// Homebrew（/opt/homebrew/bin）、~/.local/bin、~/.cargo/bin 中的 uv 不可见，
+/// 需要显式探测这些位置，避免重复下载。
+fn find_uv() -> Option<PathBuf> {
+    const UV_BIN: &str = if cfg!(windows) { "uv.exe" } else { "uv" };
+    if let Some(in_path) = which(UV_BIN) {
+        return Some(in_path);
+    }
+    let home = dirs::home_dir()?;
+    let mut candidates = vec![
+        home.join(".local").join("bin").join(UV_BIN),
+        home.join(".cargo").join("bin").join(UV_BIN),
+    ];
+    if cfg!(windows) {
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            candidates.push(PathBuf::from(local.clone()).join("uv").join(UV_BIN));
+            candidates.push(PathBuf::from(local).join("Microsoft").join("WinGet").join("Links").join(UV_BIN));
+        }
+    } else {
+        candidates.push(PathBuf::from("/opt/homebrew/bin").join(UV_BIN));
+        candidates.push(PathBuf::from("/usr/local/bin").join(UV_BIN));
+    }
+    candidates.into_iter().find(|c| c.is_file())
+}
+
 /// 确保 uv 可用：内置路径 → PATH → 固定版本下载（SHA256 校验）。
 pub fn ensure_uv(paths: &RuntimePaths, on_detail: &dyn Fn(String)) -> Result<PathBuf, String> {
     if paths.uv.exists() {
         return Ok(paths.uv.clone());
     }
-    if let Some(in_path) = which("uv") {
+    if let Some(in_path) = find_uv() {
         return Ok(in_path);
     }
 
