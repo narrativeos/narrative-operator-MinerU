@@ -41,6 +41,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.datastructures import State
+from starlette.middleware.cors import CORSMiddleware
 
 from ..config import VlmConfig
 from ..config import config as mineru_config
@@ -2635,6 +2636,12 @@ def create_app(
     FileStore(_upload_dir).install(application.state)
     JobStore(concurrency=concurrency, db_path=job_db_path or None).install(application.state)
     application.add_middleware(GZipMiddleware, minimum_size=1000)
+    application.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
 
     @application.exception_handler(ApiServerError)
     async def _api_server_error_handler(request: Request, exc: ApiServerError) -> JSONResponse:
