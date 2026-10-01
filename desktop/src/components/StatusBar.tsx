@@ -21,7 +21,7 @@ export default function StatusBar({ service, platform, connection, onStart, onSt
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
-  const localApiUrl = healthy && !isExternal ? `http://127.0.0.1:${service?.api_port ?? 8401}` : null;
+  const localApiUrl = !isExternal ? `http://127.0.0.1:${service?.api_port ?? 8401}` : null;
 
   const copyUrl = async (text: string) => {
     try {
