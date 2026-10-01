@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { marked } from "marked";
-import type { Job, V1Client } from "../api/v1";
+import { ARTIFACT_FILE_SUFFIX, type Job, type V1Client } from "../api/v1";
 import { saveArtifact } from "../lib/tauri";
 
 interface Props {
@@ -63,7 +63,11 @@ export default function Preview({ job, client, onBanner }: Props) {
   const handleSave = async (artifact: Artifact) => {
     if (!client) return;
     try {
-      const result = await client.downloadArtifact(artifact.file_id);
+      // 服务端未返回 Content-Disposition（旧版 api-server）时，按服务端命名约定
+      // `{源文件名}{格式后缀}` 兜底，保证保存的文件有正确后缀。
+      const suffix = ARTIFACT_FILE_SUFFIX[artifact.format];
+      const fallbackName = suffix ? `${file.name}${suffix}` : undefined;
+      const result = await client.downloadArtifact(artifact.file_id, fallbackName);
       const saved = await saveArtifact(result.name, result.bytes);
       if (saved) onBanner(`已保存：${saved}`);
     } catch (e) {

@@ -30,6 +30,19 @@ export interface OutputFileRef {
   bytes: number;
 }
 
+/** 产物格式 → 文件后缀（与 api-server `_run_job` 的产物命名约定一致）。 */
+export const ARTIFACT_FILE_SUFFIX: Record<string, string> = {
+  markdown: ".md",
+  middle_json: ".middle.json",
+  structured_content: ".structured_content.json",
+  layout_quality: ".layout_quality.json",
+  layout_pdf: ".layout.pdf",
+  html: ".html",
+  latex: ".tex",
+  docx: ".docx",
+  zip: ".zip",
+};
+
 export interface FileProgress {
   current_page: number;
   total_pages: number;
@@ -135,15 +148,15 @@ export class V1Client {
     return this.request("/v1/parse/jobs");
   }
 
-  /** 下载产物字节（Files API）。 */
-  async downloadArtifact(fileId: string): Promise<{ name: string; bytes: Uint8Array }> {
+  /** 下载产物字节（Files API）。无 Content-Disposition 时用 fallbackName 兜底。 */
+  async downloadArtifact(fileId: string, fallbackName?: string): Promise<{ name: string; bytes: Uint8Array }> {
     const resp = await fetch(`${this.baseUrl}/v1/files/${fileId}/content`);
     if (!resp.ok) {
       throw new V1ApiError(`http_${resp.status}`, `download failed: HTTP ${resp.status}`, resp.status);
     }
     const cd = resp.headers.get("Content-Disposition") ?? "";
     const match = /filename\*?=(?:UTF-8''|")?([^";]+)"?/i.exec(cd);
-    const name = match ? decodeURIComponent(match[1]) : `${fileId}.bin`;
+    const name = match ? decodeURIComponent(match[1]) : (fallbackName ?? `${fileId}.bin`);
     const bytes = new Uint8Array(await resp.arrayBuffer());
     return { name, bytes };
   }
