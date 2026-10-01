@@ -26,14 +26,15 @@ import time
 import zipfile
 from contextlib import asynccontextmanager
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Annotated, Any, AsyncIterator, Awaitable, Callable, Literal, NoReturn, TypedDict
-from urllib.parse import urlparse
+from typing import Annotated, Any, AsyncIterator, Awaitable, Callable, Literal, NoReturn, TypedDict, cast
+from urllib.parse import quote, urlparse
 
 import click
 import httpx
 import uvicorn
+import uvicorn.config
 from docvortex.assets import validate_image_sidecar_path
 from fastapi import APIRouter, Body, Depends, FastAPI, HTTPException, Path, Query, Request, Response, status
 from fastapi.exceptions import RequestValidationError
@@ -1156,7 +1157,7 @@ class _JobRecord:
     finished_at: str | None = None
     tier: Tier = _DEFAULT_API_SERVER_TIER
     output_formats: list[OutputFormat] = None  # type: ignore[assignment]
-    progress: JobProgress | None = None
+    progress: JobProgress = field(default_factory=JobProgress)
     files: list[JobFileResult] = None  # type: ignore[assignment]
     links: JobLinks | None = None
 
@@ -1165,8 +1166,6 @@ class _JobRecord:
             self.files = []
         if self.output_formats is None:
             self.output_formats = ["markdown"]
-        if self.progress is None:
-            self.progress = JobProgress()
 
     def to_dict(self) -> dict[str, Any]:
         """序列化为 JSON 可存储的 dict (供 SQLite 持久化)。"""
@@ -1194,7 +1193,7 @@ class _JobRecord:
             finished_at=d.get("finished_at"),
             tier=d["tier"],
             output_formats=d.get("output_formats") or ["markdown"],
-            progress=JobProgress(**d["progress"]) if d.get("progress") else None,
+            progress=JobProgress(**d["progress"]) if d.get("progress") else JobProgress(),
             files=[JobFileResult(**f) for f in d.get("files", [])],
             links=JobLinks(**d["links"]) if d.get("links") else None,
         )
@@ -1362,7 +1361,8 @@ class JobStore:
             status="queued",
             created_at=now,
             tier=req.tier,
-            output_formats=req.output_formats,
+            # create_job 路由已校验所有格式均在 _OUTPUT_FORMATS_LOCAL 内，此处收窄为 OutputFormat。
+            output_formats=cast("list[OutputFormat]", list(req.output_formats)),
             links=JobLinks(
                 self=f"/v1/parse/jobs/{job_id}",
                 cancel=f"/v1/parse/jobs/{job_id}",
@@ -2052,8 +2052,10 @@ async def get_file_content(
     store: FileStore = Depends(_get_store),
 ) -> Response:
     """Download parse-output content."""
+    rec = store.get_file(file_id)
     data = store.read_file_data(file_id)
-    return Response(content=data, media_type="application/octet-stream")
+    disposition = f"attachment; filename*=UTF-8''{quote(rec.filename)}"
+    return Response(content=data, media_type="application/octet-stream", headers={"Content-Disposition": disposition})
 
 
 @_router.delete(
@@ -2155,6 +2157,13 @@ async def create_job(
             )
     else:
         body.tier = body.tier or default_tier
+    if body.tier is None:
+        _raise_api_error(
+            500,
+            error_type="api_error",
+            code="internal_error",
+            message="Failed to resolve tier for parse job",
+        )
     runtime_options: dict[Tier, ParserRuntimeOptions] = request.app.state.tier_runtime_options
     runtime = runtime_options.get(body.tier)
     if runtime is None and can_default_to_flash:
