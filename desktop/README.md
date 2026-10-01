@@ -116,6 +116,12 @@ npx tauri dev
 
 ## 构建发布
 
+> ⚠️ **必须通过 `npx tauri build`（或 `build.sh` / `build.ps1`）产出发布包。**
+> 直接 `cargo build --release` 得到的二进制**没有嵌入前端**：Tauri 仅在
+> `custom-protocol` feature 启用时（由 tauri CLI 传入）才嵌入 `frontendDist`，
+> 否则运行时加载 `devUrl`（`http://localhost:1420`）。若 1420 端口被其他
+> 项目（如 TraceLink 的 vite dev server）占用，应用窗口会渲染出**别的项目的界面**。
+
 在**目标平台本机**执行（Tauri 不支持跨平台交叉编译）：
 
 ```powershell

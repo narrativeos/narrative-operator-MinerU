@@ -2,10 +2,12 @@
 //!
 //! 只通过 `mineru-kit` 公开 CLI 启动服务，不导入任何 Python 私有模块。
 
-use std::io::{BufRead, BufReader};
+use std::fs::File;
+use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 #[cfg(unix)]
@@ -18,15 +20,42 @@ use crate::runtime::RuntimePaths;
 
 /// 服务日志环形缓冲，由监管线程与子进程输出读取线程共享。
 type LogBuffer = Arc<Mutex<Vec<String>>>;
+/// 持久化日志文件句柄（共享）：前端缓冲丢失时仍可从磁盘排查真实报错。
+type LogSink = Arc<Mutex<Option<File>>>;
 
 const LOG_LIMIT: usize = 500;
 
-fn append_log(logs: &LogBuffer, line: String) {
-    let mut guard = logs.lock().unwrap();
-    guard.push(line);
-    if guard.len() > LOG_LIMIT {
-        let drain = guard.len() - LOG_LIMIT;
-        guard.drain(..drain);
+fn append_log(logs: &LogBuffer, sink: &LogSink, line: String) {
+    {
+        let mut guard = logs.lock().unwrap();
+        guard.push(line.clone());
+        if guard.len() > LOG_LIMIT {
+            let drain = guard.len() - LOG_LIMIT;
+            guard.drain(..drain);
+        }
+    }
+    if let Some(file) = sink.lock().unwrap().as_mut() {
+        let _ = writeln!(file, "{line}");
+    }
+}
+
+/// 服务子进程及其输出读取线程。
+struct ManagedProc {
+    child: Child,
+    readers: Vec<JoinHandle<()>>,
+}
+
+impl ManagedProc {
+    fn is_alive(&mut self) -> bool {
+        self.child.try_wait().map(|s| s.is_none()).unwrap_or(false)
+    }
+
+    /// 等待进程退出且输出读取线程收尾，确保日志缓冲/文件已写全。
+    fn wait_drained(&mut self) {
+        let _ = self.child.wait();
+        for handle in self.readers.drain(..) {
+            let _ = handle.join();
+        }
     }
 }
 
@@ -34,7 +63,7 @@ fn append_log(logs: &LogBuffer, line: String) {
 ///
 /// - cwd 显式设为运行时根目录：GUI 应用的 cwd 是 `/`（不可写），api-server 的
 ///   `--upload-dir` 空值会被 click 按 cwd 做可写校验并直接退出。
-/// - 捕获 stdout/stderr 写入日志环形缓冲，进程异常退出时前端能看到真实报错。
+/// - 捕获 stdout/stderr 写入日志环形缓冲与持久化文件，进程异常退出时前端能看到真实报错。
 /// - Unix 上把子进程放入独立进程组（pgid == 子进程 pid），停止时整组清理，
 ///   避免 mineru-kit 派生的孙进程（uvicorn worker 等）残留占端口。
 fn spawn_service(
@@ -43,7 +72,8 @@ fn spawn_service(
     env: &[(&str, &str)],
     cwd: &std::path::Path,
     logs: &LogBuffer,
-) -> Result<Child, String> {
+    sink: &LogSink,
+) -> Result<ManagedProc, String> {
     let mut cmd = Command::new(program);
     cmd.args(args)
         .envs(env.iter().copied())
@@ -61,31 +91,36 @@ fn spawn_service(
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("failed to spawn {:?}: {e}", program.file_name().unwrap_or_default()))?;
+    let mut readers = Vec::new();
     if let Some(stdout) = child.stdout.take() {
-        spawn_log_reader(stdout, logs.clone());
+        readers.push(spawn_log_reader(stdout, logs.clone(), sink.clone()));
     }
     if let Some(stderr) = child.stderr.take() {
-        spawn_log_reader(stderr, logs.clone());
+        readers.push(spawn_log_reader(stderr, logs.clone(), sink.clone()));
     }
-    Ok(child)
+    Ok(ManagedProc { child, readers })
 }
 
-/// 读取子进程输出流，逐行写入日志环形缓冲；流关闭（进程退出）后线程结束。
-fn spawn_log_reader(stream: impl std::io::Read + Send + 'static, logs: LogBuffer) {
+/// 读取子进程输出流，逐行写入日志环形缓冲与持久化文件；流关闭（进程退出）后线程结束。
+fn spawn_log_reader(
+    stream: impl std::io::Read + Send + 'static,
+    logs: LogBuffer,
+    sink: LogSink,
+) -> JoinHandle<()> {
     std::thread::spawn(move || {
         let reader = BufReader::new(stream);
         for line in reader.lines() {
             match line {
-                Ok(text) => append_log(&logs, text),
+                Ok(text) => append_log(&logs, &sink, text),
                 Err(_) => break,
             }
         }
-    });
+    })
 }
 
-/// 终止服务进程（含其派生的整个进程组）。
-fn kill_service(child: &mut Child) {
-    let pid = child.id();
+/// 终止服务进程（含其派生的整个进程组），并等待输出读取线程收尾。
+fn kill_service(proc: &mut ManagedProc) {
+    let pid = proc.child.id();
     #[cfg(unix)]
     {
         // 先 SIGTERM 整组，等待 3 秒，仍存活则 SIGKILL。
@@ -94,15 +129,15 @@ fn kill_service(child: &mut Child) {
         }
         let deadline = Instant::now() + Duration::from_secs(3);
         while Instant::now() < deadline {
-            if child.try_wait().ok().flatten().is_some() {
-                return;
+            if proc.child.try_wait().ok().flatten().is_some() {
+                break;
             }
             std::thread::sleep(Duration::from_millis(100));
         }
         unsafe {
             libc::kill(-(pid as i32), libc::SIGKILL);
         }
-        let _ = child.wait();
+        proc.wait_drained();
     }
     #[cfg(windows)]
     {
@@ -110,7 +145,7 @@ fn kill_service(child: &mut Child) {
         let _ = Command::new("taskkill")
             .args(["/PID", &pid.to_string(), "/T", "/F"])
             .output();
-        let _ = child.wait();
+        proc.wait_drained();
     }
 }
 
@@ -143,12 +178,14 @@ impl Default for ServiceStatus {
 }
 
 pub struct ServiceManager {
-    api_proc: Option<Child>,
-    vlm_proc: Option<Child>,
+    api_proc: Option<ManagedProc>,
+    vlm_proc: Option<ManagedProc>,
     api_port: Option<u16>,
     vlm_port: Option<u16>,
     /// 服务日志尾部（供前端展示）。
     logs: LogBuffer,
+    /// 持久化日志文件句柄（`<base>/logs/services.log`）。
+    sink: LogSink,
 }
 
 impl Default for ServiceManager {
@@ -159,6 +196,7 @@ impl Default for ServiceManager {
             api_port: None,
             vlm_port: None,
             logs: Arc::new(Mutex::new(Vec::new())),
+            sink: Arc::new(Mutex::new(None)),
         }
     }
 }
@@ -169,18 +207,11 @@ impl ServiceManager {
     }
 
     fn push_log(&mut self, line: String) {
-        append_log(&self.logs, line);
+        append_log(&self.logs, &self.sink, line);
     }
 
     pub fn logs(&self) -> Vec<String> {
         self.logs.lock().unwrap().clone()
-    }
-
-    fn is_alive(proc: &mut Option<Child>) -> bool {
-        match proc {
-            Some(child) => child.try_wait().map(|s| s.is_none()).unwrap_or(false),
-            None => false,
-        }
     }
 
     /// 从起始端口向后扫描，返回第一个未被占用的端口。
@@ -200,8 +231,19 @@ impl ServiceManager {
             return Err("services already running".into());
         }
 
+        // 打开持久化日志文件（追加模式），本次启动的所有输出落盘。
+        let log_dir = paths.base.join("logs");
+        let _ = std::fs::create_dir_all(&log_dir);
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log_dir.join("services.log"))
+            .ok();
+        *self.sink.lock().unwrap() = file;
+        self.push_log(format!("[session] start attempt, cwd={}", paths.base.display()));
+
         let mut vlm_port: Option<u16> = None;
-        let mut vlm_proc: Option<Child> = None;
+        let mut vlm_proc: Option<ManagedProc> = None;
 
         if platform.needs_standalone_vlm() {
             vlm_port = Some(Self::pick_port(VLM_PORT_START).ok_or_else(|| "no free port for vlm-server".to_string())?);
@@ -221,6 +263,7 @@ impl ServiceManager {
                 &[("MINERU_MODEL_SOURCE", "modelscope")],
                 &paths.base,
                 &self.logs,
+                &self.sink,
             )?);
         }
 
@@ -239,7 +282,8 @@ impl ServiceManager {
         }
         let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
         self.push_log(format!("[start] api-server on :{api_port}"));
-        let api_proc = spawn_service(&paths.mineru_kit, &arg_refs, &[("MINERU_MODEL_SOURCE", "modelscope")], &paths.base, &self.logs)?;
+        let api_proc =
+            spawn_service(&paths.mineru_kit, &arg_refs, &[("MINERU_MODEL_SOURCE", "modelscope")], &paths.base, &self.logs, &self.sink)?;
 
         self.vlm_proc = vlm_proc;
         self.api_proc = Some(api_proc);
@@ -264,7 +308,12 @@ impl ServiceManager {
             .build()
             .map_err(|e| e.to_string())?;
         loop {
-            if !Self::is_alive(&mut self.api_proc) {
+            let alive = self.api_proc.as_mut().is_some_and(|p| p.is_alive());
+            if !alive {
+                // 等待进程退出且输出读取线程收尾，确保日志完整后再上报。
+                if let Some(proc) = self.api_proc.as_mut() {
+                    proc.wait_drained();
+                }
                 return Err(format!(
                     "api-server exited before becoming healthy; logs:\n{}",
                     self.logs.lock().unwrap().join("\n")
@@ -318,7 +367,7 @@ impl ServiceManager {
     }
 
     pub fn status(&mut self, platform: &PlatformInfo) -> ServiceStatus {
-        let running = Self::is_alive(&mut self.api_proc);
+        let running = self.api_proc.as_mut().is_some_and(|p| p.is_alive());
         let mut status = ServiceStatus {
             running,
             healthy: false,
@@ -349,6 +398,27 @@ impl ServiceManager {
             }
         }
         status
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 复现桌面端监管启动（需要本机运行时已准备完成）。
+    ///
+    /// 在 GUI 类似环境（cwd=/、最小 PATH）下运行测试二进制可复现
+    /// Dock 启动场景：`cd / && env -i HOME=$HOME PATH=/usr/bin:/bin <test-binary> --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn start_services_repro() {
+        let paths = RuntimePaths::new(None);
+        let platform = PlatformInfo::detect();
+        let mut mgr = ServiceManager::new();
+        let result = mgr.start(&paths, &platform);
+        eprintln!("RESULT: {result:?}");
+        mgr.stop();
+        assert!(result.is_ok(), "start failed: {:?}", result.err());
     }
 }
 
