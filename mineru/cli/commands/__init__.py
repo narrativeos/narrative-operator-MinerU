@@ -13,6 +13,7 @@ from . import (
     server,
     show,
     telemetry,
+    translate,
     usage,
     watch,
 )
@@ -30,6 +31,7 @@ __all__ = [
     "server",
     "show",
     "telemetry",
+    "translate",
     "usage",
     "watch",
 ]

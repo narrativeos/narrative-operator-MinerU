@@ -555,6 +555,55 @@ class DoclibConfig(BaseModel):
         return self.tcp.enabled
 
 
+class TranslateConfig(BaseModel):
+    """OpenAI-compatible 文档翻译配置。
+
+    连接参数留空时翻译功能不可用，实际发起翻译前调用
+    :meth:`require_credentials` 会给出明确错误；配置加载阶段不强制校验，
+    避免未使用翻译的用户被连接参数阻塞。
+    """
+
+    lang_in: str = "auto"
+    lang_out: str = "zh"
+    api_key: str = Field(default="", repr=False)
+    base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    model: str = "qwen3.5-plus"
+    temperature: float = Field(default=0.3, ge=0.0, le=2.0)
+    max_concurrency: int = Field(default=8, ge=1)
+    cache_path: str | None = None
+    prompt: str | None = None
+
+    @field_validator("max_concurrency", mode="before")
+    @classmethod
+    def _reject_boolean_max_concurrency(cls, value: object) -> object:
+        """拒绝被 Python 视作整数的布尔并发数，同时保留环境变量字符串转换。"""
+        if isinstance(value, bool):
+            raise ValueError("translate.max_concurrency must be a positive integer")
+        return value
+
+    @field_validator("lang_in", "lang_out")
+    @classmethod
+    def _normalize_language(cls, value: str) -> str:
+        normalized = value.strip().lower()
+        if not normalized:
+            raise ValueError("translate language must not be empty")
+        return normalized
+
+    @property
+    def resolved_cache_path(self) -> str:
+        """缓存文件路径；未显式配置时落在 MINERU_HOME 下。"""
+        if self.cache_path:
+            return self.cache_path
+        return os.path.join(_mineru_home(), "translate_cache.sqlite")
+
+    def require_credentials(self) -> None:
+        """实际发起翻译前校验连接参数，缺失时抛出带参数定位的错误。"""
+        for field_name in ("api_key", "base_url", "model"):
+            value = getattr(self, field_name)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"translate.{field_name} must be a non-empty string to translate documents")
+
+
 class Config(BaseModel):
     """Top-level MinerU startup configuration."""
 
@@ -562,6 +611,7 @@ class Config(BaseModel):
     doclib: DoclibConfig = Field(default_factory=DoclibConfig)
     render: RenderConfig = Field(default_factory=RenderConfig)
     llm_aided: LLMAidedConfig = Field(default_factory=LLMAidedConfig)
+    translate: TranslateConfig = Field(default_factory=TranslateConfig)
     model: ModelConfig = Field(default_factory=ModelConfig)
 
 
@@ -592,6 +642,7 @@ __all__ = [
     "LatexDelimitersConfig",
     "RenderConfig",
     "TCPConfig",
+    "TranslateConfig",
     "LogConfig",
     "SQLiteConfig",
     "UDSConfig",

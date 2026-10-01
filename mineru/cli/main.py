@@ -16,6 +16,7 @@ from .commands.parse import parse_cmd
 from .commands.read import read_cmd
 from .commands.scan import scan_cmd
 from .commands.search import find_cmd, search_cmd
+from .commands.translate import translate_cmd
 from .telemetry import prepare_cli_telemetry
 from .version_command import show_version, version_cmd
 
@@ -33,6 +34,7 @@ TOP_LEVEL_COMMAND_ORDER = [
     "list",
     "show",
     "telemetry",
+    "translate",
     "server",
     "config",
     "invalidate",
@@ -87,6 +89,7 @@ app.add_typer(show.app, name="show")
 app.add_typer(telemetry.app, name="telemetry")
 app.add_typer(server.app, name="server")
 app.add_typer(config.app, name="config")
+app.command("translate", help=t("Translate a document or middle_json.json into a target language."))(translate_cmd)
 app.command("invalidate", help=t("Mark done parse results as superseded."))(invalidate_cmd)
 app.command("forget")(forget_cmd)
 app.add_typer(cleanup.app, name="cleanup")

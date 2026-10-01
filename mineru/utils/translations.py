@@ -37,6 +37,7 @@ ZH_MESSAGES: dict[str, str] = {
     "Search filenames only (not document content).": "仅搜索文件名(不搜索文档内容)。",
     "Show Remote API usage and limits.": "显示 Remote API 用量与限额。",
     "Mark done parse results as superseded.": "将已完成的解析结果标记为已作废。",
+    "Translate a document or middle_json.json into a target language.": "将文档或 middle_json.json 翻译为目标语言。",
     # ----------------------------------------------------------------- parse
     "Path to the document file": "文档文件路径",
     "Parse tier: flash, basic, standard, advanced (default: server decides)": (
@@ -63,6 +64,20 @@ ZH_MESSAGES: dict[str, str] = {
     "Parse ID": "解析任务 ID",
     "Parse IDs": "解析任务 ID",
     "{label}: {ids}": "{label}: {ids}",
+    # ---------------------------------------------------------------- translate
+    "Document file or a middle_json.json to translate": "要翻译的文档文件或 middle_json.json",
+    "Target language (default: config translate.lang_out)": "目标语言(默认取配置 translate.lang_out)",
+    "Source language hint; 'auto' detects (default: auto)": "源语言提示;'auto' 自动检测(默认 auto)",
+    "Parse tier for document input: flash, basic, standard, advanced": "文档输入的解析档位: flash、basic、standard、advanced",
+    "PDF pages for document input: '1-5,8,r3-r1' or 'all'": "文档输入的 PDF 页码: '1-5,8,r3-r1' 或 'all'",
+    "Output directory (default: <name>.translated/ next to input)": "输出目录(默认在输入文件旁的 <name>.translated/)",
+    "Skip the translated PDF output": "跳过翻译后的 PDF 输出",
+    "Failed to read middle JSON: {error}": "读取 middle JSON 失败: {error}",
+    "  Translating {done}/{total} units...": "  正在翻译 {done}/{total} 个单元…",
+    "Translated {translated}/{total} units ({hits} cache hits, {failed} failed, {fallbacks} fallbacks) in {seconds}s.": (
+        "已翻译 {translated}/{total} 个单元(命中缓存 {hits},失败 {failed},回退 {fallbacks}),耗时 {seconds} 秒。"
+    ),
+    "Written to {path}:": "已写入 {path}:",
     # ------------------------------------------------------------------ read
     "Doclib locator, e.g. doc:ab12cd3/tier:basic/page:4": "doclib 定位符,如 doc:ab12cd3/tier:basic/page:4",
     "Read N pages/blocks before and after the locator": "在定位符前后各读取 N 页/块",

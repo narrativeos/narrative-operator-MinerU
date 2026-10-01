@@ -152,6 +152,7 @@ def test_root_commands_keep_product_order() -> None:
         "list",
         "show",
         "telemetry",
+        "translate",
         "server",
         "config",
         "invalidate",
