@@ -19,6 +19,27 @@ export default function StatusBar({ service, platform, connection, onStart, onSt
   const [url, setUrl] = useState(connection?.external_url ?? "");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+
+  const localApiUrl = healthy && !isExternal ? `http://127.0.0.1:${service?.api_port ?? 8401}` : null;
+
+  const copyUrl = async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch {
+      // fallback
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      document.body.removeChild(ta);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    }
+  };
 
   const openSettings = () => {
     setMode(connection?.mode ?? "managed");
@@ -102,6 +123,20 @@ export default function StatusBar({ service, platform, connection, onStart, onSt
               />
               外部 API（独立启动）
             </label>
+            {mode === "managed" && localApiUrl && (
+              <div className="api-endpoint">
+                <span className="api-endpoint-label">API 地址</span>
+                <code className="api-endpoint-url">{localApiUrl}</code>
+                <button className="btn tiny" onClick={() => void copyUrl(localApiUrl)}>
+                  {copied ? "✓ 已复制" : "复制"}
+                </button>
+              </div>
+            )}
+            {mode === "managed" && !localApiUrl && (
+              <p className="modal-hint" style={{ marginTop: 8 }}>
+                服务启动后将显示 API 地址。
+              </p>
+            )}
             {mode === "external" && (
               <input
                 className="url-input"
