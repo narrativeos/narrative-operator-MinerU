@@ -61,39 +61,24 @@ def _validate_server_port(value: int) -> int:
     return value
 
 
-def webui_cmd(
-    api_url: str | None = typer.Option(None, "--api-url", help=t("External MinerU V1 API base URL")),
-    api_key: str | None = typer.Option(None, "--api-key", help=t("Bearer API key; falls back to MINERU_API_KEY")),
-    server_name: str = typer.Option("127.0.0.1", "--server-name", help=t("Web UI bind host")),
-    server_port: int | None = typer.Option(
-        None, "--server-port", help=t("Web UI bind port; omitted: auto-select from 7860 or GRADIO_SERVER_PORT")
-    ),
-    output_dir: str = typer.Option("./output", "--output-dir", help=t("Directory for Web UI artifacts")),
-    max_pages: int | None = typer.Option(
-        None, "--max-pages", help=t("Maximum pages per non-Flash PDF conversion; omitted: unlimited")
-    ),
-    enable_example: bool = typer.Option(True, "--enable-example/--no-enable-example", help=t("Show local examples")),
-    enable_api: bool = typer.Option(True, "--enable-api/--no-enable-api", help=t("Expose the Gradio event API")),
-    latex_delimiters_type: Literal["a", "b", "all"] = typer.Option(
-        "all", "--latex-delimiters-type", help=t("LaTeX delimiters used by the Markdown preview")
-    ),
-    api_server_tier: str = typer.Option(
-        "standard", "--api-server-tier", "--tier", help=t("Managed API server capability tier")
-    ),
-    api_server_concurrency: int = typer.Option(
-        1, "--api-server-concurrency", "--concurrency", help=t("Managed server job concurrency")
-    ),
-    api_server_language: str = typer.Option("ch", "--api-server-language", "--language", help=t("Managed server OCR language")),
-    api_server_disable_image_analysis: bool = typer.Option(
-        False,
-        "--api-server-disable-image-analysis/--disable-image-analysis",
-        help=t("Disable managed server image analysis"),
-    ),
-    api_server_preload_models: bool = typer.Option(
-        False, "--api-server-preload-models/--preload-models", help=t("Preload managed server models")
-    ),
+def launch_webui(
+    *,
+    api_url: str | None = None,
+    api_key: str | None = None,
+    server_name: str = "127.0.0.1",
+    server_port: int | None = None,
+    output_dir: str = "./output",
+    max_pages: int | None = None,
+    enable_example: bool = True,
+    enable_api: bool = True,
+    latex_delimiters_type: Literal["a", "b", "all"] = "all",
+    api_server_tier: str = "standard",
+    api_server_concurrency: int = 1,
+    api_server_language: str = "ch",
+    api_server_disable_image_analysis: bool = False,
+    api_server_preload_models: bool = False,
 ) -> None:
-    """启动基于 MinerU V1 API 的 Gradio 文档解析界面。"""
+    """启动基于 MinerU V1 API 的 Gradio 文档解析界面（核心逻辑，可直接调用）。"""
     _require_gradio_dependencies()
     if server_port is not None:
         _validate_server_port(server_port)
@@ -130,6 +115,57 @@ def webui_cmd(
         exit_with_message("gradio_start_failed", str(exc))
 
 
+def webui_cmd(
+    api_url: str | None = typer.Option(None, "--api-url", help=t("External MinerU V1 API base URL")),
+    api_key: str | None = typer.Option(None, "--api-key", help=t("Bearer API key; falls back to MINERU_API_KEY")),
+    server_name: str = typer.Option("127.0.0.1", "--server-name", help=t("Web UI bind host")),
+    server_port: int | None = typer.Option(
+        None, "--server-port", help=t("Web UI bind port; omitted: auto-select from 7860 or GRADIO_SERVER_PORT")
+    ),
+    output_dir: str = typer.Option("./output", "--output-dir", help=t("Directory for Web UI artifacts")),
+    max_pages: int | None = typer.Option(
+        None, "--max-pages", help=t("Maximum pages per non-Flash PDF conversion; omitted: unlimited")
+    ),
+    enable_example: bool = typer.Option(True, "--enable-example/--no-enable-example", help=t("Show local examples")),
+    enable_api: bool = typer.Option(True, "--enable-api/--no-enable-api", help=t("Expose the Gradio event API")),
+    latex_delimiters_type: Literal["a", "b", "all"] = typer.Option(
+        "all", "--latex-delimiters-type", help=t("LaTeX delimiters used by the Markdown preview")
+    ),
+    api_server_tier: str = typer.Option(
+        "standard", "--api-server-tier", "--tier", help=t("Managed API server capability tier")
+    ),
+    api_server_concurrency: int = typer.Option(
+        1, "--api-server-concurrency", "--concurrency", help=t("Managed server job concurrency")
+    ),
+    api_server_language: str = typer.Option("ch", "--api-server-language", "--language", help=t("Managed server OCR language")),
+    api_server_disable_image_analysis: bool = typer.Option(
+        False,
+        "--api-server-disable-image-analysis/--disable-image-analysis",
+        help=t("Disable managed server image analysis"),
+    ),
+    api_server_preload_models: bool = typer.Option(
+        False, "--api-server-preload-models/--preload-models", help=t("Preload managed server models")
+    ),
+) -> None:
+    """启动基于 MinerU V1 API 的 Gradio 文档解析界面。"""
+    launch_webui(
+        api_url=api_url,
+        api_key=api_key,
+        server_name=server_name,
+        server_port=server_port,
+        output_dir=output_dir,
+        max_pages=max_pages,
+        enable_example=enable_example,
+        enable_api=enable_api,
+        latex_delimiters_type=latex_delimiters_type,
+        api_server_tier=api_server_tier,
+        api_server_concurrency=api_server_concurrency,
+        api_server_language=api_server_language,
+        api_server_disable_image_analysis=api_server_disable_image_analysis,
+        api_server_preload_models=api_server_preload_models,
+    )
+
+
 def main() -> None:
     """以独立 console script 运行Web UI 命令。"""
     configure_standard_streams()
@@ -139,4 +175,4 @@ def main() -> None:
     app()
 
 
-__all__ = ["webui_cmd", "main"]
+__all__ = ["launch_webui", "webui_cmd", "main"]
