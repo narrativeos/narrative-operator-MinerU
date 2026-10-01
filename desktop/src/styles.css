@@ -62,13 +62,12 @@ body {
   flex-direction: column;
   gap: 12px;
   min-height: 0;
-  overflow-y: auto;
+  overflow: hidden;
 }
 
 .right {
-  display: grid;
-  grid-template-rows: minmax(120px, 35%) 1fr;
-  gap: 12px;
+  display: flex;
+  flex-direction: column;
   min-height: 0;
 }
 
@@ -352,6 +351,7 @@ body {
 /* ── 任务列表 ───────────────────────────────────────── */
 
 .joblist {
+  flex: 1;
   overflow-y: auto;
   display: flex;
   flex-direction: column;

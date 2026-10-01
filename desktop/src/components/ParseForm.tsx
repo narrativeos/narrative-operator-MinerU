@@ -4,7 +4,6 @@ import type { OcrMode, TierInfo } from "../api/v1";
 export interface ParseOptions {
   tier: string | null;
   ocrMode: OcrMode;
-  outputFormats: string[];
   pageRange: string;
 }
 
@@ -15,12 +14,9 @@ interface Props {
   onSubmit: (opts: ParseOptions) => void;
 }
 
-const DEFAULT_FORMATS = ["markdown", "middle_json", "zip"];
-
 export default function ParseForm({ tiers, files, disabled, onSubmit }: Props) {
   const [tier, setTier] = useState<string>("standard");
   const [ocrMode, setOcrMode] = useState<OcrMode>("auto");
-  const [formats, setFormats] = useState<string[]>(DEFAULT_FORMATS);
   const [pageRange, setPageRange] = useState<string>("");
   const [submitting, setSubmitting] = useState(false);
 
@@ -32,12 +28,6 @@ export default function ParseForm({ tiers, files, disabled, onSubmit }: Props) {
   }, [tiers, tier]);
 
   const hasPdf = files.some((f) => f.toLowerCase().endsWith(".pdf"));
-
-  const toggleFormat = (fmt: string) => {
-    setFormats((prev) =>
-      prev.includes(fmt) ? prev.filter((f) => f !== fmt) : [...prev, fmt],
-    );
-  };
 
   return (
     <div className="parse-form">
@@ -65,23 +55,6 @@ export default function ParseForm({ tiers, files, disabled, onSubmit }: Props) {
         </select>
       </div>
 
-      <div className="field">
-        <label>输出格式</label>
-        <div className="checkboxes">
-          {["markdown", "middle_json", "zip"].map((fmt) => (
-            <label key={fmt} className="checkbox">
-              <input
-                type="checkbox"
-                checked={formats.includes(fmt)}
-                onChange={() => toggleFormat(fmt)}
-                disabled={disabled}
-              />
-              {fmt}
-            </label>
-          ))}
-        </div>
-      </div>
-
       {hasPdf && (
         <div className="field">
           <label>页范围（PDF，可选）</label>
@@ -97,11 +70,11 @@ export default function ParseForm({ tiers, files, disabled, onSubmit }: Props) {
 
       <button
         className="btn primary"
-        disabled={disabled || files.length === 0 || submitting || formats.length === 0}
+        disabled={disabled || files.length === 0 || submitting}
         onClick={async () => {
           setSubmitting(true);
           try {
-            onSubmit({ tier: tier || null, ocrMode, outputFormats: formats, pageRange });
+            onSubmit({ tier: tier || null, ocrMode, pageRange });
           } finally {
             setSubmitting(false);
           }

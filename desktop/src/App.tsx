@@ -234,7 +234,7 @@ export default function App() {
                     })),
                     tier: opts.tier,
                     ocr_mode: opts.ocrMode,
-                    output_formats: opts.outputFormats,
+                    output_formats: ["markdown", "middle_json", "zip"],
                   });
                   setJobs((prev) => [job, ...prev]);
                   setSelectedJobId(job.job_id);
@@ -244,8 +244,6 @@ export default function App() {
                 }
               }}
             />
-          </div>
-          <div className="right">
             <JobList
               jobs={jobs}
               selectedJobId={selectedJobId}
@@ -262,6 +260,8 @@ export default function App() {
                 }
               }}
             />
+          </div>
+          <div className="right">
             <Preview job={selectedJob} client={clientRef.current} onBanner={setBanner} />
           </div>
           <StatusBar
