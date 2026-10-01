@@ -46,7 +46,7 @@ pub fn run() {
                     }
                     "stop-services" => {
                         let state = app.state::<AppState>();
-                        state.services.lock().unwrap().stop();
+                        state.services.lock().unwrap().stop(&state.paths);
                     }
                     "quit" => app.exit(0),
                     _ => {}
@@ -74,7 +74,7 @@ pub fn run() {
             RunEvent::Exit => {
                 // 退出时清理本地服务进程。
                 if let Some(state) = app.try_state::<AppState>() {
-                    state.services.lock().unwrap().stop();
+                    state.services.lock().unwrap().stop(&state.paths);
                 }
             }
             _ => {}

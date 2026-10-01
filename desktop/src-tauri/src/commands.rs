@@ -196,7 +196,7 @@ pub fn start_services(state: State<'_, AppState>) -> Result<ServiceStatus, Strin
 
 #[tauri::command]
 pub fn stop_services(state: State<'_, AppState>) -> Result<(), String> {
-    state.services.lock().unwrap().stop();
+    state.services.lock().unwrap().stop(&state.paths);
     Ok(())
 }
 
