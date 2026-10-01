@@ -202,9 +202,9 @@ pub fn stop_services(state: State<'_, AppState>) -> Result<(), String> {
 
 /// 打开文件选择对话框，返回选中的本地文件路径。
 #[tauri::command]
-pub fn pick_files(app: AppHandle) -> Result<Vec<String>, String> {
-    let paths = app
-        .dialog()
+pub async fn pick_files(app: AppHandle) -> Result<Vec<String>, String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.dialog()
         .file()
         .add_filter(
             "Documents",
@@ -213,7 +213,13 @@ pub fn pick_files(app: AppHandle) -> Result<Vec<String>, String> {
                 "png", "jpg", "jpeg", "tiff", "webp",
             ],
         )
-        .blocking_pick_files();
+        .pick_files(move |paths| {
+            let _ = tx.send(paths);
+        });
+    let paths = tauri::async_runtime::spawn_blocking(move || rx.recv())
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
     Ok(match paths {
         Some(selected) => selected
             .into_iter()
@@ -225,13 +231,18 @@ pub fn pick_files(app: AppHandle) -> Result<Vec<String>, String> {
 
 /// 保存产物字节到用户选择的位置，返回最终路径。
 #[tauri::command]
-pub fn save_artifact(app: AppHandle, filename: String, bytes: Vec<u8>) -> Result<String, String> {
-    let file_path = app
-        .dialog()
+pub async fn save_artifact(app: AppHandle, filename: String, bytes: Vec<u8>) -> Result<String, String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.dialog()
         .file()
         .set_file_name(&filename)
-        .blocking_save_file();
-    let path = file_path
+        .save_file(move |path| {
+            let _ = tx.send(path);
+        });
+    let path = tauri::async_runtime::spawn_blocking(move || rx.recv())
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?
         .ok_or_else(|| "save canceled".to_string())?
         .into_path()
         .map_err(|e| format!("invalid save path: {e:?}"))?;
