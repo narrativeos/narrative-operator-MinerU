@@ -82,6 +82,51 @@
       "options": {
         "cwd": "${workspaceFolder}"
       }
+    },
+    {
+      "label": "Tauri Desktop Dev",
+      "type": "shell",
+      "command": "npx tauri dev",
+      "group": "build",
+      "isBackground": true,
+      "presentation": {
+        "echo": true,
+        "reveal": "always",
+        "focus": true,
+        "panel": "new",
+        "showReuseMessage": true,
+        "clear": false
+      },
+      "problemMatcher": {
+        "owner": "tauri",
+        "pattern": { "regexp": "^$" },
+        "background": {
+          "activeOnStart": true,
+          "beginsPattern": { "regexp": "Compiling|Building|Running" },
+          "endsPattern": { "regexp": "App running at|Finished" }
+        }
+      },
+      "options": {
+        "cwd": "${workspaceFolder}/desktop"
+      }
+    },
+    {
+      "label": "Tauri Desktop Build",
+      "type": "shell",
+      "command": "npx tauri build",
+      "group": "build",
+      "presentation": {
+        "echo": true,
+        "reveal": "always",
+        "focus": false,
+        "panel": "new",
+        "showReuseMessage": true,
+        "clear": false
+      },
+      "problemMatcher": [],
+      "options": {
+        "cwd": "${workspaceFolder}/desktop"
+      }
     }
   ]
 }
