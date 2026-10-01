@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import html as _html
 import re
 from copy import deepcopy
 from typing import Any
@@ -27,8 +28,9 @@ from ..types import (
     TextSpan,
 )
 from .extract import TranslatableUnit
+from .html_units import collect_html_protected, html_translation_targets, parse_html
 
-_TOKEN_RE = re.compile(r"\{([vcl]\d+)\}")
+_TOKEN_RE = re.compile(r"\{([vcli]\d+)\}")
 
 
 class _TokenStream:
@@ -163,6 +165,74 @@ def _set_block_at_path(page: Any, path: tuple[int, ...], spans: list[InlineSpan]
     return True
 
 
+def _rebuild_html_cell(target: Any, unit: TranslatableUnit, translated: str) -> str | None:
+    """按译文重建单个 HTML 目标元素的内部 HTML；占位符不匹配时返回 None。"""
+    protected, links = collect_html_protected(target)
+    stream = _TokenStream(translated)
+    if stream.placeholder_names() != unit.placeholders:
+        return None
+
+    protected_queue = iter(protected)
+    link_queue = iter(links)
+    parts: list[str] = []
+
+    def build(close_name: str | None) -> bool:
+        """消费 token 直到（可选）链接闭合定界符，产出 HTML 片段。"""
+        while True:
+            token = stream.peek()
+            if token is None:
+                return close_name is None
+            kind, value = token
+            if kind == "ph" and value.startswith("l"):
+                is_opener = int(value[1:]) % 2 == 0
+                if close_name is None:
+                    if not is_opener:
+                        return False  # 顶层出现孤立闭合定界符
+                    stream.advance()
+                    close = f"l{int(value[1:]) + 1}"
+                    href = next(link_queue, None)
+                    if href is None:
+                        return False
+                    parts.append(f'<a href="{_html.escape(href, quote=True)}">')
+                    if not build(close):
+                        return False
+                    parts.append("</a>")
+                    continue
+                if value != close_name:
+                    return False  # 链接内嵌套定界符或错位
+                stream.advance()
+                return True
+            stream.advance()
+            if kind == "text":
+                if value:
+                    parts.append(_html.escape(value))
+            else:
+                fragment = next(protected_queue, None)
+                if fragment is None:
+                    return False
+                parts.append(fragment)
+
+    if not build(None) or stream.peek() is not None:
+        return None
+    return "".join(parts)
+
+
+def _rebuild_html_block(block: Any, unit: TranslatableUnit, translated: str) -> bool:
+    """重建 HTML 正文 block 的指定单元格并写回 block.content；失败返回 False。"""
+    soup = parse_html(block.content)
+    targets = html_translation_targets(soup)
+    if unit.cell_index >= len(targets):
+        return False
+    target = targets[unit.cell_index]
+    new_inner = _rebuild_html_cell(target, unit, translated)
+    if new_inner is None:
+        return False
+    target.clear()
+    target.append(parse_html(new_inner))
+    block.content = str(soup)
+    return True
+
+
 def restore_units(
     middle_json: MiddleJson,
     units: list[TranslatableUnit],
@@ -189,6 +259,10 @@ def restore_units(
             original_block = _block_at_path(page, unit.block_path)
         except IndexError:
             fallbacks += 1
+            continue
+        if unit.cell_index >= 0:
+            if not _rebuild_html_block(original_block, unit, translated):
+                fallbacks += 1
             continue
         spans = _rebuild_spans(unit, original_block, translated)
         if spans is None or not _set_block_at_path(page, unit.block_path, spans):

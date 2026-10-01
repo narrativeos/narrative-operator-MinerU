@@ -20,7 +20,11 @@ from mineru.translate import (
 )
 from mineru.translate.engine import OpenAICompatibleEngine, build_system_prompt
 from mineru.types import (
+    AlgorithmBodyBlock,
     BlockType,
+    ChartAnnotationBlock,
+    ChartBlock,
+    ChartBodyBlock,
     CodeAnnotationBlock,
     CodeBodyBlock,
     CodeBlock,
@@ -32,6 +36,9 @@ from mineru.types import (
     MiddleJson,
     PageAuxTextBlock,
     PageInfo,
+    TableAnnotationBlock,
+    TableBlock,
+    TableBodyBlock,
     TextBlock,
     TextSpan,
 )
@@ -225,6 +232,149 @@ def test_restore_preserves_common_style() -> None:
     spans = result.pages[0].blocks[0].content
     assert spans[0].styles == bold
     assert spans[2].styles == bold
+
+
+# ---------------------------------------------------------------- HTML 正文与算法
+
+
+def _table_block() -> TableBlock:
+    """含公式/代码/链接单元格与纯图片单元格的表格 block。"""
+    return TableBlock(
+        type=BlockType.TABLE,
+        content=[
+            TableBodyBlock(
+                type=BlockType.TABLE_BODY,
+                content=(
+                    "<table><tr>"
+                    "<td><b>Name</b> and <eq>x^2</eq></td>"
+                    "<td>Value <code>a+b</code></td>"
+                    '<td><a href="https://example.com">link</a></td>'
+                    '<td><img src="c.png"></td>'
+                    "</tr></table>"
+                ),
+            ),
+            TableAnnotationBlock(type=BlockType.TABLE_CAPTION, content=[TextSpan(type="text", content="cap")]),
+        ],
+    )
+
+
+def test_extract_html_table_cells() -> None:
+    """表格按单元格拍平：公式/代码/链接占位符，样式展平，纯图片单元格跳过。"""
+    middle = _middle(_page(0, _table_block()))
+    units = extract_units(middle)
+    cell_units = [u for u in units if u.cell_index >= 0]
+    caption_units = [u for u in units if u.block_type == "table_caption"]
+    # 3 个含文字单元格 + 1 个表注；纯图片单元格被跳过。
+    assert len(cell_units) == 3
+    assert len(caption_units) == 1
+    assert cell_units[0].text == "Name and {v0}"
+    assert cell_units[0].placeholders == ("v0",)
+    assert cell_units[0].cell_index == 0
+    assert cell_units[0].unit_id == "0:0/0:c0"
+    assert cell_units[1].text == "Value {c0}"
+    assert cell_units[1].placeholders == ("c0",)
+    assert cell_units[2].text == "{l0}link{l1}"
+    assert cell_units[2].placeholders == ("l0", "l1")
+
+
+def test_restore_html_table_cells() -> None:
+    """译文写回后表格结构/公式/代码/链接保持，原文档不被修改。"""
+    middle = _middle(_page(0, _table_block()))
+    units = extract_units(middle)
+    cell_units = [u for u in units if u.cell_index >= 0]
+    translations = {
+        cell_units[0].unit_id: "名称 和 {v0}",
+        cell_units[1].unit_id: "数值 {c0}",
+        cell_units[2].unit_id: "{l0}链接{l1}",
+    }
+    snapshot = middle.to_json()
+    result, fallbacks = restore_units(middle, units, translations)
+    assert fallbacks == 0
+    assert middle.to_json() == snapshot
+
+    body = result.pages[0].blocks[0].content[0]
+    assert isinstance(body, TableBodyBlock)
+    html_content = body.content
+    # 受保护元素结构保留
+    assert "<eq>x^2</eq>" in html_content
+    assert "<code>a+b</code>" in html_content
+    assert 'href="https://example.com"' in html_content
+    # 译文写入
+    assert "名称" in html_content
+    assert "数值" in html_content
+    assert "链接" in html_content
+    # 仍是严格协议，可完整往返序列化。
+    assert MiddleJson.from_json(result.to_json()).to_json() == result.to_json()
+
+
+def test_restore_html_falls_back_on_mismatch() -> None:
+    """单元格占位符缺失时该单元格整体回退原文。"""
+    middle = _middle(_page(0, _table_block()))
+    units = extract_units(middle)
+    cell_units = [u for u in units if u.cell_index >= 0]
+    snapshot = middle.to_json()
+    result, fallbacks = restore_units(middle, units, {cell_units[0].unit_id: "名称 和"})
+    assert fallbacks == 1
+    assert result.to_json() == snapshot
+
+
+def test_extract_and_restore_chart_body_without_cells() -> None:
+    """无表格结构的图表正文整体作为一个单元翻译。"""
+    middle = _middle(
+        _page(
+            0,
+            ChartBlock(
+                type=BlockType.CHART,
+                sub_type="bar",
+                content=[
+                    ChartBodyBlock(type=BlockType.CHART_BODY, content="<div>Chart title</div>"),
+                    ChartAnnotationBlock(type=BlockType.CHART_CAPTION, content=[TextSpan(type="text", content="cap")]),
+                ],
+            ),
+        )
+    )
+    units = extract_units(middle)
+    body_units = [u for u in units if u.block_type == "chart_body"]
+    assert len(body_units) == 1
+    assert body_units[0].text == "Chart title"
+    assert body_units[0].cell_index == 0
+    result, fallbacks = restore_units(middle, units, {body_units[0].unit_id: "图表标题"})
+    assert fallbacks == 0
+    body = result.pages[0].blocks[0].content[0]
+    assert isinstance(body, ChartBodyBlock)
+    assert "图表标题" in body.content
+
+
+def test_algorithm_body_translated() -> None:
+    """算法正文（span 列表）参与翻译，行内公式保留。"""
+    middle = _middle(
+        _page(
+            0,
+            CodeBlock(
+                type=BlockType.CODE,
+                sub_type="algorithm",
+                content=[
+                    AlgorithmBodyBlock(
+                        type=BlockType.ALGORITHM_BODY,
+                        content=[
+                            TextSpan(type="text", content="for "),
+                            EquationInlineSpan(type="equation_inline", content="n"),
+                            TextSpan(type="text", content=" in range"),
+                        ],
+                    ),
+                ],
+            ),
+        )
+    )
+    units = extract_units(middle)
+    assert len(units) == 1
+    assert units[0].block_type == "algorithm_body"
+    assert units[0].text == "for {v0} in range"
+    result, fallbacks = restore_units(middle, units, {units[0].unit_id: "对于{v0}在区间"})
+    assert fallbacks == 0
+    body = result.pages[0].blocks[0].content[0]
+    assert isinstance(body, AlgorithmBodyBlock)
+    assert inline_text(body.content) == "对于n在区间"
 
 
 # ---------------------------------------------------------------- 缓存

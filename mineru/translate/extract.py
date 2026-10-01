@@ -24,9 +24,10 @@ from ..types import (
     MiddleJson,
     TextSpan,
 )
+from .html_units import flatten_html, has_translatable_text, html_translation_targets, normalize_whitespace, parse_html
 
 # 默认参与翻译的 block 类型（行内内容 block）。
-# 页眉/页脚/页码/边栏、代码、算法、公式、表格与图表正文默认不翻译。
+# 页眉/页脚/页码/边栏、代码正文、公式默认不翻译；算法正文与表格/图表正文另行处理。
 TRANSLATABLE_BLOCK_TYPES: frozenset[str] = frozenset(
     {
         BlockType.TEXT,
@@ -34,6 +35,7 @@ TRANSLATABLE_BLOCK_TYPES: frozenset[str] = frozenset(
         BlockType.DOC_TITLE,
         BlockType.PARAGRAPH_TITLE,
         BlockType.PAGE_FOOTNOTE,
+        BlockType.ALGORITHM_BODY,
         BlockType.IMAGE_CAPTION,
         BlockType.IMAGE_FOOTNOTE,
         BlockType.TABLE_CAPTION,
@@ -45,13 +47,20 @@ TRANSLATABLE_BLOCK_TYPES: frozenset[str] = frozenset(
     }
 )
 
-# 视觉父块：自身不翻译，但子块中的图注/表注等可翻译。
+# HTML 正文 block：content 是 HTML 字符串，按单元格拍平翻译。
+_HTML_BODY_TYPES: frozenset[str] = frozenset({BlockType.TABLE_BODY, BlockType.CHART_BODY})
+
+# 视觉父块：自身不翻译，但子块中的图注/表注/正文等可翻译。
 _VISUAL_PARENT_TYPES: frozenset[str] = frozenset({BlockType.IMAGE, BlockType.TABLE, BlockType.CHART, BlockType.CODE})
 
 
 @dataclass(frozen=True)
 class TranslatableUnit:
-    """一个待翻译的 block 单元及其占位符映射。"""
+    """一个待翻译的 block 单元及其占位符映射。
+
+    ``cell_index`` 仅对 HTML 正文单元有效，标识 block 内第几个单元格；
+    行内 Span 单元恒为 -1。
+    """
 
     unit_id: str
     page_idx: int
@@ -59,6 +68,7 @@ class TranslatableUnit:
     block_type: str
     text: str
     placeholders: tuple[str, ...] = field(default_factory=tuple)
+    cell_index: int = -1
 
 
 def _flatten_spans(
@@ -104,6 +114,35 @@ def _unit_text(block: Any) -> tuple[str, tuple[str, ...]] | None:
     return text, tuple(placeholders)
 
 
+def _extract_html_units(
+    block: Any,
+    page_idx: int,
+    block_path: tuple[int, ...],
+    units: list[TranslatableUnit],
+) -> None:
+    """抽取 HTML 正文 block 的每个可翻译单元格为一个单元。"""
+    soup = parse_html(block.content)
+    base_path = f"{page_idx}:{'/'.join(str(item) for item in block_path)}"
+    for cell_index, target in enumerate(html_translation_targets(soup)):
+        counters = {"v": 0, "c": 0, "i": 0, "l": 0}
+        placeholders: list[str] = []
+        raw_text = flatten_html(target, counters, placeholders)
+        text = normalize_whitespace(raw_text)
+        if not has_translatable_text(text, tuple(placeholders)):
+            continue
+        units.append(
+            TranslatableUnit(
+                unit_id=f"{base_path}:c{cell_index}",
+                page_idx=page_idx,
+                block_path=block_path,
+                block_type=str(block.type),
+                text=text,
+                placeholders=tuple(placeholders),
+                cell_index=cell_index,
+            )
+        )
+
+
 def _collect_block(
     blocks: list[Any],
     page_idx: int,
@@ -129,11 +168,13 @@ def _collect_block(
                     placeholders=placeholders,
                 )
             )
+        elif block_type in _HTML_BODY_TYPES:
+            _extract_html_units(block, page_idx, block_path, units)
         elif isinstance(block, ListBlock):
             _collect_block(list(block.content), page_idx, block_path, units)
         elif block_type in _VISUAL_PARENT_TYPES:
             _collect_block(list(block.content), page_idx, block_path, units)
-        # 其余类型（页眉页脚、代码、公式、表格正文等）默认跳过。
+        # 其余类型（页眉页脚、代码正文、公式等）默认跳过。
 
 
 def extract_units(middle_json: MiddleJson) -> list[TranslatableUnit]:
