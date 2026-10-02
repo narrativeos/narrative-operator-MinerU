@@ -540,6 +540,7 @@ class OutputFiles(BaseModel):
     structured_content: OutputFileRef | None = None
     layout_quality: OutputFileRef | None = None
     layout_pdf: OutputFileRef | None = None
+    layout_pdf_translated: OutputFileRef | None = None
     html: OutputFileRef | None = None
     latex: OutputFileRef | None = None
     docx: OutputFileRef | None = None
@@ -1820,14 +1821,11 @@ async def _run_job(
                             exc_info=True,
                         )
 
-                # layout_pdf (fork 扩展): 仅 PDF 输入。翻译时输出译文按原始版面渲染的 PDF，
-                # 否则在原始完整 PDF 上绘制版面框。渲染失败不影响解析产物, 仅记录告警。
+                # layout_pdf (fork 扩展): 仅 PDF 输入。始终在原始完整 PDF 上绘制版面框，
+                # 翻译时额外输出译文按原始版面渲染的 PDF。渲染失败不影响解析产物, 仅记录告警。
                 if "layout_pdf" in out_formats and suffix.lstrip(".").lower() == "pdf":
                     try:
-                        if rec.translate is not None:
-                            lp_bytes = await run_sync(_render_translated_layout_pdf_bytes, content_result)
-                        else:
-                            lp_bytes = await run_sync(_render_layout_pdf_bytes, data, result, page_range)
+                        lp_bytes = await run_sync(_render_layout_pdf_bytes, data, result, page_range)
                         lp_sha = hashlib.sha256(lp_bytes).hexdigest()
                         file_store.store_blob(lp_bytes, sha256hex=lp_sha)
                         lp_fid = file_store.create_file_for_output(f"{fr.name}.layout.pdf", lp_bytes, sha256hex=lp_sha)
@@ -1839,6 +1837,21 @@ async def _run_job(
                             fr.name,
                             exc_info=True,
                         )
+                    # 翻译时额外渲染译文版面 PDF。
+                    if rec.translate is not None:
+                        try:
+                            lpt_bytes = await run_sync(_render_translated_layout_pdf_bytes, content_result)
+                            lpt_sha = hashlib.sha256(lpt_bytes).hexdigest()
+                            file_store.store_blob(lpt_bytes, sha256hex=lpt_sha)
+                            lpt_fid = file_store.create_file_for_output(f"{fr.name}.layout_translated.pdf", lpt_bytes, sha256hex=lpt_sha)
+                            output_files.layout_pdf_translated = OutputFileRef(file_id=lpt_fid, bytes=len(lpt_bytes))
+                        except Exception:
+                            logger.warning(
+                                "Translated layout PDF rendering failed for job_id=%s file=%r; parse output is unaffected",
+                                rec.id,
+                                fr.name,
+                                exc_info=True,
+                            )
 
                 # zip
                 if "zip" in out_formats:

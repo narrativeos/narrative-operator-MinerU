@@ -44,6 +44,7 @@ export const ARTIFACT_FILE_SUFFIX: Record<string, string> = {
   structured_content: ".structured_content.json",
   layout_quality: ".layout_quality.json",
   layout_pdf: ".layout.pdf",
+  layout_pdf_translated: ".layout_translated.pdf",
   html: ".html",
   latex: ".tex",
   docx: ".docx",

@@ -146,11 +146,17 @@ def test_run_job_translates_and_renders_layout_pdf(monkeypatch: pytest.MonkeyPat
     mj_text = file_store.read_file_data(fr.output_files.middle_json.file_id).decode("utf-8")
     assert "你好世界" in mj_text
 
-    # layout.pdf 为译文版面
+    # layout.pdf 为原文版面（在原始 PDF 上绘制版面框标注）
     assert fr.output_files.layout_pdf is not None
     lp_bytes = file_store.read_file_data(fr.output_files.layout_pdf.file_id)
-    lp_text = PdfReader(io.BytesIO(lp_bytes)).pages[0].extract_text() or ""
-    assert "你好世界" in lp_text
+    lp_reader = PdfReader(io.BytesIO(lp_bytes))
+    assert len(lp_reader.pages) == 2
+
+    # layout_translated.pdf 为译文版面（完整渲染译文内容）
+    assert fr.output_files.layout_pdf_translated is not None
+    lpt_bytes = file_store.read_file_data(fr.output_files.layout_pdf_translated.file_id)
+    lpt_text = PdfReader(io.BytesIO(lpt_bytes)).pages[0].extract_text() or ""
+    assert "你好世界" in lpt_text
 
 
 def test_run_job_without_translate_keeps_original(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
