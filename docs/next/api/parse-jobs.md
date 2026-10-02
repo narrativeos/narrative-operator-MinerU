@@ -58,6 +58,7 @@ Job 状态:
 | `ocr_mode` | string | 否 | `"auto"` | 本次任务的解析模式：`auto` 自动判断、`txt` 使用文本层、`ocr` 强制 OCR。覆盖所有 tier，沿用底层 PDF/图片解析语义；其他格式使用各自的固定解析路径。非法值或 `null` 返回 HTTP 400。 |
 | `output_formats` | array | 否 | `["markdown"]` | 请求产物格式。 |
 | `callback` | object | 否 | `null` | Webhook 回调配置，官方 API registered 用户可用。 |
+| `translate` | object | 否 | `null` | fork 扩展（仅 Local Parse Server）：请求翻译时，文本类产物与 `layout.pdf` 基于译文。见 [translate](#translatefork-扩展仅-local-parse-server)。 |
 
 `ocr_mode` 在同一任务的文件间共用，任务之间独立。省略时固定使用 `auto`；Local Parse Server 不再通过启动参数设置全局 OCR 模式。
 
@@ -179,6 +180,29 @@ OCR 策略和图片分析能力由 `tier` 与服务端实际引擎自动决定�
 - 使用 `page_range` 时只叠加选中页，未解析页原样保留。
 - **绘制失败不影响解析产物**：只记录服务端告警，文件仍为 `completed`，
   仅 `output_files.layout_pdf` 字段缺省。客户端应把该字段按可选字段处理。
+
+### `translate`（fork 扩展，仅 Local Parse Server）
+
+请求翻译时，解析完成后将 `middle_json` 翻译为目标语言，文本类产物基于译文：
+
+```json
+{
+  "files": [{"source": {"type": "file_id", "file_id": "file-01HXYZ123ABCDEF"}}],
+  "tier": "standard",
+  "output_formats": ["markdown", "middle_json", "layout_pdf"],
+  "translate": {"lang_in": "en", "lang_out": "zh"}
+}
+```
+
+- `translate.lang_in`：源语言提示，`"auto"` 自动检测（默认）。
+- `translate.lang_out`：目标语言（默认 `"zh"`）。
+- 连接参数（`base_url` / `model` / `api_key`）取自服务端 `translate` 配置，请求只覆盖源/目标语言。
+- 产物语义：
+  - `markdown` / `middle_json` / `structured_content` / `zip`：基于译文。
+  - `layout_quality`：仍基于原始解析结果（版面质量反映原始版面）。
+  - `layout_pdf`：输出**译文按原始版面渲染**的 PDF（`{文件名}.layout.pdf`），而非原始版面框叠加；未请求翻译时保持原始版面框叠加语义。
+- **凭据缺失**：服务端 `translate` 配置缺少 `api_key`/`base_url`/`model` 时，`POST /v1/parse/jobs` 在建任务前返回 `400 invalid_request`（`param=translate`）。
+- **翻译失败优雅降级**：单个单元翻译失败保留原文，不中断整本翻译；文件仍为 `completed`。
 
 ### PDF 页级进度（fork 扩展，仅 Local Parse Server）
 

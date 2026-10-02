@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { marked } from "marked";
 import { ARTIFACT_FILE_SUFFIX, type Job, type V1Client } from "../api/v1";
 import { saveArtifact } from "../lib/tauri";
@@ -16,7 +16,8 @@ interface Artifact {
 }
 
 export default function Preview({ job, client, onBanner }: Props) {
-  const [markdown, setMarkdown] = useState<string | null>(null);
+  const [sourceMarkdown, setSourceMarkdown] = useState<string | null>(null);
+  const [translatedMarkdown, setTranslatedMarkdown] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -28,33 +29,77 @@ export default function Preview({ job, client, onBanner }: Props) {
           .map(([format, ref]) => ({ format, file_id: (ref as { file_id: string }).file_id, bytes: (ref as { bytes: number }).bytes }))
       : [];
 
-  // 任务完成时拉取 markdown 预览。
+  // 判断是否处于翻译阶段（OCR 已完成，翻译进行中）。
+  const isTranslating = job?.status === "running" && file?.progress?.stage === "translating";
+
+  // 是否有原文产物（翻译完成后后端会写入 markdown_source）。
+  const hasSource = file?.output_files?.markdown_source != null;
+
+  // 追踪已 fetch 的 markdown 标识，避免轮询导致重复请求和内容闪烁。
+  const lastFetchedKey = useRef<string | null>(null);
+
+  // 拉取 markdown 预览：
+  // - 翻译完成（有 markdown_source）：双列，分别拉取原文和译文
+  // - 翻译中 / 普通模式：单列显示 markdown
   useEffect(() => {
-    setMarkdown(null);
-    setError(null);
     if (!job || !client || !file) return;
-    if (job.status !== "completed" && job.status !== "partial") return;
     const mdRef = file.output_files?.markdown;
     if (!mdRef) return;
+    if (job.status !== "completed" && job.status !== "partial" && !isTranslating) return;
+
+    const key = `${job.job_id}:${mdRef.file_id}`;
+    if (lastFetchedKey.current === key) return;
+
+    // job 切换时清空旧内容。
+    if (lastFetchedKey.current !== null && !lastFetchedKey.current.startsWith(`${job.job_id}:`)) {
+      setSourceMarkdown(null);
+      setTranslatedMarkdown(null);
+    }
+    setError(null);
     let cancelled = false;
     setLoading(true);
-    client
-      .downloadArtifact(mdRef.file_id)
-      .then((result) => {
-        if (cancelled) return;
-        setMarkdown(new TextDecoder().decode(result.bytes));
-      })
-      .catch((e) => {
-        if (cancelled) return;
-        setError(e instanceof Error ? e.message : String(e));
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
+
+    const fetchMd = (fileId: string) =>
+      client.downloadArtifact(fileId).then((r) => new TextDecoder().decode(r.bytes));
+
+    if (hasSource) {
+      // 双列模式：同时拉取原文和译文。
+      const srcRef = file.output_files!.markdown_source!;
+      Promise.all([fetchMd(srcRef.file_id), fetchMd(mdRef.file_id)])
+        .then(([src, trans]) => {
+          if (cancelled) return;
+          lastFetchedKey.current = key;
+          setSourceMarkdown(src);
+          setTranslatedMarkdown(trans);
+        })
+        .catch((e) => {
+          if (cancelled) return;
+          setError(e instanceof Error ? e.message : String(e));
+        })
+        .finally(() => {
+          if (!cancelled) setLoading(false);
+        });
+    } else {
+      // 单列模式：翻译中显示 OCR 结果，或普通模式显示 markdown。
+      fetchMd(mdRef.file_id)
+        .then((md) => {
+          if (cancelled) return;
+          lastFetchedKey.current = key;
+          setTranslatedMarkdown(md);
+        })
+        .catch((e) => {
+          if (cancelled) return;
+          setError(e instanceof Error ? e.message : String(e));
+        })
+        .finally(() => {
+          if (!cancelled) setLoading(false);
+        });
+    }
+
     return () => {
       cancelled = true;
     };
-  }, [job?.job_id, job?.status, file, client]);
+  }, [job?.job_id, job?.status, file, client, isTranslating, hasSource]);
 
   if (!job || !file) {
     return <div className="preview-empty">选择一个任务查看结果</div>;
@@ -82,7 +127,13 @@ export default function Preview({ job, client, onBanner }: Props) {
           {file.name}
         </span>
         {file.error && <span className="job-status failed">{file.error.message}</span>}
-        {file.progress && job.status === "running" && (
+        {isTranslating && (
+          <span className="preview-stage translating">
+            <span className="translate-spinner" />
+            翻译中…（当前显示 OCR 结果）
+          </span>
+        )}
+        {file.progress && job.status === "running" && !isTranslating && (
           <span className="preview-stage">
             第 {file.progress.current_page}/{file.progress.total_pages} 页
             {file.progress.stage ? ` · ${file.progress.stage}` : ""}
@@ -103,16 +154,39 @@ export default function Preview({ job, client, onBanner }: Props) {
       <div className="preview-body">
         {loading && <p className="muted">加载预览中...</p>}
         {error && <p className="error-text">{error}</p>}
-        {markdown && (
+
+        {hasSource && (sourceMarkdown || translatedMarkdown) ? (
+          <div className="preview-columns">
+            <div className="preview-column">
+              <div className="preview-column-header">原文</div>
+              <div
+                className="markdown"
+                dangerouslySetInnerHTML={{ __html: marked.parse(sourceMarkdown || "", { async: false }) }}
+              />
+            </div>
+            <div className="preview-column">
+              <div className="preview-column-header">译文</div>
+              <div
+                className="markdown"
+                dangerouslySetInnerHTML={{ __html: marked.parse(translatedMarkdown || "", { async: false }) }}
+              />
+            </div>
+          </div>
+        ) : translatedMarkdown ? (
           <div
             className="markdown"
-            dangerouslySetInnerHTML={{ __html: marked.parse(markdown, { async: false }) }}
+            dangerouslySetInnerHTML={{ __html: marked.parse(translatedMarkdown, { async: false }) }}
           />
-        )}
-        {!loading && !error && !markdown && (
-          <p className="muted">
-            {job.status === "running" || job.status === "queued" ? "解析完成后显示预览" : "无预览内容"}
-          </p>
+        ) : (
+          !loading && !error && (
+            <p className="muted">
+              {isTranslating
+                ? "等待 OCR 结果加载…"
+                : job.status === "running" || job.status === "queued"
+                  ? "解析完成后显示预览"
+                  : "无预览内容"}
+            </p>
+          )
         )}
       </div>
     </div>

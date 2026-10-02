@@ -566,8 +566,8 @@ class TranslateConfig(BaseModel):
     lang_in: str = "auto"
     lang_out: str = "zh"
     api_key: str = Field(default="", repr=False)
-    base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
-    model: str = "qwen3.5-plus"
+    base_url: str = "http://127.0.0.1:1234/v1"
+    model: str = "google/gemma-4-26b-a4b-qat"
     temperature: float = Field(default=0.3, ge=0.0, le=2.0)
     max_concurrency: int = Field(default=8, ge=1)
     cache_path: str | None = None
@@ -598,7 +598,7 @@ class TranslateConfig(BaseModel):
 
     def require_credentials(self) -> None:
         """实际发起翻译前校验连接参数，缺失时抛出带参数定位的错误。"""
-        for field_name in ("api_key", "base_url", "model"):
+        for field_name in ("base_url", "model"):
             value = getattr(self, field_name)
             if not isinstance(value, str) or not value.strip():
                 raise ValueError(f"translate.{field_name} must be a non-empty string to translate documents")

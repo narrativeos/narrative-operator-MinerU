@@ -9,6 +9,12 @@
 export type JobStatus = "queued" | "running" | "completed" | "partial" | "failed" | "canceled";
 export type OcrMode = "auto" | "txt" | "ocr";
 
+/** fork 扩展：翻译请求（仅 Local Parse Server 支持）。 */
+export interface TranslateRequest {
+  lang_in?: string;
+  lang_out?: string;
+}
+
 export interface HealthInfo {
   status: string;
   version: string;
@@ -33,6 +39,7 @@ export interface OutputFileRef {
 /** 产物格式 → 文件后缀（与 api-server `_run_job` 的产物命名约定一致）。 */
 export const ARTIFACT_FILE_SUFFIX: Record<string, string> = {
   markdown: ".md",
+  markdown_source: ".source.md",
   middle_json: ".middle.json",
   structured_content: ".structured_content.json",
   layout_quality: ".layout_quality.json",
@@ -128,6 +135,7 @@ export class V1Client {
     tier?: string | null;
     ocr_mode?: OcrMode;
     output_formats?: string[];
+    translate?: TranslateRequest;
   }): Promise<Job> {
     return this.request("/v1/parse/jobs", {
       method: "POST",

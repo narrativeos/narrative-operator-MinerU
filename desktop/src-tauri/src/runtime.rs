@@ -144,6 +144,96 @@ impl ConnectionConfig {
     }
 }
 
+// ── 翻译配置 ──────────────────────────────────────────────────────────────────
+
+/// 翻译服务连接参数，持久化到 `~/.mineru/config.yaml` 的 `translate` 段。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TranslateConfig {
+    #[serde(default)]
+    pub api_key: String,
+    #[serde(default = "default_translate_base_url")]
+    pub base_url: String,
+    #[serde(default = "default_translate_model")]
+    pub model: String,
+}
+
+fn default_translate_base_url() -> String {
+    "http://127.0.0.1:1234/v1".into()
+}
+
+fn default_translate_model() -> String {
+    "google/gemma-4-26b-a4b-qat".into()
+}
+
+impl Default for TranslateConfig {
+    fn default() -> Self {
+        Self { api_key: String::new(), base_url: default_translate_base_url(), model: default_translate_model() }
+    }
+}
+
+impl TranslateConfig {
+    /// 返回 `~/.mineru/config.yaml` 路径（与 Python 侧 `_mineru_home()` 一致）。
+    fn config_file() -> PathBuf {
+        let home = std::env::var("MINERU_HOME")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| dirs::home_dir().map(|h| h.join(".mineru")))
+            .unwrap_or_else(|| PathBuf::from(".mineru"));
+        home.join("config.yaml")
+    }
+
+    /// 从 `~/.mineru/config.yaml` 读取 `translate` 段；文件缺失或无该段时返回默认值。
+    pub fn load() -> Self {
+        let path = Self::config_file();
+        let text = match fs::read_to_string(&path) {
+            Ok(t) => t,
+            Err(_) => return Self::default(),
+        };
+        let doc: serde_yaml::Value = match serde_yaml::from_str(&text) {
+            Ok(v) => v,
+            Err(_) => return Self::default(),
+        };
+        let translate = match doc.get("translate") {
+            Some(v) => v,
+            None => return Self::default(),
+        };
+        let mut cfg = Self::default();
+        if let Some(v) = translate.get("api_key").and_then(|v| v.as_str()) {
+            cfg.api_key = v.to_string();
+        }
+        if let Some(v) = translate.get("base_url").and_then(|v| v.as_str()) {
+            cfg.base_url = v.to_string();
+        }
+        if let Some(v) = translate.get("model").and_then(|v| v.as_str()) {
+            cfg.model = v.to_string();
+        }
+        cfg
+    }
+
+    /// 将 `translate` 段写入 `~/.mineru/config.yaml`，保留其他已有配置段。
+    pub fn save(&self) -> Result<(), String> {
+        let path = Self::config_file();
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        // 读取现有文档（保留其他段）。
+        let mut doc: serde_yaml::Value = fs::read_to_string(&path)
+            .ok()
+            .and_then(|text| serde_yaml::from_str(&text).ok())
+            .unwrap_or(serde_yaml::Value::Mapping(Default::default()));
+        let mapping = doc.as_mapping_mut().ok_or("config.yaml root is not a mapping")?;
+        let translate_map = serde_yaml::Mapping::from_iter([
+            ("api_key".into(), serde_yaml::Value::String(self.api_key.clone())),
+            ("base_url".into(), serde_yaml::Value::String(self.base_url.clone())),
+            ("model".into(), serde_yaml::Value::String(self.model.clone())),
+        ]);
+        mapping.insert("translate".into(), serde_yaml::Value::Mapping(translate_map));
+        let text = serde_yaml::to_string(&doc).map_err(|e| e.to_string())?;
+        fs::write(&path, text).map_err(|e| e.to_string())
+    }
+}
+
 /// 首次启动向导的进度事件载荷。
 #[derive(Debug, Clone, Serialize)]
 pub struct SetupProgress {

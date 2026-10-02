@@ -581,7 +581,11 @@ def test_config_rejects_invalid_values() -> None:
         TranslateConfig(max_concurrency=True)  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="language"):
         TranslateConfig(lang_out="   ")
-    with pytest.raises(ValueError, match="api_key"):
-        TranslateConfig().require_credentials()
+    with pytest.raises(ValueError, match="base_url"):
+        TranslateConfig(base_url="").require_credentials()
+    with pytest.raises(ValueError, match="model"):
+        TranslateConfig(model="").require_credentials()
+    # api_key 可留空（本地推理无需鉴权）
+    TranslateConfig().require_credentials()
     assert TranslateConfig(api_key="k", base_url="u", model="m").resolved_cache_path
     assert TranslateConfig(api_key="k", cache_path="/tmp/x.sqlite").resolved_cache_path == "/tmp/x.sqlite"

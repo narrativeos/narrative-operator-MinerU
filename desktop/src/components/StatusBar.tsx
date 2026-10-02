@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { ConnectionConfig, ConnectionMode, PlatformInfo, ServiceStatus } from "../lib/tauri";
+import { getTranslateConfig, setTranslateConfig, type ConnectionConfig, type ConnectionMode, type PlatformInfo, type ServiceStatus } from "../lib/tauri";
 
 interface Props {
   service: ServiceStatus | null;
@@ -20,6 +20,9 @@ export default function StatusBar({ service, platform, connection, onStart, onSt
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [translApiKey, setTranslApiKey] = useState("");
+  const [translBaseUrl, setTranslBaseUrl] = useState("http://127.0.0.1:1234/v1");
+  const [translModel, setTranslModel] = useState("google/gemma-4-26b-a4b-qat");
 
   const localApiUrl = !isExternal ? `http://127.0.0.1:${service?.api_port ?? 8401}` : null;
 
@@ -41,10 +44,18 @@ export default function StatusBar({ service, platform, connection, onStart, onSt
     }
   };
 
-  const openSettings = () => {
+  const openSettings = async () => {
     setMode(connection?.mode ?? "managed");
     setUrl(connection?.external_url ?? "");
     setError(null);
+    try {
+      const tc = await getTranslateConfig();
+      setTranslApiKey(tc.api_key);
+      setTranslBaseUrl(tc.base_url);
+      setTranslModel(tc.model);
+    } catch {
+      // 加载失败时使用默认值
+    }
     setShowSettings(true);
   };
 
@@ -53,6 +64,7 @@ export default function StatusBar({ service, platform, connection, onStart, onSt
     setError(null);
     try {
       await onSaveConnection(mode, mode === "external" ? url : null);
+      await setTranslateConfig(translApiKey, translBaseUrl, translModel);
       setShowSettings(false);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -146,6 +158,38 @@ export default function StatusBar({ service, platform, connection, onStart, onSt
                 onChange={(e) => setUrl(e.target.value)}
               />
             )}
+
+            <div className="settings-section">
+              <h4>翻译服务</h4>
+              <p className="modal-hint">
+                勾选「翻译」时需要配置 OpenAI 兼容的 LLM 接口，API Key 可留空（本地推理无需鉴权）。
+              </p>
+              <label className="field-label">API Key（可选）</label>
+              <input
+                className="url-input"
+                type="password"
+                placeholder="留空表示无需鉴权"
+                value={translApiKey}
+                onChange={(e) => setTranslApiKey(e.target.value)}
+              />
+              <label className="field-label">Base URL</label>
+              <input
+                className="url-input"
+                type="text"
+                placeholder="http://127.0.0.1:1234/v1"
+                value={translBaseUrl}
+                onChange={(e) => setTranslBaseUrl(e.target.value)}
+              />
+              <label className="field-label">Model</label>
+              <input
+                className="url-input"
+                type="text"
+                placeholder="google/gemma-4-26b-a4b-qat"
+                value={translModel}
+                onChange={(e) => setTranslModel(e.target.value)}
+              />
+            </div>
+
             {error && <div className="modal-error">{error}</div>}
             <div className="modal-actions">
               <button className="btn" onClick={() => setShowSettings(false)}>

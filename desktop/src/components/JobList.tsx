@@ -16,6 +16,15 @@ const STATUS_LABEL: Record<string, string> = {
   canceled: "已取消",
 };
 
+/** 根据文件进度阶段覆盖任务状态标签（如翻译阶段显示"翻译中"）。 */
+function effectiveStatusLabel(job: Job): string {
+  const runningFile = job.files.find((f) => f.status === "running" && f.progress);
+  if (job.status === "running" && runningFile?.progress?.stage === "translating") {
+    return "翻译中";
+  }
+  return STATUS_LABEL[job.status] ?? job.status;
+}
+
 function jobProgress(job: Job): number | null {
   if (job.status === "completed") return 100;
   if (job.status === "failed" || job.status === "canceled") return null;
@@ -51,7 +60,7 @@ export default function JobList({ jobs, selectedJobId, onSelect, onCancel }: Pro
                 {job.files.length > 1 && ` 等 ${job.files.length} 个文件`}
               </span>
               <span className={`job-status ${job.status}`}>
-                {STATUS_LABEL[job.status] ?? job.status}
+                {effectiveStatusLabel(job)}
               </span>
             </div>
             {pct !== null && (

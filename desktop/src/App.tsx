@@ -234,7 +234,12 @@ export default function App() {
                     })),
                     tier: opts.tier,
                     ocr_mode: opts.ocrMode,
-                    output_formats: ["markdown", "middle_json", "zip"],
+                    output_formats: opts.translateEnabled
+                      ? ["markdown", "middle_json", "zip", "layout_pdf"]
+                      : ["markdown", "middle_json", "zip"],
+                    translate: opts.translateEnabled
+                      ? { lang_in: "auto", lang_out: opts.translateLangOut }
+                      : undefined,
                   });
                   setJobs((prev) => [job, ...prev]);
                   setSelectedJobId(job.job_id);

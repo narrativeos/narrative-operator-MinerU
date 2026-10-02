@@ -25,7 +25,7 @@ class LLMAidedClient:
     def __init__(self, config: LLMAidedConfig, client: Any | None = None) -> None:
         """保存强类型配置，并按需创建带共享并发限制的异步客户端。"""
         self._config = config
-        self._client = client or AsyncOpenAI(api_key=config.api_key, base_url=config.base_url)
+        self._client = client or AsyncOpenAI(api_key=config.api_key or "local", base_url=config.base_url)
         self._owns_client = client is None
         self._semaphore = asyncio.Semaphore(config.max_concurrency)
 

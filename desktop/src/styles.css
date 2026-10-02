@@ -316,6 +316,21 @@ body {
   margin-bottom: 6px;
 }
 
+.field .checkbox-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.field .checkbox-label input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent, #4a9eff);
+}
+
 .field select,
 .field input[type="text"] {
   width: 100%;
@@ -480,6 +495,62 @@ body {
   color: var(--text-muted);
   font-size: 12px;
   flex-shrink: 0;
+}
+
+.preview-stage.translating {
+  color: var(--accent);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.translate-spinner {
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--accent);
+  border-top-color: transparent;
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* 双列对照布局 */
+.preview-columns {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0;
+  min-height: 200px;
+}
+
+.preview-column {
+  overflow-y: auto;
+  max-height: calc(100vh - 280px);
+  padding: 12px 16px;
+  border-right: 1px solid var(--border);
+}
+
+.preview-column:last-child {
+  border-right: none;
+}
+
+.preview-column-header {
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  color: var(--text-muted);
+  margin-bottom: 12px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+  position: sticky;
+  top: 0;
+  background: var(--bg-panel);
+  z-index: 1;
 }
 
 .preview-actions {
@@ -648,6 +719,25 @@ body {
 
 .url-input:focus {
   border-color: var(--accent, #4a9eff);
+}
+
+.settings-section {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+
+.settings-section h4 {
+  margin: 0 0 6px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.field-label {
+  display: block;
+  margin-top: 10px;
+  font-size: 12px;
+  color: var(--text-muted);
 }
 
 .modal-error {

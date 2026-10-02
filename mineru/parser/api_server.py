@@ -479,6 +479,14 @@ class CallbackConfig(BaseModel):
     secret: str | None = None
 
 
+class TranslateRequest(BaseModel):
+    """fork 扩展：解析任务的翻译参数；连接参数取自服务端 translate 配置。"""
+
+    model_config = _PYDANTIC_CONFIG
+    lang_in: str = Field(default="auto", min_length=1, description="Source language hint; 'auto' detects.")
+    lang_out: str = Field(default="zh", min_length=1, description="Target language for translation.")
+
+
 class CreateJobRequest(BaseModel):
     model_config = _PYDANTIC_CONFIG
     files: list[JobFileEntry] = Field(min_length=1, max_length=_MAX_FILES_PER_JOB_DEFAULT)
@@ -488,6 +496,9 @@ class CreateJobRequest(BaseModel):
     )
     output_formats: list[str] = ["markdown"]
     callback: CallbackConfig | None = None
+    translate: TranslateRequest | None = Field(
+        default=None, description="fork 扩展：请求翻译时，输出基于译文（含译文版面 layout.pdf）。"
+    )
 
 
 # ── Job responses ────────────────────────────────────────────────────
@@ -524,6 +535,7 @@ class OutputFiles(BaseModel):
 
     model_config = _PYDANTIC_CONFIG
     markdown: OutputFileRef | None = None
+    markdown_source: OutputFileRef | None = None
     middle_json: OutputFileRef | None = None
     structured_content: OutputFileRef | None = None
     layout_quality: OutputFileRef | None = None
@@ -1032,6 +1044,39 @@ def _render_layout_pdf_bytes(pdf_bytes: bytes, result: ParseResult, page_range: 
     return render_layout_pdf(pdf_bytes, result.middle_json.pages, page_indices=page_indices)
 
 
+async def _translate_parse_result(result: ParseResult, translate: TranslateRequest) -> ParseResult:
+    """fork 扩展：翻译 ParseResult 的 middle_json，返回译文副本（不修改原结果）。
+
+    连接参数取自服务端 translate 配置，请求仅覆盖源/目标语言。凭据缺失时抛出
+    带参数定位的 ValueError，由调用方转换为文件级失败。
+    """
+    from ..translate import TranslationCache, aio_translate_middle_json
+
+    translate_config = mineru_config.translate.model_copy(update={"lang_in": translate.lang_in, "lang_out": translate.lang_out})
+    translate_config.require_credentials()
+    cache = TranslationCache(translate_config.resolved_cache_path)
+    translation = await aio_translate_middle_json(result.middle_json, translate_config, cache=cache)
+    return ParseResult(middle_json=translation.middle_json)
+
+
+def _render_translated_layout_pdf_bytes(result: ParseResult) -> bytes:
+    """fork 扩展：译文按原始版面渲染为 PDF（仅 PDF 输入）。
+
+    先物化图片素材再渲染，使 asset_resolver 能解析外置图片引用；版面几何缺失时
+    由共享渲染能力回退语义重排。
+    """
+    from docvortex.export import materialize_middle
+
+    from ..render import PdfLayout, render_pdf
+
+    materialized, assets = materialize_middle(result.middle_json)
+
+    def asset_resolver(ref: str) -> bytes:
+        return assets[ref]
+
+    return render_pdf(materialized, asset_resolver=asset_resolver, layout=PdfLayout.AUTO)
+
+
 def _compute_layout_quality(result: ParseResult, book_name: str) -> dict:
     """计算解析结果的版面质量评分 (fork 扩展, 基于 scripts/layout_quality)。
 
@@ -1157,6 +1202,7 @@ class _JobRecord:
     finished_at: str | None = None
     tier: Tier = _DEFAULT_API_SERVER_TIER
     output_formats: list[OutputFormat] = None  # type: ignore[assignment]
+    translate: TranslateRequest | None = None
     progress: JobProgress = field(default_factory=JobProgress)
     files: list[JobFileResult] = None  # type: ignore[assignment]
     links: JobLinks | None = None
@@ -1177,6 +1223,7 @@ class _JobRecord:
             "finished_at": self.finished_at,
             "tier": self.tier,
             "output_formats": list(self.output_formats),
+            "translate": self.translate.model_dump() if self.translate else None,
             "progress": self.progress.model_dump() if self.progress else None,
             "files": [f.model_dump() for f in self.files],
             "links": self.links.model_dump() if self.links else None,
@@ -1193,6 +1240,7 @@ class _JobRecord:
             finished_at=d.get("finished_at"),
             tier=d["tier"],
             output_formats=d.get("output_formats") or ["markdown"],
+            translate=TranslateRequest(**d["translate"]) if d.get("translate") else None,
             progress=JobProgress(**d["progress"]) if d.get("progress") else JobProgress(),
             files=[JobFileResult(**f) for f in d.get("files", [])],
             links=JobLinks(**d["links"]) if d.get("links") else None,
@@ -1363,6 +1411,7 @@ class JobStore:
             tier=req.tier,
             # create_job 路由已校验所有格式均在 _OUTPUT_FORMATS_LOCAL 内，此处收窄为 OutputFormat。
             output_formats=cast("list[OutputFormat]", list(req.output_formats)),
+            translate=req.translate,
             links=JobLinks(
                 self=f"/v1/parse/jobs/{job_id}",
                 cancel=f"/v1/parse/jobs/{job_id}",
@@ -1681,6 +1730,39 @@ async def _run_job(
 
                 if rec.status == "canceled":
                     break
+
+                # fork 扩展：请求翻译时，先将 OCR 结果写入 output_files 供前端即时展示，
+                # 再进入翻译阶段。翻译完成后 output_files 会被译文覆盖。
+                content_result = result
+                if rec.translate is not None:
+                    # 先写入 OCR markdown，让前端在翻译期间即可展示解析结果。
+                    if "markdown" in set(rec.output_formats):
+                        try:
+                            ocr_md = await run_sync(result.markdown)
+                            ocr_bytes = _text_utf8_bytes(ocr_md or "")
+                            ocr_sha = hashlib.sha256(ocr_bytes).hexdigest()
+                            file_store.store_blob(ocr_bytes, sha256hex=ocr_sha)
+                            ocr_fid = file_store.create_file_for_output(f"{fr.name}.md", ocr_bytes, sha256hex=ocr_sha)
+                            if fr.output_files is None:
+                                fr.output_files = OutputFiles()
+                            fr.output_files.markdown = OutputFileRef(file_id=ocr_fid, bytes=len(ocr_bytes))
+                        except Exception:
+                            logger.warning(
+                                "Failed to store intermediate OCR markdown for job_id=%s file=%r",
+                                rec.id, fr.name, exc_info=True,
+                            )
+                    # 标记进入翻译阶段，前端据此展示翻译进度。
+                    if fr.progress is not None:
+                        fr.progress.stage = "translating"
+                    else:
+                        fr.progress = FileProgress(current_page=0, total_pages=0, stage="translating")
+                    if job_store is not None:
+                        job_store._persist(rec)
+                    try:
+                        content_result = await _translate_parse_result(result, rec.translate)
+                    except ValueError as exc:
+                        raise MineruError("invalid_request", str(exc), "translate") from None
+
                 # collect outputs
                 out_formats = set(rec.output_formats)
                 output_files = OutputFiles()
@@ -1693,20 +1775,28 @@ async def _run_job(
                     if fmt not in out_formats:
                         continue
                     if fmt == "markdown":
-                        md = await run_sync(result.markdown)
+                        md = await run_sync(content_result.markdown)
                         content_bytes = _text_utf8_bytes(md or "")
                         sha = hashlib.sha256(content_bytes).hexdigest()
                         file_store.store_blob(content_bytes, sha256hex=sha)
                         fid = file_store.create_file_for_output(f"{fr.name}.md", content_bytes, sha256hex=sha)
                         output_files.markdown = OutputFileRef(file_id=fid, bytes=len(content_bytes))
+                        # 翻译时额外保存原文 markdown，供前端双列对照显示。
+                        if rec.translate is not None:
+                            orig_md = await run_sync(result.markdown)
+                            orig_bytes = _text_utf8_bytes(orig_md or "")
+                            orig_sha = hashlib.sha256(orig_bytes).hexdigest()
+                            file_store.store_blob(orig_bytes, sha256hex=orig_sha)
+                            orig_fid = file_store.create_file_for_output(f"{fr.name}.source.md", orig_bytes, sha256hex=orig_sha)
+                            output_files.markdown_source = OutputFileRef(file_id=orig_fid, bytes=len(orig_bytes))
                     elif fmt == "middle_json":
-                        mj = _json_utf8_bytes(result.to_dict(skip_defaults=True))
+                        mj = _json_utf8_bytes(content_result.to_dict(skip_defaults=True))
                         sha = hashlib.sha256(mj).hexdigest()
                         file_store.store_blob(mj, sha256hex=sha)
                         fid = file_store.create_file_for_output(f"{fr.name}.middle.json", mj, sha256hex=sha)
                         output_files.middle_json = OutputFileRef(file_id=fid, bytes=len(mj))
                     elif fmt == "structured_content":
-                        cl2 = _json_utf8_bytes(await run_sync(result.structured_content))
+                        cl2 = _json_utf8_bytes(await run_sync(content_result.structured_content))
                         sha = hashlib.sha256(cl2).hexdigest()
                         file_store.store_blob(cl2, sha256hex=sha)
                         fid = file_store.create_file_for_output(f"{fr.name}.structured_content.json", cl2, sha256hex=sha)
@@ -1730,11 +1820,14 @@ async def _run_job(
                             exc_info=True,
                         )
 
-                # layout_pdf (fork 扩展): 在原始完整 PDF 上绘制版面框，仅 PDF 输入。
-                # 绘制失败不影响解析产物, 仅记录告警 (与 layout_quality 一致)。
+                # layout_pdf (fork 扩展): 仅 PDF 输入。翻译时输出译文按原始版面渲染的 PDF，
+                # 否则在原始完整 PDF 上绘制版面框。渲染失败不影响解析产物, 仅记录告警。
                 if "layout_pdf" in out_formats and suffix.lstrip(".").lower() == "pdf":
                     try:
-                        lp_bytes = await run_sync(_render_layout_pdf_bytes, data, result, page_range)
+                        if rec.translate is not None:
+                            lp_bytes = await run_sync(_render_translated_layout_pdf_bytes, content_result)
+                        else:
+                            lp_bytes = await run_sync(_render_layout_pdf_bytes, data, result, page_range)
                         lp_sha = hashlib.sha256(lp_bytes).hexdigest()
                         file_store.store_blob(lp_bytes, sha256hex=lp_sha)
                         lp_fid = file_store.create_file_for_output(f"{fr.name}.layout.pdf", lp_bytes, sha256hex=lp_sha)
@@ -1749,7 +1842,7 @@ async def _run_job(
 
                 # zip
                 if "zip" in out_formats:
-                    zip_bytes = await run_sync(_build_self_contained_zip_output, result)
+                    zip_bytes = await run_sync(_build_self_contained_zip_output, content_result)
                     zip_sha = hashlib.sha256(zip_bytes).hexdigest()
                     file_store.store_blob(zip_bytes, sha256hex=zip_sha)
                     zip_fid = file_store.create_file_for_output(f"{fr.name}.zip", zip_bytes, sha256hex=zip_sha)
@@ -2113,6 +2206,17 @@ async def create_job(
                 "Webhook callback is not supported by this Local Parse Server. Use polling via GET /v1/parse/jobs/{job_id}."
             ),
         )
+
+    # fork 扩展：请求翻译时提前校验服务端 translate 凭据，缺失时在建任务前返回 400。
+    if body.translate is not None:
+        try:
+            mineru_config.translate.model_copy(
+                update={"lang_in": body.translate.lang_in, "lang_out": body.translate.lang_out}
+            ).require_credentials()
+        except ValueError as exc:
+            _raise_api_error(
+                400, error_type="invalid_request_error", code="invalid_request", message=str(exc), param="translate"
+            )
 
     # validate output formats — advanced formats require API key
     for fmt in body.output_formats:

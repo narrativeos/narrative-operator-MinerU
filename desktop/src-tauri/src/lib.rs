@@ -64,6 +64,8 @@ pub fn run() {
             commands::stop_services,
             commands::get_connection,
             commands::set_connection,
+            commands::get_translate_config,
+            commands::set_translate_config,
             commands::pick_files,
             commands::save_artifact,
             commands::open_path

@@ -5,7 +5,21 @@ export interface ParseOptions {
   tier: string | null;
   ocrMode: OcrMode;
   pageRange: string;
+  translateEnabled: boolean;
+  translateLangOut: string;
 }
+
+/** 固定目标语言下拉（ISO 639-1 小写代码，与服务端 translate.lang_out 约定一致）。 */
+const TARGET_LANGUAGES: { code: string; label: string }[] = [
+  { code: "zh", label: "中文" },
+  { code: "en", label: "English" },
+  { code: "ja", label: "日本語" },
+  { code: "ko", label: "한국어" },
+  { code: "fr", label: "Français" },
+  { code: "de", label: "Deutsch" },
+  { code: "es", label: "Español" },
+  { code: "ru", label: "Русский" },
+];
 
 interface Props {
   tiers: TierInfo[];
@@ -18,6 +32,8 @@ export default function ParseForm({ tiers, files, disabled, onSubmit }: Props) {
   const [tier, setTier] = useState<string>("standard");
   const [ocrMode, setOcrMode] = useState<OcrMode>("auto");
   const [pageRange, setPageRange] = useState<string>("");
+  const [translateEnabled, setTranslateEnabled] = useState(false);
+  const [translateLangOut, setTranslateLangOut] = useState<string>("zh");
   const [submitting, setSubmitting] = useState(false);
 
   // 服务报告的可用档位变化时，校正当前选择。
@@ -68,13 +84,41 @@ export default function ParseForm({ tiers, files, disabled, onSubmit }: Props) {
         </div>
       )}
 
+      <div className="field">
+        <label className="checkbox-label">
+          <input
+            type="checkbox"
+            checked={translateEnabled}
+            onChange={(e) => setTranslateEnabled(e.target.checked)}
+            disabled={disabled}
+          />
+          翻译
+        </label>
+        {translateEnabled && (
+          <>
+            <select
+              value={translateLangOut}
+              onChange={(e) => setTranslateLangOut(e.target.value)}
+              disabled={disabled}
+            >
+              {TARGET_LANGUAGES.map((l) => (
+                <option key={l.code} value={l.code}>
+                  {l.label}
+                </option>
+              ))}
+            </select>
+            <small>源语言自动检测；译文将写入 markdown / middle_json / zip，并产出译文版面 layout.pdf。</small>
+          </>
+        )}
+      </div>
+
       <button
         className="btn primary"
         disabled={disabled || files.length === 0 || submitting}
         onClick={async () => {
           setSubmitting(true);
           try {
-            onSubmit({ tier: tier || null, ocrMode, pageRange });
+            onSubmit({ tier: tier || null, ocrMode, pageRange, translateEnabled, translateLangOut });
           } finally {
             setSubmitting(false);
           }

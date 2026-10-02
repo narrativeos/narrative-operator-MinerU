@@ -10,7 +10,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 
 use crate::platform::PlatformInfo;
-use crate::runtime::{self, ConnectionConfig, ConnectionMode, RuntimePaths, SetupProgress};
+use crate::runtime::{self, ConnectionConfig, ConnectionMode, RuntimePaths, SetupProgress, TranslateConfig};
 use crate::services::{ServiceManager, ServiceStatus};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -110,6 +110,20 @@ pub fn set_connection(state: State<'_, AppState>, mode: String, external_url: Op
     let config = ConnectionConfig { mode, external_url };
     config.save(&state.paths).map_err(|e| format!("failed to save connection config: {e}"))?;
     *state.connection.lock().unwrap() = config.clone();
+    Ok(config)
+}
+
+/// 读取翻译服务配置（api_key / base_url / model）。
+#[tauri::command]
+pub fn get_translate_config() -> TranslateConfig {
+    TranslateConfig::load()
+}
+
+/// 更新翻译服务配置并持久化到 `~/.mineru/config.yaml`。
+#[tauri::command]
+pub fn set_translate_config(api_key: String, base_url: String, model: String) -> Result<TranslateConfig, String> {
+    let config = TranslateConfig { api_key, base_url, model };
+    config.save().map_err(|e| format!("failed to save translate config: {e}"))?;
     Ok(config)
 }
 

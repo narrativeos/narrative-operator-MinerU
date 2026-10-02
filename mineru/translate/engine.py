@@ -57,7 +57,7 @@ class OpenAICompatibleEngine:
         if client is None:
             from openai import AsyncOpenAI
 
-            client = AsyncOpenAI(api_key=config.api_key, base_url=config.base_url)
+            client = AsyncOpenAI(api_key=config.api_key or "local", base_url=config.base_url)
         self._client = client
         self._owns_client = client is None
         self._semaphore = asyncio.Semaphore(config.max_concurrency)
