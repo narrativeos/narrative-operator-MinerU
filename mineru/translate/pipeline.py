@@ -93,14 +93,16 @@ async def aio_translate_middle_json(
     done = 0
     try:
         lock = asyncio.Lock()
+        semaphore = asyncio.Semaphore(config.max_concurrency)
 
         async def process(unit: TranslatableUnit) -> None:
             nonlocal done
-            try:
-                translated, cache_hit = await _translate_unit(unit, config, engine, cache)
-            except Exception as exc:
-                logger.warning("translation failed for unit {}: {}", unit.unit_id, type(exc).__name__)
-                translated, cache_hit = None, False
+            async with semaphore:
+                try:
+                    translated, cache_hit = await _translate_unit(unit, config, engine, cache)
+                except Exception as exc:
+                    logger.warning("translation failed for unit {}: {}", unit.unit_id, type(exc).__name__)
+                    translated, cache_hit = None, False
             async with lock:
                 if translated is not None:
                     translations[unit.unit_id] = translated

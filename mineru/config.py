@@ -569,7 +569,7 @@ class TranslateConfig(BaseModel):
     base_url: str = "http://127.0.0.1:1234/v1"
     model: str = "google/gemma-4-26b-a4b-qat"
     temperature: float = Field(default=0.3, ge=0.0, le=2.0)
-    max_concurrency: int = Field(default=8, ge=1)
+    max_concurrency: int = Field(default=4, ge=1)
     cache_path: str | None = None
     prompt: str | None = None
 
