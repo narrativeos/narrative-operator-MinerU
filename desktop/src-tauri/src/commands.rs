@@ -121,8 +121,8 @@ pub fn get_translate_config() -> TranslateConfig {
 
 /// 更新翻译服务配置并持久化到 `~/.mineru/config.yaml`。
 #[tauri::command]
-pub fn set_translate_config(api_key: String, base_url: String, model: String) -> Result<TranslateConfig, String> {
-    let config = TranslateConfig { api_key, base_url, model };
+pub fn set_translate_config(api_key: String, base_url: String, model: String, max_concurrency: u32) -> Result<TranslateConfig, String> {
+    let config = TranslateConfig { api_key, base_url, model, max_concurrency: max_concurrency.clamp(1, 64) };
     config.save().map_err(|e| format!("failed to save translate config: {e}"))?;
     Ok(config)
 }

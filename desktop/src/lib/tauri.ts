@@ -37,6 +37,7 @@ export interface TranslateConfig {
   api_key: string;
   base_url: string;
   model: string;
+  max_concurrency: number;
 }
 
 export interface ServiceStatus {
@@ -55,8 +56,8 @@ export const getConnection = (): Promise<ConnectionConfig> => invoke<ConnectionC
 export const setConnection = (mode: ConnectionMode, externalUrl: string | null): Promise<ConnectionConfig> =>
   invoke<ConnectionConfig>("set_connection", { mode, externalUrl });
 export const getTranslateConfig = (): Promise<TranslateConfig> => invoke<TranslateConfig>("get_translate_config");
-export const setTranslateConfig = (apiKey: string, baseUrl: string, model: string): Promise<TranslateConfig> =>
-  invoke<TranslateConfig>("set_translate_config", { apiKey, baseUrl, model });
+export const setTranslateConfig = (apiKey: string, baseUrl: string, model: string, maxConcurrency: number): Promise<TranslateConfig> =>
+  invoke<TranslateConfig>("set_translate_config", { apiKey, baseUrl, model, maxConcurrency });
 export const serviceStatus = (): Promise<ServiceStatus> => invoke<ServiceStatus>("service_status");
 export const serviceLogs = (): Promise<string[]> => invoke<string[]>("service_logs");
 export const startServices = (): Promise<ServiceStatus> => invoke<ServiceStatus>("start_services");

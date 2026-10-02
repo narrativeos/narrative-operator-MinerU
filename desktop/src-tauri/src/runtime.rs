@@ -155,6 +155,8 @@ pub struct TranslateConfig {
     pub base_url: String,
     #[serde(default = "default_translate_model")]
     pub model: String,
+    #[serde(default = "default_translate_max_concurrency")]
+    pub max_concurrency: u32,
 }
 
 fn default_translate_base_url() -> String {
@@ -165,9 +167,13 @@ fn default_translate_model() -> String {
     "google/gemma-4-26b-a4b-qat".into()
 }
 
+fn default_translate_max_concurrency() -> u32 {
+    4
+}
+
 impl Default for TranslateConfig {
     fn default() -> Self {
-        Self { api_key: String::new(), base_url: default_translate_base_url(), model: default_translate_model() }
+        Self { api_key: String::new(), base_url: default_translate_base_url(), model: default_translate_model(), max_concurrency: default_translate_max_concurrency() }
     }
 }
 
@@ -208,6 +214,9 @@ impl TranslateConfig {
         if let Some(v) = translate.get("model").and_then(|v| v.as_str()) {
             cfg.model = v.to_string();
         }
+        if let Some(v) = translate.get("max_concurrency").and_then(|v| v.as_u64()) {
+            cfg.max_concurrency = v.clamp(1, 64) as u32;
+        }
         cfg
     }
 
@@ -227,6 +236,7 @@ impl TranslateConfig {
             ("api_key".into(), serde_yaml::Value::String(self.api_key.clone())),
             ("base_url".into(), serde_yaml::Value::String(self.base_url.clone())),
             ("model".into(), serde_yaml::Value::String(self.model.clone())),
+            ("max_concurrency".into(), serde_yaml::Value::Number(self.max_concurrency.into())),
         ]);
         mapping.insert("translate".into(), serde_yaml::Value::Mapping(translate_map));
         let text = serde_yaml::to_string(&doc).map_err(|e| e.to_string())?;

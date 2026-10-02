@@ -23,6 +23,7 @@ export default function StatusBar({ service, platform, connection, onStart, onSt
   const [translApiKey, setTranslApiKey] = useState("");
   const [translBaseUrl, setTranslBaseUrl] = useState("http://127.0.0.1:1234/v1");
   const [translModel, setTranslModel] = useState("google/gemma-4-26b-a4b-qat");
+  const [translMaxConcurrency, setTranslMaxConcurrency] = useState("4");
 
   const localApiUrl = !isExternal ? `http://127.0.0.1:${service?.api_port ?? 8401}` : null;
 
@@ -53,6 +54,7 @@ export default function StatusBar({ service, platform, connection, onStart, onSt
       setTranslApiKey(tc.api_key);
       setTranslBaseUrl(tc.base_url);
       setTranslModel(tc.model);
+      setTranslMaxConcurrency(String(tc.max_concurrency));
     } catch {
       // 加载失败时使用默认值
     }
@@ -64,7 +66,7 @@ export default function StatusBar({ service, platform, connection, onStart, onSt
     setError(null);
     try {
       await onSaveConnection(mode, mode === "external" ? url : null);
-      await setTranslateConfig(translApiKey, translBaseUrl, translModel);
+      await setTranslateConfig(translApiKey, translBaseUrl, translModel, parseInt(translMaxConcurrency, 10) || 4);
       setShowSettings(false);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -187,6 +189,16 @@ export default function StatusBar({ service, platform, connection, onStart, onSt
                 placeholder="google/gemma-4-26b-a4b-qat"
                 value={translModel}
                 onChange={(e) => setTranslModel(e.target.value)}
+              />
+              <label className="field-label">并发数（同时翻译请求上限）</label>
+              <input
+                className="url-input"
+                type="number"
+                min={1}
+                max={64}
+                placeholder="4"
+                value={translMaxConcurrency}
+                onChange={(e) => setTranslMaxConcurrency(e.target.value)}
               />
             </div>
 
