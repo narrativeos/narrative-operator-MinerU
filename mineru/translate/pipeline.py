@@ -85,10 +85,13 @@ async def aio_translate_middle_json(
         return TranslationResult(middle_json=middle_json, stats=stats)
 
     own_engine = engine is None
+    active_engine: TranslateEngine
     if own_engine:
         from .engine import OpenAICompatibleEngine
 
-        engine = OpenAICompatibleEngine(config)
+        active_engine = OpenAICompatibleEngine(config)
+    else:
+        active_engine = engine
     translations: dict[str, str] = {}
     done = 0
     try:
@@ -99,7 +102,7 @@ async def aio_translate_middle_json(
             nonlocal done
             async with semaphore:
                 try:
-                    translated, cache_hit = await _translate_unit(unit, config, engine, cache)
+                    translated, cache_hit = await _translate_unit(unit, config, active_engine, cache)
                 except Exception as exc:
                     logger.warning("translation failed for unit {}: {}", unit.unit_id, type(exc).__name__)
                     translated, cache_hit = None, False
@@ -115,7 +118,7 @@ async def aio_translate_middle_json(
         await asyncio.gather(*(process(unit) for unit in units))
     finally:
         if own_engine:
-            await engine.close()
+            await active_engine.close()
 
     translated_document, fallbacks = restore_units(middle_json, units, translations)
     stats.translated = len(translations)
