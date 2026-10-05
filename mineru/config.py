@@ -453,6 +453,7 @@ class VlmConfig(BaseModel):
         value = value.strip()
         if not value:
             return ""
+        parts = None
         try:
             parts = urlsplit(value)
             valid = (
@@ -467,7 +468,7 @@ class VlmConfig(BaseModel):
             _ = parts.port
         except ValueError:
             valid = False
-        if not valid:
+        if parts is None or not valid:
             raise ValueError("model.vlm.server_url must be an HTTP(S) service URL without credentials, query or fragment")
         path = parts.path.rstrip("/")
         if path.endswith("/v1"):
