@@ -19,7 +19,6 @@ import os
 import pathlib
 import secrets
 import shutil
-import sqlite3
 import tempfile
 import threading
 import time
@@ -54,6 +53,7 @@ from ..filetypes import (
     is_flash_only_parse_extension,
 )
 from ..model.ocr.language import PUBLIC_OCR_LANGUAGES, validate_public_ocr_lang
+from ..queue import QueueFullError, QueueStore, QueueTask, default_queue_db_path
 from ..types import SERVER_TIERS, TIERS_BY_SERVER_TIER, DeploymentTier, PageInfo, ServerTier, Tier, select_default_quality_tier
 from ..utils.async_utils import drain_future, run_sync
 from ..model.vlm.async_runtime import RuntimeOwner, runtime_owner
@@ -248,6 +248,8 @@ def _error_type_for_status(status_code: int) -> str:
         return "authentication_error"
     if status_code == 403:
         return "permission_error"
+    if status_code == 429:
+        return "rate_limit_error"
     if 400 <= status_code < 500:
         return "invalid_request_error"
     return "api_error"
@@ -581,6 +583,7 @@ class JobAsyncResponse(BaseModel):
     progress: JobProgress | None = None
     files: list[JobFileResult]
     links: JobLinks
+    queued_ahead: int | None = None
 
 
 class JobListItem(BaseModel):
@@ -1248,95 +1251,134 @@ class _JobRecord:
         )
 
 
-class _JobPersistence:
-    """JobStore 的 SQLite 持久化层 (fork 扩展)。
+# 任务状态 → 共享队列状态映射 (completed/partial 均视为 done)。
+_JOB_TO_TASK_STATUS: dict[str, str] = {
+    "queued": "pending",
+    "running": "running",
+    "completed": "done",
+    "partial": "done",
+    "failed": "failed",
+    "canceled": "canceled",
+}
 
-    将 _JobRecord 序列化为 JSON 存入 jobs 表, 使解析任务可跨 worker 重启恢复。
-    使用 WAL 模式与线程锁保证事件循环内同步写入的线程安全。
-    """
-
-    def __init__(self, db_path: str) -> None:
-        self._db_path = db_path
-        pathlib.Path(db_path).parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(db_path, check_same_thread=False)
-        self._lock = threading.Lock()
-        self._conn.execute("PRAGMA journal_mode=WAL")
-        self._conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS jobs (
-                job_id TEXT PRIMARY KEY,
-                status TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                data TEXT NOT NULL
-            )
-            """
-        )
-        self._conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_created_at ON jobs(created_at)")
-        self._conn.commit()
-
-    def upsert(self, rec: _JobRecord) -> None:
-        data = json.dumps(rec.to_dict(), ensure_ascii=False)
-        with self._lock:
-            self._conn.execute(
-                "INSERT OR REPLACE INTO jobs (job_id, status, created_at, data) VALUES (?, ?, ?, ?)",
-                (rec.id, rec.status, rec.created_at, data),
-            )
-            self._conn.commit()
-
-    def load_all(self) -> list[_JobRecord]:
-        with self._lock:
-            rows = self._conn.execute("SELECT data FROM jobs").fetchall()
-        records = []
-        for (raw,) in rows:
-            try:
-                records.append(_JobRecord.from_dict(json.loads(raw)))
-            except (KeyError, ValueError, TypeError) as exc:
-                logger.warning("Skipping corrupt persisted job record: %s", exc)
-        return records
-
-    def close(self) -> None:
-        with self._lock:
-            self._conn.close()
+_TERMINAL_JOB_STATUSES: frozenset[str] = frozenset({"completed", "partial", "failed", "canceled"})
 
 
 class JobStore:
-    def __init__(self, concurrency: int = 1, db_path: str | None = None) -> None:
+    """解析任务存储: 进程内执行 + 共享 SQLite 队列持久化。
+
+    队列数据库 (:class:`mineru.queue.QueueStore`) 是任务状态的唯一事实源:
+    它提供 pending 上限 (429)、排队可见性, 并允许其他进程 (CLI/doclib)
+    观察与取消任务。进程内执行仍走信号量与应用租约 (:meth:`start_task`)。
+    """
+
+    def __init__(self, concurrency: int = 1, db_path: str | None = None, *, max_pending: int = 100) -> None:
         self._jobs: dict[str, _JobRecord] = {}
+        self._requests: dict[str, CreateJobRequest] = {}
         self._concurrency = max(1, concurrency)
         self._semaphore = asyncio.Semaphore(self._concurrency)
         self._started_at = JobStore._now()
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._closing = False
         self.runtime_owner = RuntimeOwner()
-        self._persistence: _JobPersistence | None = None
+        self._app_state: State | None = None
         if db_path:
-            self._persistence = _JobPersistence(db_path)
-            self._restore_jobs()
+            self._queue = QueueStore(db_path, max_pending=max_pending)
+        else:
+            # 未指定队列库时使用临时队列: 进程内语义不变, 无跨进程可见性。
+            ephemeral_dir = pathlib.Path(tempfile.mkdtemp(prefix="mineru_jobqueue_"))
+            self._queue = QueueStore(ephemeral_dir / "queue.db", max_pending=max_pending)
+        self._recover_interrupted()
 
-    def _restore_jobs(self) -> None:
-        """启动时从 SQLite 恢复历史任务; 中断的 running/queued 任务标记为 failed。"""
-        if self._persistence is None:
-            return
-        restored = self._persistence.load_all()
+    def _recover_interrupted(self) -> None:
+        """启动时将重启前 running 的任务标记 failed (无法安全续跑); pending 的等待 resume_pending 重新入队。"""
         recovered = 0
-        for rec in restored:
-            # 重启前正在执行或排队的任务无法继续, 标记为 failed 以便客户端感知。
-            if rec.status in ("queued", "running"):
+        for task in self._queue.list(limit=10_000):
+            if task.status != "running":
+                continue
+            rec = self._record_from_task(task)
+            if rec.status in _TERMINAL_JOB_STATUSES:
+                continue
+            rec.status = "failed"
+            rec.finished_at = rec.finished_at or self._now()
+            self._jobs[rec.id] = rec
+            self._persist(rec)
+            self._queue.fail(task.id, error_code="server_restarted", error_msg="Server restarted while the job was running")
+            recovered += 1
+        if recovered:
+            logger.info("Marked %d interrupted job(s) as failed from %s", recovered, self._queue.db_path)
+
+    def resume_pending(self) -> None:
+        """重启后重新入队 pending 任务 (payload 保留原始请求, 可重新执行)。"""
+        requeued = 0
+        for task in self._queue.list(limit=10_000):
+            if task.status != "pending":
+                continue
+            rec = self._record_from_task(task)
+            if rec.status in _TERMINAL_JOB_STATUSES:
+                continue
+            request = self._request_from_task(task)
+            if request is None:
                 rec.status = "failed"
                 rec.finished_at = rec.finished_at or self._now()
-                recovered += 1
+                self._jobs[rec.id] = rec
+                self._persist(rec)
+                self._queue.fail(task.id, error_code="no_request", error_msg="Job payload has no request; cannot re-execute")
+                continue
             self._jobs[rec.id] = rec
-        if restored:
-            logger.info(
-                "Restored %d persisted job(s) from %s (%d interrupted marked failed)",
-                len(restored),
-                self._persistence._db_path,
-                recovered,
-            )
+            self._requests[rec.id] = request
+            self.start_task(rec, self.operation_for(rec, request))
+            requeued += 1
+        if requeued:
+            logger.info("Requeued %d pending job(s) from %s", requeued, self._queue.db_path)
+
+    def _job_payload(self, rec: _JobRecord) -> dict[str, Any]:
+        """任务 payload 信封: 记录 + 原始请求, 使任务在重启后可重新执行。"""
+        request = self._requests.get(rec.id)
+        return {
+            "v": 1,
+            "record": rec.to_dict(),
+            "request": request.model_dump(mode="json") if request is not None else None,
+        }
+
+    def _record_from_task(self, task: QueueTask) -> _JobRecord:
+        data = task.result if task.result is not None else task.payload
+        record = data.get("record") if isinstance(data, dict) else None
+        if not isinstance(record, dict):
+            return _JobRecord(id=task.id, status="failed")
+        return _JobRecord.from_dict(record)
+
+    def _request_from_task(self, task: QueueTask) -> CreateJobRequest | None:
+        data = task.result if task.result is not None else task.payload
+        request = data.get("request") if isinstance(data, dict) else None
+        if not isinstance(request, dict):
+            return None
+        return CreateJobRequest.model_validate(request)
 
     def _persist(self, rec: _JobRecord) -> None:
-        if self._persistence is not None:
-            self._persistence.upsert(rec)
+        self._queue.update_payload(rec.id, self._job_payload(rec), status=_JOB_TO_TASK_STATUS.get(rec.status))
+
+    def operation_for(self, rec: _JobRecord, request: CreateJobRequest) -> Callable[[], Awaitable[None]]:
+        """构造任务执行闭包 (create 路由与重启重新入队共用)。"""
+
+        async def run_job() -> None:
+            state = self._app_state
+            await _run_job(
+                rec,
+                request,
+                state.file_store,
+                image_analysis=state.image_analysis,
+                url_timeout=state.url_timeout,
+                allow_local_source=state.allow_local_source,
+                max_inline_bytes=state.max_inline_bytes,
+                allow_http_source=state.allow_http_source,
+                max_url_bytes=state.max_url_bytes,
+                flash_enabled=state.flash_enabled,
+                vlm_config=state.vlm_config,
+                job_store=self,
+            )
+
+        return run_job
 
     def start_task(self, rec: _JobRecord, operation: Callable[[], Awaitable[None]]) -> None:
         """保存真实后台任务及所属应用租约，排队取消也不会开始解析。"""
@@ -1378,9 +1420,15 @@ class JobStore:
         tasks = list(self._tasks.items())
         for job_id, task in tasks:
             if not task.done():
-                rec = self._jobs[job_id]
-                if rec.status != "canceled":
+                rec = self._jobs.get(job_id)
+                if rec is None:
+                    queued = self._queue.get(job_id)
+                    rec = self._record_from_task(queued) if queued is not None else None
+                if rec is not None and rec.status != "canceled":
                     rec.status = "canceled"
+                    rec.finished_at = self._now()
+                    self._persist(rec)
+                    self._queue.cancel(job_id)
                     task.cancel()
         try:
             await drain_future(asyncio.gather(*(task for _, task in tasks), return_exceptions=True))
@@ -1388,9 +1436,6 @@ class JobStore:
             from ..model.vlm.runtime import ModelSingleton
 
             await run_sync(ModelSingleton().release_owner, self.runtime_owner)
-        if self._persistence is not None:
-            self._persistence.close()
-            self._persistence = None
 
     @staticmethod
     def _new_job_id() -> str:
@@ -1429,12 +1474,22 @@ class JobStore:
                 )
             )
         rec.progress.total = len(rec.files)
+        self._requests[job_id] = req
+        try:
+            self._queue.submit("parse_job", self._job_payload(rec), task_id=job_id)
+        except QueueFullError as exc:
+            del self._requests[job_id]
+            _raise_api_error(429, error_type="rate_limit_error", code="queue_full", message=str(exc))
         self._jobs[job_id] = rec
-        self._persist(rec)
         return rec
 
     def get(self, job_id: str) -> _JobRecord:
         rec = self._jobs.get(job_id)
+        if rec is None:
+            task = self._queue.get(job_id)
+            if task is not None:
+                rec = self._record_from_task(task)
+                self._jobs[job_id] = rec
         if rec is None:
             _raise_api_error(
                 404,
@@ -1458,6 +1513,7 @@ class JobStore:
         if task is not None and not task.done():
             task.cancel()
         self._persist(rec)
+        self._queue.cancel(job_id)
         return rec
 
     def list_jobs(
@@ -1469,7 +1525,7 @@ class JobStore:
         created_after: str | None,
         order: str = "desc",
     ) -> JobListResponse:
-        recs = list(self._jobs.values())
+        recs = [self._record_from_task(task) for task in self._queue.list(limit=10_000)]
         if status_filter:
             allowed = set(status_filter.split(","))
             recs = [r for r in recs if r.status in allowed]
@@ -1500,6 +1556,7 @@ class JobStore:
         )
 
     def build_response(self, rec: _JobRecord, *, access_level: AccessLevel) -> JobAsyncResponse:
+        queued_ahead = self._queue.queued_ahead(rec.id) if rec.status == "queued" else None
         return JobAsyncResponse(
             job_id=rec.id,
             status=rec.status,
@@ -1512,12 +1569,14 @@ class JobStore:
             progress=rec.progress,
             files=rec.files,
             links=rec.links or JobLinks(self="", cancel=""),
+            queued_ahead=queued_ahead,
         )
 
     def usage(self, access_level: AccessLevel) -> UsageResponse:
-        files_processed = sum(1 for j in self._jobs.values() for fr in j.files if fr.status == "completed")
+        recs = [self._record_from_task(task) for task in self._queue.list(limit=10_000)]
+        files_processed = sum(1 for j in recs for fr in j.files if fr.status == "completed")
         processed_page_count = sum(
-            sum(_count_pages_in_range(fr.page_range) for fr in j.files if fr.status == "completed") for j in self._jobs.values()
+            sum(_count_pages_in_range(fr.page_range) for fr in j.files if fr.status == "completed") for j in recs
         )
         return UsageResponse(
             access_level=access_level,
@@ -1525,7 +1584,7 @@ class JobStore:
             current=UsageCurrent(
                 pages_processed=processed_page_count,
                 files_processed=files_processed,
-                jobs_created=len(self._jobs),
+                jobs_created=len(recs),
             ),
             limits=UsageLimits(
                 max_concurrent_jobs=self._concurrency,
@@ -1534,6 +1593,7 @@ class JobStore:
 
     def install(self, app_state: State) -> None:
         app_state.job_store = self
+        self._app_state = app_state
 
 
 # ── source helpers ───────────────────────────────────────────────────
@@ -2303,33 +2363,7 @@ async def create_job(
     if job_store._closing:
         _raise_api_error(503, error_type="engine_error", code="server_shutting_down", message="Server is shutting down")
     rec = job_store.create(body, file_store)
-    url_timeout_val: int = request.app.state.url_timeout
-    allow_local_source_val: bool = request.app.state.allow_local_source
-    max_inline_bytes_val: int = request.app.state.max_inline_bytes
-    allow_http_source_val: bool = request.app.state.allow_http_source
-    max_url_bytes_val: int = request.app.state.max_url_bytes
-    flash_enabled_val: bool = request.app.state.flash_enabled
-    image_analysis_val: bool = request.app.state.image_analysis
-    vlm_config_val: VlmConfig = request.app.state.vlm_config
-
-    async def _bg_run() -> None:
-        """运行任务内容，排队和租约由 JobStore 统一管理。"""
-        await _run_job(
-            rec,
-            body,
-            file_store,
-            image_analysis=image_analysis_val,
-            url_timeout=url_timeout_val,
-            allow_local_source=allow_local_source_val,
-            max_inline_bytes=max_inline_bytes_val,
-            allow_http_source=allow_http_source_val,
-            max_url_bytes=max_url_bytes_val,
-            flash_enabled=flash_enabled_val,
-            vlm_config=vlm_config_val,
-            job_store=job_store,
-        )
-
-    job_store.start_task(rec, _bg_run)
+    job_store.start_task(rec, job_store.operation_for(rec, body))
     return JSONResponse(
         content=job_store.build_response(rec, access_level=access_level).model_dump(by_alias=True), status_code=202
     )
@@ -2646,6 +2680,10 @@ def create_app(
         Initialize the VLM client and local Hybrid models at startup. Ignored for Flash.
     vlm_config:
         Complete VLM connection configuration override; defaults to global model.vlm settings.
+    job_db_path:
+        SQLite path for the shared parse-job queue.  Empty selects the default
+        shared queue database (``~/.mineru/queue.db``); an explicit path is used
+        as-is.  The queue database is the single source of truth for job state.
     """
     upload_dir = upload_dir or ""
     tier = _normalize_server_tier(tier)
@@ -2719,6 +2757,7 @@ def create_app(
                         _preload_tier,
                         preload_result.engine,
                     )
+            job_store.resume_pending()
             yield
         finally:
             runtime_owner.reset(token)
@@ -2951,7 +2990,7 @@ def _build_server_log_config(log_level: str) -> dict[str, Any]:
     "--job-db-path",
     default="",
     type=str,
-    help="SQLite path for parse-job persistence (fork). Empty disables persistence.",
+    help="SQLite path for the shared parse-job queue. Empty uses the default shared queue database (~/.mineru/queue.db).",
 )
 def main(
     host: str,
@@ -3029,7 +3068,7 @@ def main(
             image_analysis=not disable_image_analysis,
             preload_models=preload_models,
             vlm_config=vlm_settings,
-            job_db_path=job_db_path,
+            job_db_path=job_db_path or str(default_queue_db_path()),
         )
     except ParseServerStartupError as exc:
         if control_watcher is not None:

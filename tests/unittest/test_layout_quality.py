@@ -1421,18 +1421,19 @@ class TestLayoutQualityV1API(unittest.TestCase):
             rec = store1.create(req, fs)
             rec.status = 'running'
             store1._persist(rec)
-            store1._persistence.close()
             store2 = JobStore(concurrency=1, db_path=db)
             restored = store2.get(rec.id)
             self.assertEqual(restored.status, 'failed')
             self.assertEqual(restored.output_formats, ['markdown', 'layout_quality'])
             self.assertEqual(restored.files[0].name, 'demo.pdf')
 
-    def test_job_store_no_persistence_without_db(self):
+    def test_job_store_uses_ephemeral_queue_without_db(self):
+        """未指定队列库时使用临时队列: 无跨进程可见性, 进程内语义不变。"""
         from mineru.parser.api_server import JobStore
 
         store = JobStore(concurrency=1)
-        self.assertIsNone(store._persistence)
+        self.assertIn('mineru_jobqueue_', store._queue.db_path)
+        self.assertTrue(os.path.exists(store._queue.db_path))
 
 
 if __name__ == '__main__':

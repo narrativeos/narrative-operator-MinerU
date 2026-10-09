@@ -60,6 +60,20 @@ def default_db_path(base_dir: str | Path) -> Path:
     return Path(base_dir) / "queue.db"
 
 
+def default_queue_db_path() -> Path:
+    """Canonical shared queue database: ``$MINERU_QUEUE_DB`` or ``~/.mineru/queue.db``.
+
+    The ``MINERU_HOME`` convention (as used by the rest of MinerU) relocates
+    the base directory.  Read at call time, never at import time.
+    """
+    configured = os.getenv("MINERU_QUEUE_DB")
+    if configured not in (None, ""):
+        return Path(os.path.expanduser(configured))
+    home = os.getenv("MINERU_HOME")
+    base = os.path.expanduser(home) if home not in (None, "") else os.path.join(os.path.expanduser("~"), ".mineru")
+    return Path(base) / "queue.db"
+
+
 class QueueStore:
     """Thread- and process-safe SQLite task queue (WAL, per-operation connections).
 
@@ -163,6 +177,32 @@ class QueueStore:
             conn.close()
         return self._row_to_task(row) if row is not None else None
 
+
+    def update_payload(self, task_id: str, payload: dict[str, Any], *, status: str | None = None) -> None:
+        """Replace a task's payload (and optionally its queue status).
+
+        For long-running owners that mutate task state over time.  The row is
+        created when missing so a late update never loses data.  Terminal
+        statuses are sticky: a non-terminal status never overwrites them, and
+        a terminal status always wins.
+        """
+        now = now_ms()
+        conn = self._connect()
+        try:
+            conn.execute(
+                "INSERT INTO tasks (id, type, status, priority, payload, created_at) VALUES (?, 'record', 'pending', 0, ?, ?) "
+                "ON CONFLICT(id) DO UPDATE SET payload=excluded.payload",
+                (task_id, json.dumps(payload, ensure_ascii=False), now),
+            )
+            if status is not None:
+                terminal = 1 if status in (DONE, FAILED, CANCELED) else 0
+                conn.execute(
+                    "UPDATE tasks SET status=? WHERE id=? AND (status NOT IN (?, ?, ?) OR ?)",
+                    (status, task_id, DONE, FAILED, CANCELED, terminal),
+                )
+            conn.commit()
+        finally:
+            conn.close()
 
     # ── terminal transitions ───────────────────────────────────────
 

@@ -6,6 +6,7 @@ import click
 import typer
 
 from ...parser import api_server as parser_api_server
+from ...queue import default_queue_db_path
 from ...types import SERVER_TIERS, ServerTier
 from ...model.ocr.language import PUBLIC_OCR_LANGUAGES, validate_public_ocr_lang
 from ...utils.i18n import t
@@ -59,7 +60,11 @@ def api_server_cmd(
         False, "--preload-models", help=t("Initialize VLM client and local Hybrid models at startup")
     ),
     api_key: str | None = typer.Option(None, "--api-key", help=t("Optional fixed API key")),
-    job_db_path: str = typer.Option("", "--job-db-path", help=t("SQLite path for parse-job persistence; empty disables")),
+    job_db_path: str = typer.Option(
+        "",
+        "--job-db-path",
+        help=t("SQLite path for the parse-job queue; empty uses ~/.mineru/queue.db"),
+    ),
     vlm_server_url: str | None = typer.Option(
         None, "--vlm-server-url", help=t("Remote VLM URL; empty value selects local VLM")
     ),
@@ -123,7 +128,8 @@ def api_server_cmd(
                 *(["--disable-image-analysis"] if disable_image_analysis else []),
                 *(["--preload-models"] if preload_models else []),
                 *(["--api-key", api_key] if api_key else []),
-                *(["--job-db-path", job_db_path] if job_db_path else []),
+                "--job-db-path",
+                job_db_path or str(default_queue_db_path()),
             ],
             prog_name="mineru-kit api-server",
             standalone_mode=False,

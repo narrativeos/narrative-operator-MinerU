@@ -2170,9 +2170,11 @@ def test_usage_counts_completed_files_and_reports_configured_concurrency(tmp_pat
     rec_a.files[0].status = "completed"
     rec_a.files[1].status = "failed"
     rec_a.status = "partial"
+    store._persist(rec_a)
     rec_b = store.create(_request("b1.html"), file_store)
     rec_b.files[0].status = "completed"
     rec_b.status = "completed"
+    store._persist(rec_b)
 
     async def _report_while_busy() -> "api_server.UsageResponse":
         await store._semaphore.acquire()
