@@ -4,10 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import time
 
 from ..services.parse_svc import ParseService
-from ..types import PARSE_STATUS_FAILED
 
 logger = logging.getLogger("mineru.parse_worker")
 
@@ -71,12 +69,7 @@ class ParseWorkerPool:
                     exc_info=(type(exc), exc, exc.__traceback__),
                 )
                 try:
-                    now = int(time.time() * 1000)
-                    await self.parse_svc.db.execute(
-                        "UPDATE parses SET status=?, error_code=?, error_msg=?, "
-                        "locked_at=NULL, updated_at=? WHERE id=?",
-                        (PARSE_STATUS_FAILED, "parse_failed", str(exc)[:500], now, task["id"]),
-                    )
+                    await self.parse_svc.fail_task(task["id"], "parse_failed", str(exc)[:500])
                 except Exception:
                     pass
 

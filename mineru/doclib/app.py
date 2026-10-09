@@ -21,6 +21,7 @@ from loguru import logger as loguru_logger
 
 from ..config import Config, LogConfig, _mineru_home, config, get_config_source
 from ..errors import MineruError, error_response, http_status_for
+from ..queue import RUNNING, default_queue_db_path
 from ..utils.logger import configure_global_log_level
 from ..utils.stdio import configure_standard_streams
 from .endpoint import EndpointTransport, read_endpoint_file, remove_endpoint_file, uds_available, write_endpoint_file
@@ -92,6 +93,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
             data_dir,
             parse_lock_timeout_sec=cfg.doclib.parse_lock_timeout_sec,
             telemetry_svc=state.telemetry_svc,
+            queue_db_path=default_queue_db_path(),
         )
         state.scan_svc = ScanService(
             state.db,
@@ -104,6 +106,23 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         state.cleanup_svc = CleanupService(state.db, data_dir)
 
         await state.db.execute("UPDATE files SET locked_at = NULL WHERE locked_at IS NOT NULL")
+        # One-time: mirror pre-queue legacy pending parse rows into the shared queue.
+        await state.parse_svc.backfill_queue()
+        # Restart recovery: interrupted (parsing) parses fail; the queue task is
+        # the lifecycle authority, the parses row mirrors it.
+        parsing_rows = cast(
+            list[dict[str, object]],
+            await state.db.fetchall("SELECT * FROM parses WHERE status=?", (PARSE_STATUS_PARSING,)),
+        )
+        for row in parsing_rows:
+            task_id = f"parse_{row['id']}"
+            task = state.parse_svc.queue.get(task_id)
+            if task is not None and task.status == RUNNING:
+                state.parse_svc.queue.fail(
+                    task_id,
+                    error_code="server_restarted",
+                    error_msg="Server restarted while the parse was running",
+                )
         await state.db.execute(
             "UPDATE parses SET locked_at = NULL, status = ? WHERE status = ?",
             (PARSE_STATUS_FAILED, PARSE_STATUS_PARSING),

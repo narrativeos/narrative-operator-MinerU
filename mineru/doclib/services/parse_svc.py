@@ -6,11 +6,13 @@ import asyncio
 import json
 import logging
 import os
+import tempfile
 import time
+import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal, cast
+from typing import Any, Literal, cast
 from urllib.parse import urlparse
 
 from ...errors import InvalidRequestError, MineruError
@@ -36,6 +38,7 @@ from ...parser.page_range import (
     normalize_result_page_range,
     parse_page_range_set,
 )
+from ...queue import QueueFullError, QueueStore
 from ...types import QUALITY_TIERS, TIER_ORDER, PageInfo, Tier, select_default_quality_tier, select_parsing_rule_tier
 from ..core.db import DatabaseManager
 from ..core.file_io import (
@@ -252,6 +255,8 @@ class ParseService:
         *,
         parse_lock_timeout_sec: int,
         telemetry_svc: object | None = None,
+        queue_store: QueueStore | None = None,
+        queue_db_path: str | Path | None = None,
     ) -> None:
         self.db = db
         self.fts = fts
@@ -259,6 +264,88 @@ class ParseService:
         self.data_dir = os.path.expanduser(data_dir)
         self.parse_lock_timeout_ms = parse_lock_timeout_sec * 1000
         self.telemetry_svc = telemetry_svc
+        if queue_store is not None:
+            self.queue = queue_store
+        elif queue_db_path is not None:
+            self.queue = QueueStore(queue_db_path)
+        else:
+            # In-process isolation: a per-instance ephemeral queue keeps tests
+            # and non-server callers from touching the shared queue database.
+            ephemeral_dir = tempfile.mkdtemp(prefix="mineru_doclib_queue_")
+            self.queue = QueueStore(Path(ephemeral_dir) / "queue.db")
+
+    # ── queue bridge ───────────────────────────────────────────────
+
+    @staticmethod
+    def task_id_for_parse(parse_id: int) -> str:
+        """Queue task id mirroring a parses row (1:1, derived, stable)."""
+        return f"parse_{parse_id}"
+
+    @staticmethod
+    def _parse_payload(parse_id: int, sha256: str, tier: str, page_range: str, privacy: str) -> dict[str, Any]:
+        return {
+            "v": 1,
+            "parse_id": parse_id,
+            "sha256": sha256,
+            "tier": tier,
+            "page_range": page_range,
+            "privacy": privacy,
+        }
+
+    async def _enqueue_parse(
+        self,
+        parse_id: int,
+        sha256: str,
+        tier: str,
+        page_range: str,
+        privacy: str,
+        *,
+        priority: int,
+    ) -> None:
+        """Mirror a fresh pending parses row into the shared queue.
+
+        A full queue fails the row (``queue_full``) and raises so the caller
+        can surface the error; the row stays queryable as failed.
+        """
+        payload = self._parse_payload(parse_id, sha256, tier, page_range, privacy)
+        try:
+            await asyncio.to_thread(
+                self.queue.submit, "parse", payload, task_id=self.task_id_for_parse(parse_id), priority=priority
+            )
+        except QueueFullError as exc:
+            await self._fail_task(parse_id, "queue_full", str(exc))
+            raise MineruError("queue_full", str(exc), "queue") from exc
+
+    async def backfill_queue(self) -> int:
+        """One-time: mirror legacy pending parses rows into the shared queue.
+
+        Databases created before the queue migration hold pending rows with no
+        queue task; each is submitted once (idempotent) so workers can claim it.
+        """
+        rows = cast(
+            list[ParseRow],
+            await self.db.fetchall("SELECT * FROM parses WHERE status=?", (PARSE_STATUS_PENDING,)),
+        )
+        backfilled = 0
+        for row in rows:
+            task_id = self.task_id_for_parse(row["id"])
+            if await asyncio.to_thread(self.queue.get, task_id) is not None:
+                continue
+            try:
+                await asyncio.to_thread(
+                    self.queue.submit,
+                    "parse",
+                    self._parse_payload(row["id"], row["sha256"], row["tier"], row["page_range"], row.get("privacy", "local")),
+                    task_id=task_id,
+                    priority=row.get("priority", 0),
+                )
+            except QueueFullError:
+                logger.warning("Queue full; legacy pending parse row %s left unqueued", row["id"])
+                continue
+            backfilled += 1
+        if backfilled:
+            logger.info("Backfilled %d legacy pending parse row(s) into %s", backfilled, self.queue.db_path)
+        return backfilled
 
     # ── discovery / ingestion (shared) ──────────────────────
 
@@ -656,11 +743,15 @@ class ParseService:
             "UPDATE files SET sha256=?, locked_at=NULL, updated_at=? WHERE path=?",
             (sha256, now, path),
         )
-        await self.db.execute(
+        parse_id = await self.db.execute_insert(
             "INSERT INTO parses (sha256, tier, page_range, status, privacy, priority, created_at, updated_at) "
             "VALUES (?, ?, ?, ?, ?, 0, ?, ?)",
             (sha256, tier, parse_page_range, PARSE_STATUS_PENDING, privacy, now, now),
         )
+        try:
+            await self._enqueue_parse(parse_id, sha256, tier, parse_page_range, privacy, priority=0)
+        except MineruError:
+            logger.warning("Ingest parse enqueue failed for %s: %s", sha256, "queue full")
         await self._record_count("parse_task.created.count", dimensions={"tier": tier})
 
         return cast(FileRow | None, await self.db.fetchone("SELECT * FROM files WHERE path=?", (path,)))
@@ -798,6 +889,7 @@ class ParseService:
                         "UPDATE parses SET priority=1, updated_at=? WHERE id=?",
                         (now, batch["id"]),
                     )
+                    await asyncio.to_thread(self.queue.bump_priority, self.task_id_for_parse(batch["id"]), 1)
 
             if not needed_page_numbers:
                 return ParseResponse(
@@ -821,6 +913,7 @@ class ParseService:
             "VALUES (?, ?, ?, ?, ?, 1, ?, ?)",
             (sha256, requested_tier, uncovered_page_range, PARSE_STATUS_PENDING, privacy, now, now),
         )
+        await self._enqueue_parse(parse_id, sha256, requested_tier, uncovered_page_range, privacy, priority=1)
         await self._record_count("parse_task.created.count", dimensions={"tier": requested_tier})
         created_parse_ids = [parse_id]
         return ParseResponse(
@@ -838,31 +931,30 @@ class ParseService:
     # ── worker ──────────────────────────────────────────────────
 
     async def get_queue_length(self) -> int:
-        timeout_ms = _now_ms() - self.parse_lock_timeout_ms
-        row = await self.db.fetchone(
-            "SELECT COUNT(*) as cnt FROM parses WHERE status=? AND (locked_at IS NULL OR locked_at < ?)",
-            (PARSE_STATUS_PENDING, timeout_ms),
-        )
-        return row["cnt"] if row else 0
+        return await asyncio.to_thread(self.queue.pending_count, "parse")
 
     async def acquire_task(self) -> ParseRow | None:
-        now = _now_ms()
-        timeout = now - self.parse_lock_timeout_ms
-        task = cast(
-            ParseRow | None,
-            await self.db.fetchone_write(
-                "UPDATE parses SET locked_at=?, status=? "
-                "WHERE id = ("
-                "  SELECT id FROM parses WHERE status=? "
-                "  AND (locked_at IS NULL OR locked_at < ?) "
-                "  ORDER BY priority DESC, created_at ASC LIMIT 1"
-                ") RETURNING *",
-                (now, PARSE_STATUS_PARSING, PARSE_STATUS_PENDING, timeout),
-            ),
+        """Claim the next pending parse from the shared queue.
+
+        The queue is the lifecycle authority; the parses row is mirrored.
+        Stale running tasks are reclaimed before each claim.
+        """
+        await asyncio.to_thread(self.queue.reclaim_stale)
+        owner = f"doclib-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+        task = await asyncio.to_thread(self.queue.claim, owner, "parse")
+        if task is None:
+            return None
+        parse_id = int(task.id.rsplit("_", 1)[1])
+        row = cast(ParseRow | None, await self.db.fetchone("SELECT * FROM parses WHERE id=?", (parse_id,)))
+        if row is None:
+            return None
+        await self.db.execute(
+            "UPDATE parses SET locked_at=?, status=? WHERE id=?",
+            (task.locked_at, PARSE_STATUS_PARSING, parse_id),
         )
-        if task is not None:
-            await self._record_count("parse_task.started.count", dimensions={"tier": task["tier"]})
-        return task
+        merged = {**row, "status": PARSE_STATUS_PARSING, "locked_at": task.locked_at}
+        await self._record_count("parse_task.started.count", dimensions={"tier": merged["tier"]})
+        return merged
 
     async def _mark_moved_duplicate_files_deleted(self, sha256: str, keep_path: str) -> None:
         rows = cast(
@@ -1057,6 +1149,11 @@ class ParseService:
                 "UPDATE parses SET status=?, page_range=?, done_at=?, locked_at=NULL, via=?, updated_at=? WHERE id=?",
                 (PARSE_STATUS_DONE, persisted_page_range, done_at_ms, via, done_at_ms, task["id"]),
             )
+            await asyncio.to_thread(
+                self.queue.complete,
+                self.task_id_for_parse(task["id"]),
+                {"via": via, "page_range": persisted_page_range},
+            )
         except Exception as exc:
             await self._fail_task(task["id"], "parse_json_write_failed", str(exc)[:500])
             await self._record_write(
@@ -1217,6 +1314,11 @@ class ParseService:
             "UPDATE parses SET status=?, error_code=?, error_msg=?, locked_at=NULL, updated_at=? WHERE id=?",
             (PARSE_STATUS_FAILED, code, message, now, task_id),
         )
+        await asyncio.to_thread(self.queue.fail, self.task_id_for_parse(task_id), error_code=code, error_msg=message)
+
+    async def fail_task(self, task_id: int, code: str, message: str) -> None:
+        """Fail a claimed parse (queue task and mirror row).  Worker escape hatch."""
+        await self._fail_task(task_id, code, message)
 
     async def _telemetry_server_dim(self, *, via: str, tier: Tier) -> str:
         if tier == "flash":

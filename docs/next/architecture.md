@@ -167,6 +167,8 @@ metadata 更新规则：入库阶段写基础 metadata；解析完成后，只�
 
 `parses` 表表示解析任务和缓存记录。同一 `sha256 + tier` 可以有多行，用于增量页码解析和 force 重解析。
 
+生命周期（`pending` / `parsing` / 终态转换、领取与陈旧锁回收）由共享队列 `mineru.queue.QueueStore`（`~/.mineru/queue.db`，可用 `MINERU_QUEUE_DB` 重定向）作为唯一事实源；`parses` 行通过派生任务 id `parse_<id>` 与队列任务 1:1 镜像。V1 API server 的 job 与 doclib 的 parse 共用同一队列文件，按任务类型（`parse_job` / `parse`）隔离领取。
+
 关键字段：
 
 | 字段 | 含义 |

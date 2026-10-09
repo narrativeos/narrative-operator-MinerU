@@ -128,6 +128,13 @@ class _FakeDB:
                 if row["id"] == parse_id:
                     row["priority"] = 1
                     return _Cursor(1)
+        if sql.startswith("UPDATE parses SET locked_at=?, status=? WHERE id=?"):
+            locked_at, status, parse_id = params
+            for row in self.parses:
+                if row["id"] == parse_id:
+                    row["locked_at"] = locked_at
+                    row["status"] = status
+                    return _Cursor(1)
         if sql.startswith("UPDATE parses SET status=?, error_code=?, error_msg=?"):
             status, error_code, error_msg, updated_at, parse_id = params
             for row in self.parses:
@@ -270,6 +277,11 @@ class _OrderRecordingDB:
         elif sql.startswith("INSERT INTO parses"):
             self.events.append("insert_parse")
         return await self.db.execute(sql, params)
+
+    async def execute_insert(self, sql: str, params: tuple[Any, ...] | None = None) -> Any:
+        if sql.startswith("INSERT INTO parses"):
+            self.events.append("insert_parse")
+        return await self.db.execute_insert(sql, params)
 
 
 def _write_batch(

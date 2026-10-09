@@ -155,22 +155,33 @@ class QueueStore:
             conn.close()
         return task_id
 
-    def claim(self, owner: str) -> QueueTask | None:
+    def claim(self, owner: str, task_type: str | None = None) -> QueueTask | None:
         """Atomically claim the highest-priority pending task for ``owner``.
 
-        Ordering is ``priority DESC, created_at ASC``.  The single
-        ``UPDATE ... RETURNING`` statement is exclusive across processes:
-        exactly one claimer wins each row.
+        ``task_type`` restricts the claim to one task type (shared queues hold
+        several types; each consumer only claims its own).  Ordering is
+        ``priority DESC, created_at ASC``.  The single ``UPDATE ... RETURNING``
+        statement is exclusive across processes: exactly one claimer wins each
+        row.
         """
         now = now_ms()
         conn = self._connect()
         try:
-            cursor = conn.execute(
-                "UPDATE tasks SET status=?, started_at=?, locked_at=?, lock_owner=? "
-                "WHERE id = (SELECT id FROM tasks WHERE status=? ORDER BY priority DESC, created_at ASC LIMIT 1) "
-                "RETURNING *",
-                (RUNNING, now, now, owner, PENDING),
-            )
+            if task_type is None:
+                cursor = conn.execute(
+                    "UPDATE tasks SET status=?, started_at=?, locked_at=?, lock_owner=? "
+                    "WHERE id = (SELECT id FROM tasks WHERE status=? ORDER BY priority DESC, created_at ASC LIMIT 1) "
+                    "RETURNING *",
+                    (RUNNING, now, now, owner, PENDING),
+                )
+            else:
+                cursor = conn.execute(
+                    "UPDATE tasks SET status=?, started_at=?, locked_at=?, lock_owner=? "
+                    "WHERE id = (SELECT id FROM tasks WHERE status=? AND type=? "
+                    "ORDER BY priority DESC, created_at ASC LIMIT 1) "
+                    "RETURNING *",
+                    (RUNNING, now, now, owner, PENDING, task_type),
+                )
             row = cursor.fetchone()
             conn.commit()
         finally:
@@ -203,6 +214,34 @@ class QueueStore:
             conn.commit()
         finally:
             conn.close()
+
+    def pending_count(self, task_type: str | None = None) -> int:
+        """Number of pending tasks, optionally restricted to one task type."""
+        conn = self._connect()
+        try:
+            if task_type is None:
+                row = conn.execute("SELECT COUNT(*) AS cnt FROM tasks WHERE status=?", (PENDING,)).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT COUNT(*) AS cnt FROM tasks WHERE status=? AND type=?", (PENDING, task_type)
+                ).fetchone()
+        finally:
+            conn.close()
+        return row["cnt"]
+
+    def bump_priority(self, task_id: str, priority: int) -> bool:
+        """Raise a pending task's priority.  Returns True when the task was updated."""
+        conn = self._connect()
+        try:
+            cursor = conn.execute(
+                "UPDATE tasks SET priority=? WHERE id=? AND status=? AND priority < ? RETURNING id",
+                (priority, task_id, PENDING, priority),
+            )
+            changed = cursor.fetchone() is not None
+            conn.commit()
+        finally:
+            conn.close()
+        return changed
 
     # ── terminal transitions ───────────────────────────────────────
 
@@ -269,15 +308,24 @@ class QueueStore:
             conn.close()
         return self._row_to_task(row) if row is not None else None
 
-    def list(self, *, status: str | None = None, limit: int = 100) -> list[QueueTask]:
-        """List tasks, newest first, optionally filtered by status."""
+    def list(self, *, status: str | None = None, limit: int = 100, task_type: str | None = None) -> list[QueueTask]:
+        """List tasks, newest first, optionally filtered by status and task type."""
         conn = self._connect()
         try:
-            if status is None:
+            if task_type is None and status is None:
                 rows = conn.execute("SELECT * FROM tasks ORDER BY created_at DESC, id ASC LIMIT ?", (limit,)).fetchall()
-            else:
+            elif task_type is None:
                 rows = conn.execute(
                     "SELECT * FROM tasks WHERE status=? ORDER BY created_at DESC, id ASC LIMIT ?", (status, limit)
+                ).fetchall()
+            elif status is None:
+                rows = conn.execute(
+                    "SELECT * FROM tasks WHERE type=? ORDER BY created_at DESC, id ASC LIMIT ?", (task_type, limit)
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM tasks WHERE status=? AND type=? ORDER BY created_at DESC, id ASC LIMIT ?",
+                    (status, task_type, limit),
                 ).fetchall()
         finally:
             conn.close()
@@ -297,15 +345,16 @@ class QueueStore:
         return out
 
     def queued_ahead(self, task_id: str) -> int:
-        """Number of pending tasks strictly ahead of ``task_id`` (priority, then age)."""
+        """Number of pending tasks of the same type strictly ahead of ``task_id`` (priority, then age)."""
         task = self.get(task_id)
         if task is None or task.status != PENDING:
             return 0
         conn = self._connect()
         try:
             row = conn.execute(
-                "SELECT COUNT(*) AS cnt FROM tasks WHERE status=? AND (priority > ? OR (priority = ? AND created_at < ?))",
-                (PENDING, task.priority, task.priority, task.created_at),
+                "SELECT COUNT(*) AS cnt FROM tasks WHERE status=? AND type=? "
+                "AND (priority > ? OR (priority = ? AND created_at < ?))",
+                (PENDING, task.type, task.priority, task.priority, task.created_at),
             ).fetchone()
         finally:
             conn.close()

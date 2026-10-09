@@ -50,6 +50,31 @@ def test_build_response_reports_queued_ahead(tmp_path: Path) -> None:
     assert store.build_response(second, access_level="anonymous").queued_ahead is None
 
 
+def test_shared_queue_isolates_task_types(tmp_path: Path) -> None:
+    """共享队列同时含 doclib parse 任务时, V1 恢复/列表只处理 parse_job。"""
+    db = str(tmp_path / "queue.db")
+    store = api_server.JobStore(concurrency=1, db_path=db)
+    parse_payload = {"v": 1, "parse_id": 9, "sha256": "x" * 64, "tier": "flash", "page_range": "1", "privacy": "local"}
+    store._queue.submit("parse", parse_payload, task_id="parse_9")
+    store._queue.submit("parse", parse_payload, task_id="parse_10")
+    # 模拟 doclib worker 已领取一个 parse 任务后进程退出
+    claimed = store._queue.claim("doclib-worker", "parse")
+    assert claimed is not None
+    assert claimed.status == "running"
+
+    # V1 重启: 恢复逻辑不得触碰其他类型的任务
+    store2 = api_server.JobStore(concurrency=1, db_path=db)
+    store2.resume_pending()
+
+    for task_id in ("parse_9", "parse_10"):
+        assert store2._queue.get(task_id).status in ("pending", "running")
+    # 未被领取的保持 pending (不会被 V1 误当作 job 重新入队)
+    other = "parse_10" if claimed.id == "parse_9" else "parse_9"
+    assert store2._queue.get(other).status == "pending"
+    jobs = store2.list_jobs(status_filter=None, limit=100, after=None, created_after=None)
+    assert jobs.data == []
+
+
 def test_pending_jobs_requeued_after_restart(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """重启后 pending 任务重新入队并执行 (payload 保留原始请求)。"""
     db = str(tmp_path / "queue.db")

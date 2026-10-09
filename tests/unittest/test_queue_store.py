@@ -227,10 +227,71 @@ def test_multiprocess_claim_is_exclusive(tmp_path: Path) -> None:
     proc_b = subprocess.Popen([sys.executable, "-c", _CLAIM_SCRIPT, db_path, "proc-b", out_b])
     assert proc_a.wait(timeout=60) == 0
     assert proc_b.wait(timeout=60) == 0
-    claimed = [line.strip() for line in (tmp_path / "a.txt").read_text(encoding="utf-8").splitlines()]
-    claimed += [line.strip() for line in (tmp_path / "b.txt").read_text(encoding="utf-8").splitlines()]
+
+    def _read(name: str) -> list[str]:
+        # 某一进程可能未赢得任何领取 (竞态), 输出文件可能不存在
+        path = tmp_path / name
+        if not path.is_file():
+            return []
+        return [line.strip() for line in path.read_text(encoding="utf-8").splitlines()]
+
+    claimed = _read("a.txt") + _read("b.txt")
     assert sorted(claimed) == [f"t{index}" for index in range(6)]
 
+
+
+def test_claim_filters_by_task_type(tmp_path: Path) -> None:
+    """共享队列含多种任务类型时, 领取只命中自己的类型。"""
+    store = _store(tmp_path)
+    store.submit("parse_job", {}, task_id="job1")
+    store.submit("parse", {}, task_id="parse1")
+    claimed = store.claim("w1", "parse")
+    assert claimed is not None
+    assert claimed.id == "parse1"
+    # 不带类型过滤时仍可领取剩余任务
+    rest = store.claim("w2")
+    assert rest is not None
+    assert rest.id == "job1"
+
+
+def test_pending_count_by_type(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    store.submit("parse", {}, task_id="p1")
+    store.submit("parse", {}, task_id="p2")
+    store.submit("parse_job", {}, task_id="j1")
+    store.claim("w1", "parse")
+    assert store.pending_count() == 2
+    assert store.pending_count("parse") == 1
+    assert store.pending_count("parse_job") == 1
+
+
+def test_bump_priority_only_pending_and_upward(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    store.submit("parse", {}, task_id="p1", priority=0)
+    store.submit("parse", {}, task_id="p2", priority=5)
+    assert store.bump_priority("p1", 1) is True
+    assert store.bump_priority("p2", 1) is False  # 不降级
+    store.claim("w1", "parse")  # 领取 p2 (优先级 5)
+    assert store.bump_priority("p2", 9) is False  # 非 pending 不改
+    assert store.bump_priority("p1", 9) is True  # 仍 pending 可提升
+
+
+def test_list_filters_by_task_type(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    store.submit("parse", {}, task_id="p1")
+    store.submit("parse_job", {}, task_id="j1")
+    assert [t.id for t in store.list(task_type="parse")] == ["p1"]
+    assert {t.id for t in store.list()} == {"p1", "j1"}
+    assert [t.id for t in store.list(status="pending", task_type="parse_job")] == ["j1"]
+
+
+def test_queued_ahead_counts_only_same_type(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    store.submit("parse", {}, task_id="p1", priority=0)
+    store.submit("parse", {}, task_id="p2", priority=1)
+    store.submit("parse_job", {}, task_id="j1", priority=5)
+    assert store.queued_ahead("p2") == 0
+    assert store.queued_ahead("p1") == 1
 
 
 def test_threaded_claims_each_task_wins_once(tmp_path: Path) -> None:

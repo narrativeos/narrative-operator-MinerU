@@ -1293,7 +1293,7 @@ class JobStore:
     def _recover_interrupted(self) -> None:
         """启动时将重启前 running 的任务标记 failed (无法安全续跑); pending 的等待 resume_pending 重新入队。"""
         recovered = 0
-        for task in self._queue.list(limit=10_000):
+        for task in self._queue.list(limit=10_000, task_type="parse_job"):
             if task.status != "running":
                 continue
             rec = self._record_from_task(task)
@@ -1311,7 +1311,7 @@ class JobStore:
     def resume_pending(self) -> None:
         """重启后重新入队 pending 任务 (payload 保留原始请求, 可重新执行)。"""
         requeued = 0
-        for task in self._queue.list(limit=10_000):
+        for task in self._queue.list(limit=10_000, task_type="parse_job"):
             if task.status != "pending":
                 continue
             rec = self._record_from_task(task)
@@ -1525,7 +1525,7 @@ class JobStore:
         created_after: str | None,
         order: str = "desc",
     ) -> JobListResponse:
-        recs = [self._record_from_task(task) for task in self._queue.list(limit=10_000)]
+        recs = [self._record_from_task(task) for task in self._queue.list(limit=10_000, task_type="parse_job")]
         if status_filter:
             allowed = set(status_filter.split(","))
             recs = [r for r in recs if r.status in allowed]
@@ -1573,7 +1573,7 @@ class JobStore:
         )
 
     def usage(self, access_level: AccessLevel) -> UsageResponse:
-        recs = [self._record_from_task(task) for task in self._queue.list(limit=10_000)]
+        recs = [self._record_from_task(task) for task in self._queue.list(limit=10_000, task_type="parse_job")]
         files_processed = sum(1 for j in recs for fr in j.files if fr.status == "completed")
         processed_page_count = sum(
             sum(_count_pages_in_range(fr.page_range) for fr in j.files if fr.status == "completed") for j in recs
@@ -1903,7 +1903,9 @@ async def _run_job(
                             lpt_bytes = await run_sync(_render_translated_layout_pdf_bytes, content_result)
                             lpt_sha = hashlib.sha256(lpt_bytes).hexdigest()
                             file_store.store_blob(lpt_bytes, sha256hex=lpt_sha)
-                            lpt_fid = file_store.create_file_for_output(f"{fr.name}.layout_translated.pdf", lpt_bytes, sha256hex=lpt_sha)
+                            lpt_fid = file_store.create_file_for_output(
+                                f"{fr.name}.layout_translated.pdf", lpt_bytes, sha256hex=lpt_sha
+                            )
                             output_files.layout_pdf_translated = OutputFileRef(file_id=lpt_fid, bytes=len(lpt_bytes))
                         except Exception:
                             logger.warning(
