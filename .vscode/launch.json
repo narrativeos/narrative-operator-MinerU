@@ -127,7 +127,9 @@
         "args": [
           "run",
           "--bin=mineru-desktop",
-          "--manifest-path=${workspaceFolder}/desktop/src-tauri/Cargo.toml"
+          "--manifest-path=${workspaceFolder}/desktop/src-tauri/Cargo.toml",
+          "--features",
+          "tauri/custom-protocol"
         ]
       },
       "args": []

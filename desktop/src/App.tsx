@@ -36,6 +36,7 @@ export default function App() {
   const [pendingFiles, setPendingFiles] = useState<string[]>([]);
   const [banner, setBanner] = useState<string | null>(null);
   const clientRef = useRef<V1Client | null>(null);
+  const autoStarted = useRef(false);
 
   const isExternal = connection?.mode === "external";
 
@@ -135,6 +136,23 @@ export default function App() {
       return () => clearInterval(timer);
     }
     if (!setup || setup.phase !== "ready") return;
+
+    // 首次进入 ready 状态时自动启动服务（每次会话仅触发一次）。
+    if (!autoStarted.current) {
+      autoStarted.current = true;
+      (async () => {
+        try {
+          const s = await serviceStatus();
+          if (!s.running) {
+            await startServices();
+          }
+        } catch (e) {
+          setBanner(`auto-start failed: ${e instanceof Error ? e.message : String(e)}`);
+        }
+        refreshService();
+      })();
+    }
+
     refreshService();
     const timer = setInterval(refreshService, 5000);
     return () => clearInterval(timer);
