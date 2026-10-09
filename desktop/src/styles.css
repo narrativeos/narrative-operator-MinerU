@@ -486,6 +486,9 @@ body {
 
 .preview-title {
   font-weight: 500;
+  /* flex 子项默认 min-width: auto 会拒绝收缩，长文件名会把容器撑开；
+     置 0 后 ellipsis 才真正生效 */
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

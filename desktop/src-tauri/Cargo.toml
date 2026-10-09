@@ -28,6 +28,14 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# 版本与 tauri 传递依赖保持一致（见 Cargo.lock），避免重复编译。
+# 用途：debug 构建（非 .app bundle）下手动设置 dock 图标，
+# 因为 tauri-codegen 只在 `dev` cfg（未启用 custom-protocol）下生成 app_icon。
+objc2 = "0.6"
+objc2-app-kit = "0.3"
+objc2-foundation = "0.3"
+
 [profile.release]
 codegen-units = 1
 lto = true

@@ -73,6 +73,13 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building MinerU Desktop")
         .run(|app, event| match event {
+            RunEvent::Ready => {
+                // debug 构建（cargo run / CodeLLDB）不是 .app bundle，没有
+                // Info.plist 图标；tauri-codegen 的 app_icon 又只在 `dev` cfg
+                // （未启用 custom-protocol）下生成，因此这里手动设置 dock 图标。
+                // 发布 bundle 由 Info.plist 提供图标，此处重设为同一图标无副作用。
+                set_dock_icon();
+            }
             RunEvent::Exit => {
                 // 退出时清理本地服务进程。
                 if let Some(state) = app.try_state::<AppState>() {
@@ -82,3 +89,26 @@ pub fn run() {
             _ => {}
         });
 }
+
+/// 设置 macOS dock 图标（内嵌 icns，不依赖运行时文件路径）。
+///
+/// 事件循环运行在主线程，满足 NSApplication 的主线程要求；
+/// 非 macOS 平台为空操作。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn set_dock_icon() {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2::{AnyThread, MainThreadMarker};
+        use objc2_app_kit::{NSApplication, NSImage};
+        use objc2_foundation::NSData;
+
+        const ICON: &[u8] = include_bytes!("../icons/icon.icns");
+        let mtm = unsafe { MainThreadMarker::new_unchecked() };
+        let app = NSApplication::sharedApplication(mtm);
+        let data = NSData::with_bytes(ICON);
+        let image = NSImage::initWithData(NSImage::alloc(), &data)
+            .expect("creating dock icon from bundled icns");
+        unsafe { app.setApplicationIconImage(Some(&image)) };
+    }
+}
+
