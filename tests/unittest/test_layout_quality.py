@@ -1225,7 +1225,6 @@ class TestRunTaskLayoutQualityWiring(unittest.TestCase):
     def _run(self, return_layout_quality, fake_job=_fake_run_parse_job):
         import asyncio
         import mineru.cli.fast_api as fa
-        from mineru.cli.sqlite_queue import SQLiteQueueManager
         tmp = tempfile.mkdtemp(prefix='lq_wiring_')
         task = fa.AsyncParseTask(
             task_id='t-wiring', status=fa.TASK_PENDING, backend='hybrid-engine',
@@ -1241,8 +1240,6 @@ class TestRunTaskLayoutQualityWiring(unittest.TestCase):
             upload_names=['demo3.pdf'], uploads=[os.path.join(tmp, 'demo3.pdf')],
         )
         manager = fa.AsyncTaskManager(fa.app)
-        # 队列持久化重定向到临时 DB, 避免污染开发库
-        manager._sqlite = SQLiteQueueManager(db_path=os.path.join(tmp, 'queue.db'))
         original = fa.run_parse_job
         fa.run_parse_job = fake_job
         try:
