@@ -46,6 +46,20 @@
       "cwd": "${workspaceFolder}"
     },
     {
+      "name": "Debug MinerU Doclib Server",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "mineru.doclib.app",
+      "justMyCode": false,
+      "env": {
+        "MINERU_MODEL_SOURCE": "modelscope",
+        "HF_ENDPOINT": "https://hf-mirror.com",
+        "TORCH_CUDNN_V8_API_DISABLED": "1",
+        "PYTHONUNBUFFERED": "1"
+      },
+      "cwd": "${workspaceFolder}"
+    },
+    {
       "name": "Debug MinerU Gradio",
       "type": "debugpy",
       "request": "launch",
@@ -80,6 +94,21 @@
       "type": "debugpy",
       "request": "launch",
       "program": "${workspaceFolder}/debug_vlm.py",
+      "console": "integratedTerminal",
+      "justMyCode": false,
+      "env": {
+        "MINERU_MODEL_SOURCE": "modelscope",
+        "HF_ENDPOINT": "https://hf-mirror.com",
+        "TORCH_CUDNN_V8_API_DISABLED": "1",
+        "PYTHONUNBUFFERED": "1"
+      },
+      "cwd": "${workspaceFolder}"
+    },
+    {
+      "name": "Debug MinerU VLM Server (mlx)",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/debug_vlm_mlx.py",
       "console": "integratedTerminal",
       "justMyCode": false,
       "env": {
