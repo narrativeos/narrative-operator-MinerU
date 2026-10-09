@@ -77,3 +77,4 @@ debug_vlm.py
 htmlcov/
 .zcode/
 blobs/
+.archify/
