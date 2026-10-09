@@ -6,7 +6,7 @@ import sys
 import tomllib
 from collections.abc import Callable
 from pathlib import Path
-from types import ModuleType, SimpleNamespace
+from types import ModuleType
 from typing import Any
 
 import pytest
@@ -373,6 +373,7 @@ def test_kit_root_commands_keep_product_order() -> None:
         "vlm-server",
         "router",
         "models",
+        "queue",
         "version",
     ]
 

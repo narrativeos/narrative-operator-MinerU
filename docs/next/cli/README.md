@@ -46,6 +46,7 @@ MinerU 仓库提供两款命令行工具：
 10. [mineru-kit webui](mineru-kit-webui.md): 理解基于 V1 API 的文档解析 Web UI。
 11. [mineru-kit api-server](mineru-kit-api-server.md): 理解本地/自部署 parse-server。
 12. [mineru-kit vlm-server](mineru-kit-vlm-server.md): 理解本地 VLM 服务与 api-server backend 的边界。
+13. [mineru-kit queue](mineru-kit-queue.md): 理解共享任务队列的查看与取消。
 
 ## 4. 共享约束
 

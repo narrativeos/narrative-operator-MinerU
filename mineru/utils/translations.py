@@ -597,4 +597,21 @@ ZH_MESSAGES: dict[str, str] = {
     "Output name collision: {existing} and {source} both map to {dest}": "输出名称冲突: {existing} 与 {source} 都映射到 {dest}",
     "--remote and --remote-url are mutually exclusive.": "--remote 与 --remote-url 互斥。",
     "Unsupported format: {format}": "不支持的格式: {format}",
+    # ---------------------------------------------------------- kit queue
+    "Inspect and manage the shared MinerU task queue.": "查看与管理 MinerU 共享任务队列。",
+    "Show queue depth and pending/running tasks.": "显示队列深度与待处理/运行中任务。",
+    "Only show tasks of this type (e.g. parse, parse_job).": "只显示指定类型的任务 (如 parse、parse_job)。",
+    "Queue file not created: {path}. The queue is empty.": "队列文件尚未创建: {path}。队列为空。",
+    "Queue: {path}": "队列: {path}",
+    "Total: {total} | pending: {pending}, running: {running}, done: {done}, canceled: {canceled}, failed: {failed}": (
+        "总计: {total} | 待处理: {pending}, 运行中: {running}, 已完成: {done}, 已取消: {canceled}, 失败: {failed}"
+    ),
+    "No pending or running tasks.": "没有待处理或运行中的任务。",
+    "Pending ({count}):": "待处理 ({count}):",
+    "Running ({count}):": "运行中 ({count}):",
+    "Cancel a pending or running task by id.": "按 id 取消待处理或运行中的任务。",
+    "Task id to cancel": "要取消的任务 id",
+    "Cancelled task {id}.": "已取消任务 {id}。",
+    "Task not found: {id}": "任务不存在: {id}",
+    "Task {id} is already {status}; it cannot be cancelled.": "任务 {id} 已处于 {status} 状态,无法取消。",
 }

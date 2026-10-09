@@ -51,6 +51,7 @@
 | 页码命名 | [page-naming.md](page-naming.md) | 用户讨论 / 代码约定 | 核心开发、编程 Agent、SDK/API/CLI 设计参与者 |
 | 错误码 | [errors.md](errors.md) | 已迁移 | API/CLI/SDK 开发 |
 | 配置 | [config.md](config.md) | 配置专题文档仍待继续核对 | CLI、服务端、SDK 开发 |
+| 共享任务队列 | [queue.md](queue.md) | P0–P4 队列实现 | 核心开发、服务端开发、批处理开发者 |
 | Telemetry | [telemetry.md](telemetry.md) | 用户讨论 / 旧路线图底稿迁移内容 | 产品、核心开发、数据分析、合规参与者 |
 | 开放问题 | [open-questions.md](open-questions.md) | 各专题文档、用户讨论 | 核心开发、编程 Agent、文档维护者 |
 | 模块地图 | [code-map.md](code-map.md) | 代码结构分析报告（MINERU-1）对照代码核实固化 | 首次接触 4.x 代码的贡献者、核心开发、编程 Agent |

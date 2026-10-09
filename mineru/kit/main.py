@@ -10,7 +10,7 @@ from ..cli.version_command import show_version, version_cmd
 from ..utils.i18n import t
 from ..utils.logger import configure_global_log_level
 from ..utils.stdio import configure_standard_streams
-from .commands import api_server, models, parse, router, vlm_server, webui
+from .commands import api_server, models, parse, queue, router, vlm_server, webui
 
 TOP_LEVEL_COMMAND_ORDER = [
     "parse",
@@ -19,6 +19,7 @@ TOP_LEVEL_COMMAND_ORDER = [
     "vlm-server",
     "router",
     "models",
+    "queue",
     "version",
 ]
 
@@ -52,6 +53,7 @@ def root(
 
 
 app.add_typer(models.app, name="models")
+app.add_typer(queue.app, name="queue")
 app.command("parse", help=t("Parse files or directories into markdown, middle JSON, or zip outputs."))(parse.parse_cmd)
 app.command("webui", help=t("Start the Gradio document parsing web UI backed by the MinerU V1 API."))(webui.webui_cmd)
 app.command("api-server", help=t("Forward explicit startup options and launch the self-hosted MinerU parsing API service."))(

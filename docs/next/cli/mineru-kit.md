@@ -27,6 +27,7 @@
 | `mineru-kit api-server` | 启动兼容统一 API 的本地解析服务 | [mineru-kit api-server](mineru-kit-api-server.md) |
 | `mineru-kit vlm-server` | 本地 VLM 服务，兼容 OpenAI Chat Completions 协议 | [mineru-kit vlm-server](mineru-kit-vlm-server.md) |
 | `mineru-kit router` | 启动 V1 路由服务，转发到已有 upstream 或管理本地 worker | 仅暴露 `/v1/*` |
+| `mineru-kit queue` | 查看共享任务队列深度与任务明细，取消 pending/running 任务 | [mineru-kit queue](mineru-kit-queue.md) |
 
 ### 独立命令别名
 
@@ -93,3 +94,11 @@ mineru-api --host 127.0.0.1 --port 8000 --tier standard
 - Router 完整代理 V1 health、models、tiers、uploads、files、parse jobs 与 usage；不再提供旧 `/tasks`、`/file_parse` 接口。
 - Router 只接受显式声明的参数，不再透传未知模型引擎参数；需要额外调优时应部署独立 upstream。
 - uploads、files 与 jobs 的公共路由状态保存在当前进程内，Router 重启后不保证旧公共 ID 继续可用。
+
+当前 `mineru-kit queue` 已确定：
+
+- 提供 `status` 与 `cancel` 两个子命令；`status` 支持 `--type` 类型过滤与 `--json` 机器可读输出。
+- 队列文件为 `${MINERU_HOME:-~/.mineru}/queue.db`，与 V1 API server、doclib server 共享；队列文件不存在时 `status` 输出提示并以 0 退出。
+- `cancel` 可取消 `pending` 或 `running` 任务；任务不存在或已终结时报错退出。
+- 本命令不提交任务、不修改 payload 或 priority；提交与重排由 V1 API 与 doclib 服务负责。
+- 设计细节、任务类型隔离与不变量见 [共享任务队列](../queue.md)。
