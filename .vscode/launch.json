@@ -118,6 +118,13 @@
         "PYTHONUNBUFFERED": "1"
       },
       "cwd": "${workspaceFolder}"
+    },
+    {
+      "name": "Debug MinerU Desktop (Rust)",
+      "type": "lldb",
+      "request": "launch",
+      "args": ["src-tauri"],
+      "cwd": "${workspaceFolder}/desktop"
     }
   ]
 }
