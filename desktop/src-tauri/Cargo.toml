@@ -1,6 +1,6 @@
 [package]
 name = "mineru-desktop"
-version = "0.1.0"
+version = "0.2.0"
 description = "MinerU Desktop — local document parsing for individual users"
 edition = "2021"
 
