@@ -123,8 +123,14 @@
       "name": "Debug MinerU Desktop (Rust)",
       "type": "lldb",
       "request": "launch",
-      "args": ["src-tauri"],
-      "cwd": "${workspaceFolder}/desktop"
+      "cargo": {
+        "args": [
+          "run",
+          "--bin=mineru-desktop",
+          "--manifest-path=${workspaceFolder}/desktop/src-tauri/Cargo.toml"
+        ]
+      },
+      "args": []
     }
   ]
 }
