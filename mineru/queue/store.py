@@ -1,0 +1,335 @@
+"""SQLite-backed persistent task queue (single source of truth).
+
+Any number of processes may open the same database file: task claiming is
+one atomic ``UPDATE ... RETURNING`` statement, so each task is claimed by
+exactly one worker.  The module is frontend-agnostic — API servers, the
+doclib server, standalone worker processes and the CLI all interact through
+:class:`QueueStore` only.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import time
+import uuid
+from pathlib import Path
+from typing import Any, cast
+
+from .types import CANCELED, DONE, FAILED, PENDING, RUNNING, TERMINAL_STATUSES, QueueFullError, QueueTask, TaskStatus
+
+SCHEMA_VERSION = 1
+
+DEFAULT_MAX_PENDING = 100
+DEFAULT_LOCK_TIMEOUT_MS = 30_000
+DEFAULT_BUSY_TIMEOUT_MS = 5000
+DEFAULT_RESULT_TTL_S = 86_400
+
+# Explicit, in-code schema steps (deterministic; no dynamic loading).
+_MIGRATIONS: dict[int, list[str]] = {
+    1: [
+        """CREATE TABLE IF NOT EXISTS tasks (
+            id TEXT PRIMARY KEY,
+            type TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'pending',
+            priority INTEGER NOT NULL DEFAULT 0,
+            payload TEXT NOT NULL,
+            result TEXT,
+            error_code TEXT,
+            error_msg TEXT,
+            created_at INTEGER NOT NULL,
+            started_at INTEGER,
+            done_at INTEGER,
+            locked_at INTEGER,
+            lock_owner TEXT
+        )""",
+        "CREATE INDEX IF NOT EXISTS idx_tasks_claim ON tasks(status, priority DESC, created_at ASC)",
+        "CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status)",
+    ],
+}
+
+
+def now_ms() -> int:
+    """Current time as epoch milliseconds."""
+    return int(time.time() * 1000)
+
+
+def default_db_path(base_dir: str | Path) -> Path:
+    """Default queue database location under a base directory."""
+    return Path(base_dir) / "queue.db"
+
+
+class QueueStore:
+    """Thread- and process-safe SQLite task queue (WAL, per-operation connections).
+
+    The store is a thin, synchronous wrapper: async callers should invoke it
+    through ``asyncio.to_thread``.  ``close()`` is a compatibility no-op
+    because no connection is cached.
+    """
+
+    def __init__(
+        self,
+        db_path: str | Path,
+        *,
+        max_pending: int = DEFAULT_MAX_PENDING,
+        lock_timeout_ms: int = DEFAULT_LOCK_TIMEOUT_MS,
+    ) -> None:
+        self.db_path = str(db_path)
+        self.max_pending = max_pending
+        self.lock_timeout_ms = lock_timeout_ms
+        parent = os.path.dirname(os.path.abspath(self.db_path))
+        os.makedirs(parent, exist_ok=True)
+        self._init_schema()
+
+    # ── lifecycle ──────────────────────────────────────────────────
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.db_path, timeout=DEFAULT_BUSY_TIMEOUT_MS / 1000)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute(f"PRAGMA busy_timeout={DEFAULT_BUSY_TIMEOUT_MS}")
+        conn.execute("PRAGMA synchronous=NORMAL")
+        return conn
+
+    def _init_schema(self) -> None:
+        conn = self._connect()
+        try:
+            conn.execute("CREATE TABLE IF NOT EXISTS _migrations (version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL)")
+            for version in sorted(_MIGRATIONS):
+                cursor = conn.execute("SELECT 1 FROM _migrations WHERE version=?", (version,))
+                if cursor.fetchone() is None:
+                    for sql in _MIGRATIONS[version]:
+                        conn.execute(sql)
+                    conn.execute("INSERT INTO _migrations (version, applied_at) VALUES (?, ?)", (version, now_ms()))
+            conn.commit()
+        finally:
+            conn.close()
+
+    def close(self) -> None:
+        """Compatibility no-op: connections are per-operation."""
+
+    # ── submit / claim ─────────────────────────────────────────────
+
+    def submit(
+        self,
+        task_type: str,
+        payload: dict[str, Any],
+        *,
+        task_id: str | None = None,
+        priority: int = 0,
+    ) -> str:
+        """Enqueue a task and return its id.
+
+        Raises :class:`QueueFullError` when the pending count has reached
+        ``max_pending``.  The check-then-insert is not atomic across
+        processes, so the cap is a soft limit.
+        """
+        task_id = task_id or f"task_{uuid.uuid4().hex[:24]}"
+        now = now_ms()
+        conn = self._connect()
+        try:
+            row = conn.execute("SELECT COUNT(*) AS cnt FROM tasks WHERE status=?", (PENDING,)).fetchone()
+            if row["cnt"] >= self.max_pending:
+                raise QueueFullError(row["cnt"], self.max_pending)
+            conn.execute(
+                "INSERT INTO tasks (id, type, status, priority, payload, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (task_id, task_type, PENDING, priority, json.dumps(payload, ensure_ascii=False), now),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        return task_id
+
+    def claim(self, owner: str) -> QueueTask | None:
+        """Atomically claim the highest-priority pending task for ``owner``.
+
+        Ordering is ``priority DESC, created_at ASC``.  The single
+        ``UPDATE ... RETURNING`` statement is exclusive across processes:
+        exactly one claimer wins each row.
+        """
+        now = now_ms()
+        conn = self._connect()
+        try:
+            cursor = conn.execute(
+                "UPDATE tasks SET status=?, started_at=?, locked_at=?, lock_owner=? "
+                "WHERE id = (SELECT id FROM tasks WHERE status=? ORDER BY priority DESC, created_at ASC LIMIT 1) "
+                "RETURNING *",
+                (RUNNING, now, now, owner, PENDING),
+            )
+            row = cursor.fetchone()
+            conn.commit()
+        finally:
+            conn.close()
+        return self._row_to_task(row) if row is not None else None
+
+
+    # ── terminal transitions ───────────────────────────────────────
+
+    def complete(self, task_id: str, result: dict[str, Any] | None = None) -> None:
+        """Mark a running task done.  No-op if the task was canceled meanwhile."""
+        self._finish(task_id, DONE, result=result)
+
+    def fail(self, task_id: str, *, error_code: str, error_msg: str | None = None) -> None:
+        """Mark a running task failed.  No-op if the task was canceled meanwhile."""
+        self._finish(task_id, FAILED, error_code=error_code, error_msg=error_msg)
+
+    def _finish(
+        self,
+        task_id: str,
+        status: str,
+        *,
+        result: dict[str, Any] | None = None,
+        error_code: str | None = None,
+        error_msg: str | None = None,
+    ) -> None:
+        now = now_ms()
+        conn = self._connect()
+        try:
+            conn.execute(
+                "UPDATE tasks SET status=?, done_at=?, locked_at=NULL, lock_owner=NULL, result=?, error_code=?, error_msg=? "
+                "WHERE id=? AND status=?",
+                (
+                    status,
+                    now,
+                    json.dumps(result, ensure_ascii=False) if result is not None else None,
+                    error_code,
+                    error_msg,
+                    task_id,
+                    RUNNING,
+                ),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+    def cancel(self, task_id: str) -> bool:
+        """Cancel a pending or running task.  Returns True when canceled."""
+        now = now_ms()
+        conn = self._connect()
+        try:
+            cursor = conn.execute(
+                "UPDATE tasks SET status=?, done_at=?, locked_at=NULL, lock_owner=NULL "
+                "WHERE id=? AND status IN (?, ?) RETURNING id",
+                (CANCELED, now, task_id, PENDING, RUNNING),
+            )
+            changed = cursor.fetchone() is not None
+            conn.commit()
+        finally:
+            conn.close()
+        return changed
+
+    # ── observation ────────────────────────────────────────────────
+
+    def get(self, task_id: str) -> QueueTask | None:
+        conn = self._connect()
+        try:
+            row = conn.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
+        finally:
+            conn.close()
+        return self._row_to_task(row) if row is not None else None
+
+    def list(self, *, status: str | None = None, limit: int = 100) -> list[QueueTask]:
+        """List tasks, newest first, optionally filtered by status."""
+        conn = self._connect()
+        try:
+            if status is None:
+                rows = conn.execute("SELECT * FROM tasks ORDER BY created_at DESC, id ASC LIMIT ?", (limit,)).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM tasks WHERE status=? ORDER BY created_at DESC, id ASC LIMIT ?", (status, limit)
+                ).fetchall()
+        finally:
+            conn.close()
+        return [self._row_to_task(row) for row in rows]
+
+    def counts(self) -> dict[str, int]:
+        """Per-status task counts plus a ``total`` key."""
+        conn = self._connect()
+        try:
+            rows = conn.execute("SELECT status, COUNT(*) AS cnt FROM tasks GROUP BY status").fetchall()
+        finally:
+            conn.close()
+        out: dict[str, int] = {PENDING: 0, RUNNING: 0, DONE: 0, FAILED: 0, CANCELED: 0}
+        for row in rows:
+            out[row["status"]] = row["cnt"]
+        out["total"] = sum(out.values())
+        return out
+
+    def queued_ahead(self, task_id: str) -> int:
+        """Number of pending tasks strictly ahead of ``task_id`` (priority, then age)."""
+        task = self.get(task_id)
+        if task is None or task.status != PENDING:
+            return 0
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                "SELECT COUNT(*) AS cnt FROM tasks WHERE status=? AND (priority > ? OR (priority = ? AND created_at < ?))",
+                (PENDING, task.priority, task.priority, task.created_at),
+            ).fetchone()
+        finally:
+            conn.close()
+        return row["cnt"]
+
+    # ── maintenance ────────────────────────────────────────────────
+
+    def reclaim_stale(self) -> int:
+        """Reset running tasks whose lock is older than ``lock_timeout_ms`` back to pending."""
+        cutoff = now_ms() - self.lock_timeout_ms
+        conn = self._connect()
+        try:
+            cursor = conn.execute(
+                "UPDATE tasks SET status=?, locked_at=NULL, lock_owner=NULL "
+                "WHERE status=? AND locked_at IS NOT NULL AND locked_at < ? RETURNING id",
+                (PENDING, RUNNING, cutoff),
+            )
+            rows = cursor.fetchall()
+            conn.commit()
+            return len(rows)
+        finally:
+            conn.close()
+
+    def cleanup(self, ttl_s: int = DEFAULT_RESULT_TTL_S) -> int:
+        """Delete terminal tasks whose ``done_at`` is older than ``ttl_s`` seconds."""
+        cutoff = now_ms() - ttl_s * 1000
+        placeholders = ",".join("?" for _ in TERMINAL_STATUSES)
+        conn = self._connect()
+        try:
+            cursor = conn.execute(
+                f"DELETE FROM tasks WHERE status IN ({placeholders}) AND done_at < ? RETURNING id",
+                (*sorted(TERMINAL_STATUSES), cutoff),
+            )
+            rows = cursor.fetchall()
+            conn.commit()
+            return len(rows)
+        finally:
+            conn.close()
+
+    # ── row mapping ────────────────────────────────────────────────
+
+    @staticmethod
+    def _row_to_task(row: sqlite3.Row) -> QueueTask:
+        def _json(value: str | None) -> dict[str, Any] | None:
+            if value is None:
+                return None
+            try:
+                loaded = json.loads(value)
+            except json.JSONDecodeError:
+                return None
+            return loaded if isinstance(loaded, dict) else {}
+
+        return QueueTask(
+            id=row["id"],
+            type=row["type"],
+            status=cast(TaskStatus, row["status"]),
+            priority=row["priority"],
+            payload=_json(row["payload"]) or {},
+            result=_json(row["result"]),
+            error_code=row["error_code"],
+            error_msg=row["error_msg"],
+            created_at=row["created_at"],
+            started_at=row["started_at"],
+            done_at=row["done_at"],
+            locked_at=row["locked_at"],
+            lock_owner=row["lock_owner"],
+        )
