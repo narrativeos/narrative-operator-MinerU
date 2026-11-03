@@ -16,6 +16,7 @@ from loguru import logger
 from .config import PROMPT_VERSION, TranslateConfig
 
 _MAX_RETRIES = 3
+_RETRY_BACKOFF_S = 0.2
 
 _DEFAULT_PROMPT = (
     "You are a professional document translator. Translate the user's text from {source} to {target}.\n"
@@ -90,6 +91,8 @@ class OpenAICompatibleEngine:
                     _MAX_RETRIES,
                     type(exc).__name__,
                 )
+                if attempt < _MAX_RETRIES:
+                    await asyncio.sleep(_RETRY_BACKOFF_S * 2 ** (attempt - 1))
         assert last_error is not None
         raise last_error
 

@@ -556,6 +556,24 @@ def test_pipeline_cache_hit_on_second_run(tmp_path: Any) -> None:
     assert inline_text(second.middle_json.pages[0].blocks[0].content) == "你好"
 
 
+def test_pipeline_cache_failure_keeps_translation() -> None:
+    """缓存读写故障降级为无缓存路径，不丢弃已成功的译文。"""
+
+    class BrokenCache:
+        def get(self, cache_key: str) -> str | None:
+            raise OSError("cache db unreadable")
+
+        def set(self, cache_key: str, source_text: str, translation: str) -> None:
+            raise OSError("cache db unwritable")
+
+    middle = _middle(_page(0, _text_block(TextSpan(type="text", content="Hello"))))
+    result = translate_middle_json(middle, _config(), engine=FakeEngine({"Hello": "你好"}), cache=BrokenCache())
+    assert result.stats.translated == 1
+    assert result.stats.failed == 0
+    assert result.stats.cache_hits == 0
+    assert inline_text(result.middle_json.pages[0].blocks[0].content) == "你好"
+
+
 def test_pipeline_progress_callback() -> None:
     """进度回调按完成单元数递增报告。"""
     middle = _middle(
