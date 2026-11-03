@@ -51,18 +51,32 @@ class WorkerPool:
 
     async def _worker(self, worker_id: int) -> None:
         while self._running:
-            try:
-                await asyncio.to_thread(self.store.reclaim_stale)
-                task = await asyncio.to_thread(self.store.claim, self.owner)
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                logger.exception("Queue worker %s claim error", worker_id)
-                task = None
+            task = await self._claim_any(worker_id)
             if task is None:
                 await asyncio.sleep(self.idle_poll_s)
                 continue
             await self._execute(worker_id, task)
+
+    async def _claim_any(self, worker_id: int) -> QueueTask | None:
+        """Claim the next task of a registered type only.
+
+        The shared queue holds several task types; claiming without a type
+        filter would let this pool steal tasks it cannot handle and fail
+        them with ``no_handler``, violating the queue's type-isolation
+        invariant.  Each registered type is claimed in turn.
+        """
+        try:
+            await asyncio.to_thread(self.store.reclaim_stale)
+            for task_type in self.handlers:
+                task = await asyncio.to_thread(self.store.claim, self.owner, task_type)
+                if task is not None:
+                    return task
+            return None
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Queue worker %s claim error", worker_id)
+            return None
 
     async def _execute(self, worker_id: int, task: QueueTask) -> None:
         handler = self.handlers.get(task.type)

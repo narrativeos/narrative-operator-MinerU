@@ -68,7 +68,7 @@ def test_worker_failure_marks_failed(tmp_path: Path) -> None:
     asyncio.run(_run())
 
 
-def test_worker_unknown_type_fails_with_no_handler(tmp_path: Path) -> None:
+def test_worker_does_not_claim_unknown_types(tmp_path: Path) -> None:
     async def _run() -> None:
         store = _store(tmp_path)
 
@@ -77,13 +77,17 @@ def test_worker_unknown_type_fails_with_no_handler(tmp_path: Path) -> None:
 
         pool = WorkerPool(store, {"known": handle}, idle_poll_s=0.01)
         store.submit("unknown-type", {}, task_id="t1")
+        store.submit("known", {}, task_id="t2")
         await pool.run()
-        await _wait_until(lambda: store.counts()[FAILED] == 1)
+        await _wait_until(lambda: store.counts()[DONE] == 1)
+        # Give the pool several idle cycles; it must never touch foreign types.
+        await asyncio.sleep(0.2)
         await pool.stop()
-        task = store.get("t1")
-        assert task is not None
-        assert task.status == FAILED
-        assert task.error_code == "no_handler"
+        foreign = store.get("t1")
+        assert foreign is not None
+        assert foreign.status == PENDING
+        assert foreign.lock_owner is None
+        assert store.counts()[FAILED] == 0
 
     asyncio.run(_run())
 
