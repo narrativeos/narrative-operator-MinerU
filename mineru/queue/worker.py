@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
+import uuid
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -35,7 +37,7 @@ class WorkerPool:
         self.store = store
         self.handlers = dict(handlers)
         self.num_workers = max(1, num_workers)
-        self.owner = owner or f"worker-{id(self)}"
+        self.owner = owner or f"worker-{os.getpid()}-{uuid.uuid4().hex[:8]}"
         self.idle_poll_s = idle_poll_s
         self._tasks: list[asyncio.Task[None]] = []
         self._running = False
