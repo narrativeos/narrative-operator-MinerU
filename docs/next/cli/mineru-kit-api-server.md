@@ -93,6 +93,10 @@ OCR 模式通过每次 `POST /v1/parse/jobs` 请求的 `ocr_mode` 设置，可�
 
 `--model-idle-ttl <秒>` 启用空闲卸载：队列（无排队且无执行中任务）持续空闲超过该秒数后，服务卸载缓存的 VLM 与本地模型并回收显存，下一个请求自动按需重新加载；`0` 或未配置表示模型常驻（当前默认行为）。未显式传参时读取环境变量 `MINERU_MODEL_IDLE_TTL_S`。任务运行期间，`running` job 响应携带 `model_status` 字段（`loading` / `ready`）反馈加载状态，见 [API 文档](../api/parse-jobs.md)。
 
+### 内置监控页
+
+服务在 `GET /monitor` 提供内置监控页（单文件 HTML，不进入 OpenAPI）：模型状态卡片（Loaded / Loading / In use / Unloaded 与空闲卸载配置）、运行与排队计数、用量统计、最近任务耗时，以及任务列表与逐文件页级进度详情。页面每 2 秒轮询 `/monitor/state`、`/v1/usage` 与 `/v1/parse/jobs`；页面本身公开，数据接口沿用 `--api-key` 鉴权，401 时页面内输入 API key 即可。页内 Unload models 按钮调用 `POST /monitor/unload` 手动触发一次卸载，有任务在飞或排队时返回 409。
+
 ### 服务日志级别
 
 `mineru-kit api-server`、`mineru-api` 和 `python -m mineru.parser.api_server` 均支持 `--log-level`，

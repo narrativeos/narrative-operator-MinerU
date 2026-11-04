@@ -38,7 +38,7 @@ from docvortex.assets import validate_image_sidecar_path
 from fastapi import APIRouter, Body, Depends, FastAPI, HTTPException, Path, Query, Request, Response, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.datastructures import State
 from starlette.middleware.cors import CORSMiddleware
@@ -63,6 +63,7 @@ from ..utils.stdio import configure_standard_streams
 from ..version import __version__
 from . import parse_async
 from .base import ParseResult
+from .monitor_page import MONITOR_HTML
 from .page_range import (
     PAGE_RANGE_DESCRIPTION,
     normalize_page_range_input,
@@ -1611,6 +1612,16 @@ class JobStore:
         app_state.job_store = self
         self._app_state = app_state
 
+    @property
+    def concurrency(self) -> int:
+        return self._concurrency
+
+    def monitor_counts(self) -> dict[str, int]:
+        """监控页使用的 pending/running 计数（仅 parse_job 类型）。"""
+        pending = self._queue.pending_count("parse_job")
+        running = len(self._queue.list(status="running", task_type="parse_job", limit=10_000))
+        return {"pending": pending, "running": running}
+
     def is_idle(self) -> bool:
         """没有执行中或排队中的任务时为真；空闲收割器以此作为卸载前提。"""
         if self._closing:
@@ -2920,7 +2931,7 @@ def create_app(
             ),
         )
 
-    _PUBLIC_PATHS = frozenset({"/v1/health", "/v1/models", "/v1/tiers"})
+    _PUBLIC_PATHS = frozenset({"/v1/health", "/v1/models", "/v1/tiers", "/monitor"})
     _PUBLIC_PREFIXES = ("/openapi", "/docs", "/redoc")
 
     async def _auth_middleware(request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
@@ -2944,6 +2955,44 @@ def create_app(
 
     application.middleware("http")(_auth_middleware)
     application.include_router(_build_v1_router())
+
+    # ── 内置监控页（fork 扩展，不进入 OpenAPI）───────────────────────
+
+    @application.get("/monitor", include_in_schema=False)
+    async def _monitor_page() -> HTMLResponse:
+        """内置监控页；页面本身公开，数据接口沿用 api-key 鉴权。"""
+        return HTMLResponse(MONITOR_HTML)
+
+    @application.get("/monitor/state", include_in_schema=False)
+    async def _monitor_state(request: Request) -> dict[str, Any]:
+        """监控页状态快照：模型暖机状态、队列计数与空闲卸载配置。"""
+        job_store: JobStore = request.app.state.job_store
+        counts = job_store.monitor_counts()
+        warm = models_warm()
+        model_status = "loading" if counts["running"] and not warm else ("loaded" if warm else "unloaded")
+        tiers: list[TierInfoData] = request.app.state.tiers
+        return {
+            "version": __version__,
+            "model_status": model_status,
+            "queue": counts,
+            "limits": {"max_concurrent_jobs": job_store.concurrency},
+            "model_idle_ttl_s": _model_idle_ttl_s,
+            "tiers": [item["id"] for item in tiers],
+        }
+
+    @application.post("/monitor/unload", include_in_schema=False)
+    async def _monitor_unload(request: Request) -> dict[str, int]:
+        """手动触发一次空闲卸载；有任务在飞或排队时返回 409。"""
+        job_store: JobStore = request.app.state.job_store
+        if not job_store.is_idle():
+            _raise_api_error(
+                409,
+                error_type="invalid_request_error",
+                code="jobs_active",
+                message="Parse jobs are still running or queued",
+            )
+        return await run_sync(unload_idle_models)
+
     return application
 
 
