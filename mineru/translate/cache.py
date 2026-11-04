@@ -43,18 +43,28 @@ class TranslationCache:
 
     def get(self, cache_key: str) -> str | None:
         """命中返回译文，未命中返回 None。"""
-        with self._lock, self._connect() as connection:
-            row = connection.execute("SELECT translation FROM translation_cache WHERE cache_key = ?", (cache_key,)).fetchone()
+        with self._lock:
+            connection = self._connect()
+            try:
+                row = connection.execute(
+                    "SELECT translation FROM translation_cache WHERE cache_key = ?", (cache_key,)
+                ).fetchone()
+            finally:
+                connection.close()
         return row[0] if row is not None else None
 
     def set(self, cache_key: str, source_text: str, translation: str) -> None:
         """写入或覆盖一条译文。"""
-        with self._lock, self._connect() as connection:
-            connection.execute(
-                "INSERT OR REPLACE INTO translation_cache (cache_key, source_text, translation) VALUES (?, ?, ?)",
-                (cache_key, source_text, translation),
-            )
-            connection.commit()
+        with self._lock:
+            connection = self._connect()
+            try:
+                connection.execute(
+                    "INSERT OR REPLACE INTO translation_cache (cache_key, source_text, translation) VALUES (?, ?, ?)",
+                    (cache_key, source_text, translation),
+                )
+                connection.commit()
+            finally:
+                connection.close()
 
 
 __all__ = ["TranslationCache", "make_cache_key"]

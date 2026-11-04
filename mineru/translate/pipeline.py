@@ -60,12 +60,20 @@ async def _translate_unit(
             prompt_version=PROMPT_VERSION,
             text=unit.text,
         )
-        cached = cache.get(cache_key)
+        try:
+            cached = cache.get(cache_key)
+        except Exception as exc:
+            logger.warning("translation cache read failed ({}); treating as miss", type(exc).__name__)
+            cached = None
         if cached is not None:
             return cached, True
     translated = await engine.translate(unit.text)
     if cache is not None and cache_key is not None:
-        cache.set(cache_key, unit.text, translated)
+        try:
+            cache.set(cache_key, unit.text, translated)
+        except Exception as exc:
+            # 缓存故障不应丢弃已成功的译文：管线对单单元失败才降级为原文。
+            logger.warning("translation cache write failed ({}); keeping translated result", type(exc).__name__)
     return translated, False
 
 
