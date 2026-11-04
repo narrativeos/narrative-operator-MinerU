@@ -224,6 +224,13 @@ class AtomModelSingleton:
                 self._models[key] = atom_model_init(model_name=atom_model_name, **kwargs)
         return self._models[key]
 
+    def unload_all(self) -> int:
+        """清空原子模型缓存并返回清除数量；不得在有推理在飞时调用。"""
+        with self._lock:
+            count = len(self._models)
+            self._models.clear()
+            return count
+
 
 def atom_model_init(model_name: str, **kwargs: Any) -> Any:
     """将原子模型名称分派到具体初始化函数，并校验初始化结果。"""
@@ -341,6 +348,13 @@ class HybridLocalModelContextSingleton:
             if key not in self._models:
                 self._models[key] = HybridLocalModelContext(device=device, small_backend=small_backend)
             return self._models[key]
+
+    def unload_all(self) -> int:
+        """清空本地模型上下文缓存并返回清除数量；不得在有推理在飞时调用。"""
+        with self._lock:
+            count = len(self._models)
+            self._models.clear()
+            return count
 
 
 def ocr_det_batch_setting() -> bool:

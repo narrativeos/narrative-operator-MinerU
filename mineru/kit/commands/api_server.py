@@ -59,6 +59,11 @@ def api_server_cmd(
     preload_models: bool = typer.Option(
         False, "--preload-models", help=t("Initialize VLM client and local Hybrid models at startup")
     ),
+    model_idle_ttl: float | None = typer.Option(
+        None,
+        "--model-idle-ttl",
+        help=t("Seconds to keep models loaded after the queue goes idle; 0 keeps them resident"),
+    ),
     api_key: str | None = typer.Option(None, "--api-key", help=t("Optional fixed API key")),
     job_db_path: str = typer.Option(
         "",
@@ -127,6 +132,7 @@ def api_server_cmd(
                 *(["--upload-dir", upload_dir] if upload_dir else []),
                 *(["--disable-image-analysis"] if disable_image_analysis else []),
                 *(["--preload-models"] if preload_models else []),
+                *(["--model-idle-ttl", str(model_idle_ttl)] if model_idle_ttl is not None else []),
                 *(["--api-key", api_key] if api_key else []),
                 "--job-db-path",
                 job_db_path or str(default_queue_db_path()),

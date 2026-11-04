@@ -227,6 +227,25 @@ OCR 策略和图片分析能力由 `tier` 与服务端实际引擎自动决定�
 - 仅 PDF 输入产生该字段；文件进入 `completed`/`failed` 终态后 `progress` 为 `null`。
 - 客户端应按可选字段处理，进度百分比可估算为 `current_page / total_pages`。
 
+### 模型加载可见性（fork 扩展，仅 Local Parse Server）
+
+按需加载模式下（未启用 `--preload-models`），`running` 状态的 job 响应可携带
+`model_status` 字段，区分"模型加载中"与"解析中"：
+
+```json
+{
+  "job_id": "job_01HXYZ123ABCDEF",
+  "status": "running",
+  "model_status": "loading"
+}
+```
+
+- `"loading"`：进程内尚无就绪的模型运行时，当前任务正在触发按需加载；
+  `"ready"`：模型已就绪，任务处于真实解析阶段。
+- 非 `running` 状态该字段为 `null`；客户端应按可选字段处理。
+- 服务端配置 `--model-idle-ttl` 后，空闲超时卸载模型，下一个任务会重新
+  出现一段 `loading` 阶段，属预期行为。
+
 ### 创建响应
 
 创建成功时返回 `202`。客户端通过 `GET /v1/parse/jobs/{job_id}` 查询任务状态和结果。

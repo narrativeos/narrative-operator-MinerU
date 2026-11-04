@@ -38,7 +38,7 @@ from docvortex.assets import validate_image_sidecar_path
 from fastapi import APIRouter, Body, Depends, FastAPI, HTTPException, Path, Query, Request, Response, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.datastructures import State
 from starlette.middleware.cors import CORSMiddleware
@@ -53,6 +53,7 @@ from ..filetypes import (
     is_flash_only_parse_extension,
 )
 from ..model.ocr.language import PUBLIC_OCR_LANGUAGES, validate_public_ocr_lang
+from ..model.runtime.lifecycle import models_warm, unload_idle_models
 from ..queue import QueueFullError, QueueStore, QueueTask, default_queue_db_path
 from ..types import SERVER_TIERS, TIERS_BY_SERVER_TIER, DeploymentTier, PageInfo, ServerTier, Tier, select_default_quality_tier
 from ..utils.async_utils import drain_future, run_sync
@@ -62,6 +63,7 @@ from ..utils.stdio import configure_standard_streams
 from ..version import __version__
 from . import parse_async
 from .base import ParseResult
+from .monitor_page import MONITOR_HTML
 from .page_range import (
     PAGE_RANGE_DESCRIPTION,
     normalize_page_range_input,
@@ -183,6 +185,16 @@ def _env_flag(name: str, default: bool = True) -> bool:
     if val is None:
         return default
     return val.strip().lower() in ("1", "true", "yes", "on")
+
+
+def _env_float(name: str, default: float) -> float:
+    val = os.getenv(name)
+    if val is None or not val.strip():
+        return default
+    try:
+        return float(val)
+    except ValueError:
+        return default
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -584,6 +596,7 @@ class JobAsyncResponse(BaseModel):
     files: list[JobFileResult]
     links: JobLinks
     queued_ahead: int | None = None
+    model_status: Literal["loading", "ready"] | None = None
 
 
 class JobListItem(BaseModel):
@@ -1557,6 +1570,9 @@ class JobStore:
 
     def build_response(self, rec: _JobRecord, *, access_level: AccessLevel) -> JobAsyncResponse:
         queued_ahead = self._queue.queued_ahead(rec.id) if rec.status == "queued" else None
+        model_status: Literal["loading", "ready"] | None = None
+        if rec.status == "running":
+            model_status = "ready" if models_warm() else "loading"
         return JobAsyncResponse(
             job_id=rec.id,
             status=rec.status,
@@ -1570,6 +1586,7 @@ class JobStore:
             files=rec.files,
             links=rec.links or JobLinks(self="", cancel=""),
             queued_ahead=queued_ahead,
+            model_status=model_status,
         )
 
     def usage(self, access_level: AccessLevel) -> UsageResponse:
@@ -1594,6 +1611,26 @@ class JobStore:
     def install(self, app_state: State) -> None:
         app_state.job_store = self
         self._app_state = app_state
+
+    @property
+    def concurrency(self) -> int:
+        return self._concurrency
+
+    def monitor_counts(self) -> dict[str, int]:
+        """监控页使用的 pending/running 计数（仅 parse_job 类型）。"""
+        pending = self._queue.pending_count("parse_job")
+        running = len(self._queue.list(status="running", task_type="parse_job", limit=10_000))
+        return {"pending": pending, "running": running}
+
+    def is_idle(self) -> bool:
+        """没有执行中或排队中的任务时为真；空闲收割器以此作为卸载前提。"""
+        if self._closing:
+            return False
+        if any(not task.done() for task in self._tasks.values()):
+            return False
+        if self._queue.pending_count("parse_job"):
+            return False
+        return not self._queue.list(status="running", task_type="parse_job", limit=1)
 
 
 # ── source helpers ───────────────────────────────────────────────────
@@ -1810,7 +1847,9 @@ async def _run_job(
                         except Exception:
                             logger.warning(
                                 "Failed to store intermediate OCR markdown for job_id=%s file=%r",
-                                rec.id, fr.name, exc_info=True,
+                                rec.id,
+                                fr.name,
+                                exc_info=True,
                             )
                     # 标记进入翻译阶段，前端据此展示翻译进度。
                     if fr.progress is not None:
@@ -2626,6 +2665,35 @@ def _start_force_exit_timer(
     return timer
 
 
+_MODEL_IDLE_POLL_S = 1.0
+
+
+async def _model_idle_reaper(job_store: JobStore, idle_ttl_s: float) -> None:
+    """队列持续空闲 idle_ttl_s 秒后卸载缓存模型并归还显存。
+
+    下一个请求经模型层的惰性构造路径按需重新加载；有任务在飞或排队时
+    空闲计时清零，卸载失败只记录并等待下一个空闲窗口。
+    """
+    idle_for = 0.0
+    while True:
+        await asyncio.sleep(_MODEL_IDLE_POLL_S)
+        if not job_store.is_idle():
+            idle_for = 0.0
+            continue
+        idle_for += _MODEL_IDLE_POLL_S
+        if idle_for < idle_ttl_s:
+            continue
+        try:
+            unloaded = await run_sync(unload_idle_models)
+        except Exception:
+            logger.exception("Model idle unload failed; retrying after next idle window")
+            idle_for = 0.0
+            continue
+        if unloaded["vlm"] or unloaded["local"]:
+            logger.info("Idle model unload complete: vlm=%s local=%s", unloaded["vlm"], unloaded["local"])
+        idle_for = 0.0
+
+
 def create_app(
     *,
     upload_dir: str = "",
@@ -2642,6 +2710,7 @@ def create_app(
     language: str = "ch",
     image_analysis: bool = True,
     preload_models: bool = False,
+    model_idle_ttl_s: float | None = None,
     vlm_config: VlmConfig | None = None,
     job_db_path: str = "",
 ) -> FastAPI:
@@ -2680,6 +2749,11 @@ def create_app(
         Whether image analysis is enabled for Hybrid backends.
     preload_models:
         Initialize the VLM client and local Hybrid models at startup. Ignored for Flash.
+    model_idle_ttl_s:
+        Seconds to keep models loaded after the queue goes idle; 0 disables
+        unloading (models stay resident, the default).  After the TTL the
+        idle reaper unloads cached models and the next request reloads them
+        on demand.  Defaults to ``$MINERU_MODEL_IDLE_TTL_S`` when not given.
     vlm_config:
         Complete VLM connection configuration override; defaults to global model.vlm settings.
     job_db_path:
@@ -2710,6 +2784,9 @@ def create_app(
     _preload_tier: DeploymentTier | None = None
     if preload_models and tier != "flash":
         _preload_tier = tier
+    if model_idle_ttl_s is None:
+        model_idle_ttl_s = _env_float("MINERU_MODEL_IDLE_TTL_S", 0.0)
+    _model_idle_ttl_s = max(0.0, float(model_idle_ttl_s))
 
     @asynccontextmanager
     async def _lifespan(application: FastAPI) -> AsyncIterator[None]:
@@ -2760,8 +2837,20 @@ def create_app(
                         preload_result.engine,
                     )
             job_store.resume_pending()
+            idle_reaper: asyncio.Task[None] | None = None
+            if _model_idle_ttl_s > 0:
+                idle_reaper = asyncio.create_task(
+                    _model_idle_reaper(job_store, _model_idle_ttl_s),
+                    name="mineru-model-idle-reaper",
+                )
             yield
         finally:
+            if idle_reaper is not None:
+                idle_reaper.cancel()
+                try:
+                    await idle_reaper
+                except asyncio.CancelledError:
+                    pass
             runtime_owner.reset(token)
             try:
                 await job_store.shutdown()
@@ -2842,7 +2931,7 @@ def create_app(
             ),
         )
 
-    _PUBLIC_PATHS = frozenset({"/v1/health", "/v1/models", "/v1/tiers"})
+    _PUBLIC_PATHS = frozenset({"/v1/health", "/v1/models", "/v1/tiers", "/monitor"})
     _PUBLIC_PREFIXES = ("/openapi", "/docs", "/redoc")
 
     async def _auth_middleware(request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
@@ -2866,6 +2955,44 @@ def create_app(
 
     application.middleware("http")(_auth_middleware)
     application.include_router(_build_v1_router())
+
+    # ── 内置监控页（fork 扩展，不进入 OpenAPI）───────────────────────
+
+    @application.get("/monitor", include_in_schema=False)
+    async def _monitor_page() -> HTMLResponse:
+        """内置监控页；页面本身公开，数据接口沿用 api-key 鉴权。"""
+        return HTMLResponse(MONITOR_HTML)
+
+    @application.get("/monitor/state", include_in_schema=False)
+    async def _monitor_state(request: Request) -> dict[str, Any]:
+        """监控页状态快照：模型暖机状态、队列计数与空闲卸载配置。"""
+        job_store: JobStore = request.app.state.job_store
+        counts = job_store.monitor_counts()
+        warm = models_warm()
+        model_status = "loading" if counts["running"] and not warm else ("loaded" if warm else "unloaded")
+        tiers: list[TierInfoData] = request.app.state.tiers
+        return {
+            "version": __version__,
+            "model_status": model_status,
+            "queue": counts,
+            "limits": {"max_concurrent_jobs": job_store.concurrency},
+            "model_idle_ttl_s": _model_idle_ttl_s,
+            "tiers": [item["id"] for item in tiers],
+        }
+
+    @application.post("/monitor/unload", include_in_schema=False)
+    async def _monitor_unload(request: Request) -> dict[str, int]:
+        """手动触发一次空闲卸载；有任务在飞或排队时返回 409。"""
+        job_store: JobStore = request.app.state.job_store
+        if not job_store.is_idle():
+            _raise_api_error(
+                409,
+                error_type="invalid_request_error",
+                code="jobs_active",
+                message="Parse jobs are still running or queued",
+            )
+        return await run_sync(unload_idle_models)
+
     return application
 
 
@@ -2973,6 +3100,15 @@ def _build_server_log_config(log_level: str) -> dict[str, Any]:
     is_flag=True,
     help="Initialize VLM client and local Hybrid models at startup. Ignored for Flash.",
 )
+@click.option(
+    "--model-idle-ttl",
+    default=None,
+    type=float,
+    help=(
+        "Unload cached models after N idle seconds; 0 keeps them resident. "
+        "Unset falls back to $MINERU_MODEL_IDLE_TTL_S (default 0)."
+    ),
+)
 @click.option("--vlm-server-url", default=None, type=str, help="Remote VLM URL; empty value selects local VLM.")
 @click.option("--vlm-api-key", default=None, type=str, help="Bearer key for the remote VLM server.")
 @click.option("--vlm-model", default=None, type=str, help="Remote VLM model name; empty value enables discovery.")
@@ -3010,6 +3146,7 @@ def main(
     language: str,
     disable_image_analysis: bool,
     preload_models: bool,
+    model_idle_ttl: float | None,
     api_key: str | None,
     vlm_server_url: str | None,
     vlm_api_key: str | None,
@@ -3069,6 +3206,7 @@ def main(
             language=language,
             image_analysis=not disable_image_analysis,
             preload_models=preload_models,
+            model_idle_ttl_s=model_idle_ttl,
             vlm_config=vlm_settings,
             job_db_path=job_db_path or str(default_queue_db_path()),
         )

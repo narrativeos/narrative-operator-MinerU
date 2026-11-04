@@ -191,3 +191,7 @@ line-length = 128
 [tool.ruff.lint]
 select = ["C", "E", "F", "W", "ANN"]
 ignore = ["C901", "ANN204", "ANN401"]
+
+[tool.ruff.lint.per-file-ignores]
+# 内置监控页为内联 HTML/CSS/JS 单行压缩资源，行宽规则不适用。
+"mineru/parser/monitor_page.py" = ["E501"]

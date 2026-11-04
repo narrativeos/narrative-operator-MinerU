@@ -509,6 +509,9 @@ ZH_MESSAGES: dict[str, str] = {
         "Hybrid 中档 OCR 语言提示;为兼容性也接受其他档位传入"
     ),
     "Initialize VLM client and local Hybrid models at startup": "启动时初始化 VLM 客户端与本地 Hybrid 模型",
+    "Seconds to keep models loaded after the queue goes idle; 0 keeps them resident": (
+        "队列空闲后模型继续驻留的秒数;0 表示常驻不卸载"
+    ),
     "Optional fixed API key": "可选的固定 API key",
     "SQLite path for the parse-job queue; empty uses ~/.mineru/queue.db": "共享解析任务队列的 SQLite 路径;留空使用默认队列库",
     "Remote VLM URL; empty value selects local VLM": "远程 VLM URL;留空选择本地 VLM",
