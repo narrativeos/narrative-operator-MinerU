@@ -53,6 +53,7 @@ from ..filetypes import (
     is_flash_only_parse_extension,
 )
 from ..model.ocr.language import PUBLIC_OCR_LANGUAGES, validate_public_ocr_lang
+from ..model.runtime.lifecycle import models_warm, unload_idle_models
 from ..queue import QueueFullError, QueueStore, QueueTask, default_queue_db_path
 from ..types import SERVER_TIERS, TIERS_BY_SERVER_TIER, DeploymentTier, PageInfo, ServerTier, Tier, select_default_quality_tier
 from ..utils.async_utils import drain_future, run_sync
@@ -183,6 +184,16 @@ def _env_flag(name: str, default: bool = True) -> bool:
     if val is None:
         return default
     return val.strip().lower() in ("1", "true", "yes", "on")
+
+
+def _env_float(name: str, default: float) -> float:
+    val = os.getenv(name)
+    if val is None or not val.strip():
+        return default
+    try:
+        return float(val)
+    except ValueError:
+        return default
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -584,6 +595,7 @@ class JobAsyncResponse(BaseModel):
     files: list[JobFileResult]
     links: JobLinks
     queued_ahead: int | None = None
+    model_status: Literal["loading", "ready"] | None = None
 
 
 class JobListItem(BaseModel):
@@ -1557,6 +1569,9 @@ class JobStore:
 
     def build_response(self, rec: _JobRecord, *, access_level: AccessLevel) -> JobAsyncResponse:
         queued_ahead = self._queue.queued_ahead(rec.id) if rec.status == "queued" else None
+        model_status: Literal["loading", "ready"] | None = None
+        if rec.status == "running":
+            model_status = "ready" if models_warm() else "loading"
         return JobAsyncResponse(
             job_id=rec.id,
             status=rec.status,
@@ -1570,6 +1585,7 @@ class JobStore:
             files=rec.files,
             links=rec.links or JobLinks(self="", cancel=""),
             queued_ahead=queued_ahead,
+            model_status=model_status,
         )
 
     def usage(self, access_level: AccessLevel) -> UsageResponse:
@@ -1594,6 +1610,16 @@ class JobStore:
     def install(self, app_state: State) -> None:
         app_state.job_store = self
         self._app_state = app_state
+
+    def is_idle(self) -> bool:
+        """没有执行中或排队中的任务时为真；空闲收割器以此作为卸载前提。"""
+        if self._closing:
+            return False
+        if any(not task.done() for task in self._tasks.values()):
+            return False
+        if self._queue.pending_count("parse_job"):
+            return False
+        return not self._queue.list(status="running", task_type="parse_job", limit=1)
 
 
 # ── source helpers ───────────────────────────────────────────────────
@@ -1810,7 +1836,9 @@ async def _run_job(
                         except Exception:
                             logger.warning(
                                 "Failed to store intermediate OCR markdown for job_id=%s file=%r",
-                                rec.id, fr.name, exc_info=True,
+                                rec.id,
+                                fr.name,
+                                exc_info=True,
                             )
                     # 标记进入翻译阶段，前端据此展示翻译进度。
                     if fr.progress is not None:
@@ -2626,6 +2654,35 @@ def _start_force_exit_timer(
     return timer
 
 
+_MODEL_IDLE_POLL_S = 1.0
+
+
+async def _model_idle_reaper(job_store: JobStore, idle_ttl_s: float) -> None:
+    """队列持续空闲 idle_ttl_s 秒后卸载缓存模型并归还显存。
+
+    下一个请求经模型层的惰性构造路径按需重新加载；有任务在飞或排队时
+    空闲计时清零，卸载失败只记录并等待下一个空闲窗口。
+    """
+    idle_for = 0.0
+    while True:
+        await asyncio.sleep(_MODEL_IDLE_POLL_S)
+        if not job_store.is_idle():
+            idle_for = 0.0
+            continue
+        idle_for += _MODEL_IDLE_POLL_S
+        if idle_for < idle_ttl_s:
+            continue
+        try:
+            unloaded = await run_sync(unload_idle_models)
+        except Exception:
+            logger.exception("Model idle unload failed; retrying after next idle window")
+            idle_for = 0.0
+            continue
+        if unloaded["vlm"] or unloaded["local"]:
+            logger.info("Idle model unload complete: vlm=%s local=%s", unloaded["vlm"], unloaded["local"])
+        idle_for = 0.0
+
+
 def create_app(
     *,
     upload_dir: str = "",
@@ -2642,6 +2699,7 @@ def create_app(
     language: str = "ch",
     image_analysis: bool = True,
     preload_models: bool = False,
+    model_idle_ttl_s: float | None = None,
     vlm_config: VlmConfig | None = None,
     job_db_path: str = "",
 ) -> FastAPI:
@@ -2680,6 +2738,11 @@ def create_app(
         Whether image analysis is enabled for Hybrid backends.
     preload_models:
         Initialize the VLM client and local Hybrid models at startup. Ignored for Flash.
+    model_idle_ttl_s:
+        Seconds to keep models loaded after the queue goes idle; 0 disables
+        unloading (models stay resident, the default).  After the TTL the
+        idle reaper unloads cached models and the next request reloads them
+        on demand.  Defaults to ``$MINERU_MODEL_IDLE_TTL_S`` when not given.
     vlm_config:
         Complete VLM connection configuration override; defaults to global model.vlm settings.
     job_db_path:
@@ -2710,6 +2773,9 @@ def create_app(
     _preload_tier: DeploymentTier | None = None
     if preload_models and tier != "flash":
         _preload_tier = tier
+    if model_idle_ttl_s is None:
+        model_idle_ttl_s = _env_float("MINERU_MODEL_IDLE_TTL_S", 0.0)
+    _model_idle_ttl_s = max(0.0, float(model_idle_ttl_s))
 
     @asynccontextmanager
     async def _lifespan(application: FastAPI) -> AsyncIterator[None]:
@@ -2760,8 +2826,20 @@ def create_app(
                         preload_result.engine,
                     )
             job_store.resume_pending()
+            idle_reaper: asyncio.Task[None] | None = None
+            if _model_idle_ttl_s > 0:
+                idle_reaper = asyncio.create_task(
+                    _model_idle_reaper(job_store, _model_idle_ttl_s),
+                    name="mineru-model-idle-reaper",
+                )
             yield
         finally:
+            if idle_reaper is not None:
+                idle_reaper.cancel()
+                try:
+                    await idle_reaper
+                except asyncio.CancelledError:
+                    pass
             runtime_owner.reset(token)
             try:
                 await job_store.shutdown()
@@ -2973,6 +3051,15 @@ def _build_server_log_config(log_level: str) -> dict[str, Any]:
     is_flag=True,
     help="Initialize VLM client and local Hybrid models at startup. Ignored for Flash.",
 )
+@click.option(
+    "--model-idle-ttl",
+    default=None,
+    type=float,
+    help=(
+        "Unload cached models after N idle seconds; 0 keeps them resident. "
+        "Unset falls back to $MINERU_MODEL_IDLE_TTL_S (default 0)."
+    ),
+)
 @click.option("--vlm-server-url", default=None, type=str, help="Remote VLM URL; empty value selects local VLM.")
 @click.option("--vlm-api-key", default=None, type=str, help="Bearer key for the remote VLM server.")
 @click.option("--vlm-model", default=None, type=str, help="Remote VLM model name; empty value enables discovery.")
@@ -3010,6 +3097,7 @@ def main(
     language: str,
     disable_image_analysis: bool,
     preload_models: bool,
+    model_idle_ttl: float | None,
     api_key: str | None,
     vlm_server_url: str | None,
     vlm_api_key: str | None,
@@ -3069,6 +3157,7 @@ def main(
             language=language,
             image_analysis=not disable_image_analysis,
             preload_models=preload_models,
+            model_idle_ttl_s=model_idle_ttl,
             vlm_config=vlm_settings,
             job_db_path=job_db_path or str(default_queue_db_path()),
         )

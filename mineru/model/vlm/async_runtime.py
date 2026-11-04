@@ -108,6 +108,11 @@ class AsyncVlmPredictor:
         """供缓存边界识别已经关闭或启动失败的旧代理。"""
         return self._closing or not self._thread.is_alive()
 
+    @property
+    def is_ready(self) -> bool:
+        """惰性构造是否已成功完成（非阻塞探测）。"""
+        return self._ready.done() and self._ready.exception() is None
+
     def wait_ready(self) -> None:
         """等待惰性构造完成，并原样传播初始化错误。"""
         if threading.current_thread() is self._thread:

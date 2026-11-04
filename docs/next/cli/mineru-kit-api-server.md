@@ -91,6 +91,8 @@ OCR 模式通过每次 `POST /v1/parse/jobs` 请求的 `ocr_mode` 设置，可�
 
 模型默认在首次解析时懒加载。`--preload-models` 会在 Basic 或 Standard 服务启动时提前初始化所需模型或 VLM 客户端，并在失败时让能力接口返回明确错误；Flash 没有本地模型，该参数对 Flash 无操作。Doclib managed parse-server 会自动启用模型预加载。
 
+`--model-idle-ttl <秒>` 启用空闲卸载：队列（无排队且无执行中任务）持续空闲超过该秒数后，服务卸载缓存的 VLM 与本地模型并回收显存，下一个请求自动按需重新加载；`0` 或未配置表示模型常驻（当前默认行为）。未显式传参时读取环境变量 `MINERU_MODEL_IDLE_TTL_S`。任务运行期间，`running` job 响应携带 `model_status` 字段（`loading` / `ready`）反馈加载状态，见 [API 文档](../api/parse-jobs.md)。
+
 ### 服务日志级别
 
 `mineru-kit api-server`、`mineru-api` 和 `python -m mineru.parser.api_server` 均支持 `--log-level`，
@@ -162,6 +164,7 @@ Python 可使用 `create_app(vlm_config=VlmConfig(...))` 完整覆盖全局配�
 - no-flash
 - no-advanced
 - preload-models
+- model-idle-ttl
 - API key
 - vlm-server-url / vlm-api-key / vlm-model / vlm-http-timeout / vlm-max-concurrency
 

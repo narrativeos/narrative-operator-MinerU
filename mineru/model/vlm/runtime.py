@@ -362,8 +362,11 @@ class ModelSingleton:
                     closing.append(predictor)
             _shutdown_predictors(closing)
 
-    def shutdown(self) -> None:
-        """阻止关闭期间创建第二份权重，逐个等待缓存运行时完整退出。"""
+    def unload_all(self) -> int:
+        """卸载全部缓存运行时并返回关闭数量；下一次 get_model 会按需重建。
+
+        调用方必须保证没有推理在飞（空闲收割器以队列为空为前提）。
+        """
         with self._lock:
             predictors = list(self._models.values())
             self._models.clear()
@@ -371,6 +374,11 @@ class ModelSingleton:
                 _shutdown_predictors(predictors)
             finally:
                 gc.collect()
+            return len(predictors)
+
+    def shutdown(self) -> None:
+        """阻止关闭期间创建第二份权重，逐个等待缓存运行时完整退出。"""
+        self.unload_all()
 
 
 async def _get_model_async(
