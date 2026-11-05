@@ -18,6 +18,7 @@ from loguru import logger
 from mineru_vl_utils import MinerUClient
 
 from ..registry import MINERU_2_5_PRO_2605_1_2B, vlm_model_repo
+from ..runtime.cuda_toolkit import ensure_jit_cuda_home, prefer_stable_vllm_sampler
 from ..runtime.device import get_device
 from ..runtime.platform import is_mac_os_version_supported
 from .async_runtime import AsyncVlmPredictor, RuntimeOwner, runtime_owner
@@ -204,6 +205,9 @@ class ModelSingleton:
                 os.environ["OMP_NUM_THREADS"] = "1"
 
             if backend == "vllm-engine":
+                # flashinfer 的 JIT 需要与 torch 同代的 nvcc；sampler 那条编译路径关掉最稳。
+                ensure_jit_cuda_home()
+                prefer_stable_vllm_sampler()
                 try:
                     import vllm
                 except ImportError:

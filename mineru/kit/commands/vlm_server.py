@@ -11,6 +11,7 @@ from typing import Literal
 import typer
 from loguru import logger
 
+from ...model.runtime.cuda_toolkit import ensure_jit_cuda_home, prefer_stable_vllm_sampler
 from ...model.runtime.platform import is_mac_os_version_supported
 from ...utils.i18n import t
 from ...utils.logger import configure_global_log_level
@@ -96,6 +97,12 @@ def vlm_server_cmd(
         if not _module_available("vllm"):
             logger.error(t("vLLM is not installed. Please install vLLM or choose lmdeploy/mlx as the engine."))
             raise typer.Exit(1) from None
+        # 必须在导入 vllm/flashinfer 前把 CUDA_HOME 指向 wheel 自带的 toolkit，并把
+        # sampler 的 JIT 关掉；否则机器上旧版系统 CUDA 会让 flashinfer 编译失败，引擎直接起不来。
+        toolkit_home = ensure_jit_cuda_home()
+        if toolkit_home:
+            logger.info(t("Using the CUDA toolkit shipped with the wheels for JIT builds: {home}", home=toolkit_home))
+        prefer_stable_vllm_sampler()
         from ..vlm_server import vllm_server
 
         _run_with_forwarded_argv(vllm_server.main, extra_args)
