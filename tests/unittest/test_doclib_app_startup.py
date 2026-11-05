@@ -103,7 +103,11 @@ def test_full_extra_composes_torch_and_platform_engines() -> None:
     assert "advanced" not in extras
     assert "mineru[torch]" in extras["full"]
     assert {"vllm", "lmdeploy"} <= {Requirement(item).name for item in extras["full"]}
-    assert "mlx-vlm" not in {Requirement(item).name for item in extras["full"]}
+    # mlx-vlm 可以进 full，但必须带 darwin + arm64 标记：Linux/Windows 解析它时不会拉进来
+    # （Apple Silicon 的独立 VLM 服务默认选 mlx 引擎，见 ADR-0035）。
+    mlx_items = [item for item in extras["full"] if Requirement(item).name == "mlx-vlm"]
+    assert len(mlx_items) <= 1
+    assert all("darwin" in item and "arm64" in item for item in mlx_items)
     assert not any(Requirement(item).name == "mineru" for item in extras["test"])
 
 
