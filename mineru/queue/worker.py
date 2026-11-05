@@ -10,7 +10,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from .store import QueueStore
-from .types import QueueTask
+from .types import QueueTask, RUNNING
 
 logger = logging.getLogger("mineru.queue.worker")
 
@@ -88,17 +88,35 @@ class WorkerPool:
             return
         try:
             result = await handler(task)
-        except asyncio.CancelledError:
-            await asyncio.to_thread(self.store.cancel, task.id)
-            raise
         except Exception as exc:
             logger.exception("Queue worker %s failed task %s", worker_id, task.id)
             await asyncio.to_thread(self.store.fail, task.id, error_code=type(exc).__name__, error_msg=str(exc)[:500])
             return
         await asyncio.to_thread(self.store.complete, task.id, result)
 
+    def _cancel_orphan_claims(self) -> int:
+        """把本 pool 已 claim 但未跑完的任务标为 canceled（同步，给 stop() 用）。
+
+        被取消的 worker 无法自己落库：在已取消的协程里再次 await 只会立刻再抛一次
+        CancelledError。取消落在“刚 claim 到 / 还没进 handler”的窗口时尤其容易丢，
+        任务会停在 running 直到 reclaim_stale 才回队，因此由未取消的 stop() 扫一遍 owner。
+        """
+        canceled = 0
+        for task in self.store.list(status=RUNNING, limit=10_000):
+            if task.lock_owner != self.owner:
+                continue
+            if self.store.cancel(task.id):
+                canceled += 1
+        return canceled
+
     async def stop(self) -> None:
-        """Cancel all workers and wait until they finish draining."""
+        """Cancel all workers, mark interrupted tasks canceled and drain.
+
+        Marking happens here rather than in the cancelled worker: that coroutine
+        is being cancelled and cannot await the write, and a cancellation that
+        lands between claim and handler would otherwise leave the row ``running``
+        until :meth:`QueueStore.reclaim_stale` puts it back.
+        """
         self._running = False
         tasks = list(self._tasks)
         for task in tasks:
@@ -107,3 +125,4 @@ class WorkerPool:
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
         self._tasks = []
+        await asyncio.to_thread(self._cancel_orphan_claims)

@@ -161,3 +161,28 @@ def test_stop_cancels_inflight_task(tmp_path: Path) -> None:
         assert task.status == CANCELED
 
     asyncio.run(_run())
+
+
+def test_stop_cancels_inflight_task_repeatedly(tmp_path: Path) -> None:
+    """被打断的任务必须每轮都把 canceled 落库。
+
+    取消落在哪个 await 上是时机问题，不能在已取消的协程里 await 落库；这里连跑多轮，
+    防止退化成“有时能落库”的假绿。
+    """
+
+    async def _one(round_dir: Path) -> str:
+        store = _store(round_dir)
+
+        async def handle(_task: QueueTask) -> None:
+            await asyncio.sleep(30)
+
+        pool = WorkerPool(store, {"demo": handle}, idle_poll_s=0.01)
+        store.submit("demo", {}, task_id="t")
+        await pool.run()
+        await _wait_until(lambda: (lambda t: t is not None and t.status == RUNNING)(store.get("t")))
+        await pool.stop()
+        task = store.get("t")
+        return str(task.status) if task is not None else "missing"
+
+    for index in range(8):
+        assert asyncio.run(_one(tmp_path / f"round{index}")) == CANCELED, f"round {index}"
