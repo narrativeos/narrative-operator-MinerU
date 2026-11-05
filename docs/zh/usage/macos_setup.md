@@ -212,7 +212,7 @@ export MINERU_MODEL_SMALL_BACKEND=auto
 
 ```bash
 ./setup.sh status        # 各服务端口与 /v1/health 探测结果（--json 机器可读）
-./setup.sh monitor       # 监控页：服务 + GPU + 任务队列（--once/--watch/--view）
+./setup.sh monitor       # 监控页：服务 + 模型状态 + GPU + 任务队列（--once/--watch/--view）
 ```
 
 - 所有模式都是前台运行：终端按 `Ctrl+C` 停止本次拉起的全部进程。

@@ -150,7 +150,7 @@ $env:MINERU_MAX_PAGES = "200"
 - OpenAI 兼容 VLM 服务（示例）: `http://127.0.0.1:<vlm_port>/v1/models`
 
 实际端口以启动日志中的 `[start] ... on :<port>` 为准；`./setup.sh status` 可直接查看，
-`./setup.sh monitor` 打开只读监控页（服务 + GPU + 任务队列）。
+`./setup.sh monitor` 打开只读监控页（服务 + 模型状态 + GPU + 任务队列）。
 
 ## 停止方式
 

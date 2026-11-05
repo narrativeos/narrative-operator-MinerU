@@ -330,3 +330,20 @@ def test_unknown_mode_exits_without_traceback(capsys: pytest.CaptureFixture[str]
 def test_main_dispatches_read_only_mode(capsys: pytest.CaptureFixture[str]) -> None:
     assert launch.main(["status"]) in (0, 1)
     assert "[status]" in capsys.readouterr().out
+
+
+def test_monitor_mode_is_passed_through_to_the_kit_cli(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[list[str]] = []
+
+    def fake_call(cmd: list[str], **_kwargs: object) -> int:
+        calls.append(cmd)
+        return 0
+
+    monkeypatch.setattr(launch.subprocess, "call", fake_call)
+    assert launch.main(["monitor", "--view", "jobs"]) == 0
+    assert calls == [[sys.executable, "-m", "mineru.kit.main", "monitor", "--view", "jobs"]]
+
+
+def test_monitor_mode_is_not_a_service_launcher() -> None:
+    assert "monitor" not in launch.MODE_SERVICES and "monitor" in launch.MODE_HELP
+    assert "monitor" in launch.PASS_THROUGH_MODES

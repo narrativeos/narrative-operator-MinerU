@@ -1,5 +1,6 @@
 """mineru-kit CLI package."""
 
+from ..monitor import VIEWS, collect_snapshot, render_view
 from .launch import (
     MODE_SERVICES,
     LauncherError,
@@ -10,7 +11,6 @@ from .launch import (
     resolve_options,
     services_for_mode,
 )
-from .monitor import VIEWS, collect_snapshot, render_view
 
 __all__ = [
     "MODE_SERVICES",

@@ -39,7 +39,10 @@ import urllib.request
 from dataclasses import dataclass, field
 from typing import Any
 
-# 与退役前的 scripts/start_mineru_local.sh 保持一致的默认端口，避免已有文档/收藏失效。
+# 服务端口表。定义在 mineru.monitor.services（监控页与 status 共用），但 launch.py 需要能在
+# 依赖尚未安装时按文件路径直接执行，因此这里保留一份 stdlib-only 的同形表；
+# test_monitor_snapshot 断言两边逐键相等，禁止漂移。与退役前的
+# scripts/start_mineru_local.sh 保持一致，避免已有文档/收藏失效。
 DEFAULT_PORTS: dict[str, int] = {"webui": 8400, "api": 8401, "vlm": 8402, "router": 8403}
 
 # 端口环境变量名；沿用 LOCAL_START.md 中已有的名称。
@@ -50,7 +53,8 @@ PORT_ENV_NAMES: dict[str, str] = {
     "router": "MINERU_ROUTER_PORT",
 }
 
-# 健康检查路径；webui 走 Gradio 首页。
+# 健康检查路径；与 mineru.monitor.services.HEALTH_PATHS 同源，由测试钉住（见 DEFAULT_PORTS 说明）。
+# webui 走 Gradio 首页。
 HEALTH_PATHS: dict[str, str] = {"api": "/v1/health", "router": "/v1/health", "vlm": "/v1/models", "webui": "/"}
 
 # 模式 → 需要拉起的服务，顺序即启动顺序。静态映射，不注册、不反射。
@@ -72,7 +76,7 @@ MODE_HELP: dict[str, str] = {
     "router": "mineru-kit router（V1 API 多 worker 编排）",
     "all": "VLM 服务 + webui（webui 托管自己的 V1 API server）",
     "status": "探测服务端口与 /v1/health，不启动进程",
-    "monitor": "只读监控页（服务 / GPU / 任务队列），参数透给 mineru-kit monitor",
+    "monitor": "只读监控页（服务 / 模型状态 / GPU / 任务队列），参数透给 mineru-kit monitor",
     "install": "确认环境与依赖，打印版本后退出",
 }
 

@@ -95,7 +95,9 @@ OCR 模式通过每次 `POST /v1/parse/jobs` 请求的 `ocr_mode` 设置，可�
 
 ### 内置监控页
 
-服务在 `GET /monitor` 提供内置监控页（单文件 HTML，不进入 OpenAPI）：模型状态卡片（Loaded / Loading / In use / Unloaded 与空闲卸载配置）、运行与排队计数、用量统计、最近任务耗时，以及任务列表与逐文件页级进度详情。页面每 2 秒轮询 `/monitor/state`、`/v1/usage` 与 `/v1/parse/jobs`；页面本身公开，数据接口沿用 `--api-key` 鉴权，401 时页面内输入 API key 即可。页内 Unload models 按钮调用 `POST /monitor/unload` 手动触发一次卸载，有任务在飞或排队时返回 409。
+服务在 `GET /monitor` 提供内置监控页（单文件 HTML，不进入 OpenAPI）：模型状态卡片（Loaded / Loading / In use / Unloaded 与空闲卸载配置）、运行与排队计数、用量统计、最近任务耗时，以及任务列表与逐文件页级进度详情。第二行卡片展示其他服务的可达性（Web UI / VLM server / Router）与 GPU 利用率，数据来自 `/monitor/state` 里附带的 `services` / `gpu` 段落。页面每 2 秒轮询 `/monitor/state`、`/v1/usage` 与 `/v1/parse/jobs`；页面本身公开，数据接口沿用 `--api-key` 鉴权，401 时页面内输入 API key 即可。页内 Unload models 按钮调用 `POST /monitor/unload` 手动触发一次卸载，有任务在飞或排队时返回 409。
+
+`/monitor/state` 是 `mineru.monitor.collect_snapshot()` 经 `server_state()` 折算出的快照，与 CLI 监控页（`mineru-kit monitor` / `./setup.sh monitor`）同源：服务可达性、队列计数、GPU 与模型状态的判定只有一套实现（ADR-0036）。模型与队列的数取自本进程（JobStore 与模型生命周期），其他服务与 GPU 走只读探测；前端轮询按 1s TTL 复用快照，手动卸载后快照立即失效。
 
 ### 服务日志级别
 

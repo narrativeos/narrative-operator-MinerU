@@ -98,7 +98,7 @@ One-click script modes (4.0 launches everything through `mineru-kit` subcommands
 | `./setup.sh vlm` | Start the OpenAI-compatible VLM service (`mineru-kit vlm-server`, default 8402) |
 | `./setup.sh all` | Start the VLM service and the Web UI together |
 | `./setup.sh status` | Probe service ports and `/v1/health` without starting anything |
-| `./setup.sh monitor` | Read-only monitor page: services, GPU and the task queue |
+| `./setup.sh monitor` | Read-only monitor page: services, model status, GPU and the task queue |
 | `./setup.sh install` | Bootstrap the environment and print versions only |
 
 `setup.sh` lives in the repository root; the first run creates `.venv` and installs

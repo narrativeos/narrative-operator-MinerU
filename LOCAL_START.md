@@ -157,7 +157,8 @@ MINERU_MODEL_SOURCE=huggingface MINERU_PORT_SCAN_SPAN=50 ./setup.sh webui
 ## 5. 监控页
 
 ```bash
-./setup.sh monitor                      # overview：服务 + api 自述 + 队列 + GPU
+./setup.sh monitor                      # overview：服务 + 模型状态 + 队列 + GPU
+./setup.sh monitor --once --view models # 模型加载/卸载状态来自哪里
 ./setup.sh monitor --once --view jobs   # 只看任务队列最近几条
 ./setup.sh monitor --once --view gpu    # 只看每张卡的显存与利用率
 ./setup.sh monitor --watch              # 在终端里每 2s 重绘（需 TTY）
@@ -165,13 +166,17 @@ MINERU_MODEL_SOURCE=huggingface MINERU_PORT_SCAN_SPAN=50 ./setup.sh webui
 ```
 
 监控页完全只读（不启动、不修改、不写队列库），数据源：`/v1/health`、`/v1/tiers`
-与 `/v1/models`、任务队列 SQLite（`~/.mineru/queue.db`）、`nvidia-smi`。任一项缺失
-只在页尾给一条 `warn:`，不会让整页失败。视图：`overview` / `services` / `jobs` /
-`gpu`；退出码：0 有服务可达、1 全部不可达、2 参数错误、130 被 Ctrl+C 打断。
+与 `/v1/models`、服务端的 `/monitor/state`（模型状态）、任务队列 SQLite
+（`~/.mineru/queue.db`）、`nvidia-smi`。任一项缺失只在页尾给一条 `warn:`，不会让整页
+失败。视图：`overview` / `services` / `models` / `jobs` / `gpu`；退出码：0 有服务可达、
+1 全部不可达、2 参数错误、130 被 Ctrl+C 打断。
 
-实现分两层（与 `status` 同一思路）：`mineru/kit/monitor.py` 采集快照并用标准库
-渲染成文本（因此 `--once` / `--json` 在 CI、管道、Windows 上行为一致），实时刷新
-只做「清屏 + 重渲染」，不引入 TUI 依赖。
+实现分两层：采集与判定在共享层 `mineru/monitor/`（`collect_snapshot` / `render_view` /
+`server_state`），`mineru/kit/monitor.py` 只负责参数、输出方式与退出码。因此本 CLI 监控页
+与 api-server 内置的 `http://<api>:8401/monitor` 页面读的是**同一份快照**：服务可达性、队列
+积压、GPU、模型状态只有一套判定（详见 ADR-0036）。文本渲染只用标准库，所以
+`--once` / `--json` 在 CI、管道、Windows 上行为一致；实时刷新只做「清屏 + 重渲染」，
+不引入 TUI 依赖。
 
 ## 6. 访问地址
 

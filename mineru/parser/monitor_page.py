@@ -5,6 +5,10 @@
 serve/web/monitor.html：状态卡片 + 任务列表 + 详情面板，前端 2 秒轮询既有
 V1 接口与 /monitor/state。页面本身公开；数据接口沿用 api-key 鉴权，401 时
 前端弹出 API key 输入并存入 sessionStorage。
+
+`/monitor/state` 是 `mineru.monitor.collect_snapshot` 折算出的共享快照（与
+`mineru-kit monitor` / `./setup.sh monitor` 同源），因此除了模型/队列/限额，页面还能直接
+展示服务可达性与 GPU；缺字段时降级为占位符，不影响其余卡片。
 """
 
 from __future__ import annotations
@@ -51,6 +55,12 @@ footer{display:flex;justify-content:space-between;gap:12px;margin:18px 4px 8px;c
 <div class="card"><div class="label">Files processed</div><div id="files" class="value">—</div><div id="usage-note" class="small">pages · jobs created</div></div>
 <div class="card"><div class="label">Last job</div><div id="last-job" class="value">—</div><div id="last-note" class="small">Wall-clock since start</div></div>
 </div>
+<div class="cards">
+<div class="card"><div class="label">Web UI</div><div id="svc-webui" class="value"><span class="dot"></span><span>—</span></div><div class="small" id="note-webui">:8400</div></div>
+<div class="card"><div class="label">VLM server</div><div id="svc-vlm" class="value"><span class="dot"></span><span>—</span></div><div class="small" id="note-vlm">:8402</div></div>
+<div class="card"><div class="label">Router</div><div id="svc-router" class="value"><span class="dot"></span><span>—</span></div><div class="small" id="note-router">:8403</div></div>
+<div class="card"><div class="label">GPU util</div><div id="gpu-line" class="value">—</div><div class="small" id="gpu-note">Visible devices</div></div>
+</div>
 <section class="panel"><div class="panel-bar"><h2>Jobs</h2><div class="filters"><input id="search" aria-label="Filter jobs" placeholder="Search job id or file"><select id="filter" aria-label="Job status"><option value="all">All statuses</option><option value="active">Active</option><option value="completed">Completed</option><option value="error">Errors</option></select></div></div>
 <div class="workspace"><div id="jobs" class="jobs" aria-label="Job list"></div><div class="detail">
 <div id="no-selection" class="empty"><strong>Inspect a job</strong>Select a job to see its files, progress and timing.</div>
@@ -92,16 +102,23 @@ text("d-created",fmt(d.created_at));text("d-started",fmt(d.started_at));text("d-
 const tb=$("d-files");tb.replaceChildren();
 for(const f of d.files||[]){const tr=document.createElement("tr");const p=f.progress;
 for(const cell of [f.name,f.status,p&&p.total_pages?`${p.current_page}/${p.total_pages}`:"—",(p&&p.stage)||(f.page_range||"")]){const td=document.createElement("td");if(cell===f.name)td.className="name";td.textContent=String(cell);tr.append(td)}tb.append(tr)}}
+function runtime(st){const by={};for(const item of st.services||[]){by[item.name]=item}
+for(const name of ["webui","vlm","router"]){const box=$("svc-"+name);const row=by[name];if(!box)continue;
+box.className=`value ${row&&row.ok?"loaded":row?"busy":""}`;box.innerHTML='<span class="dot"></span><span></span>';box.lastElementChild.textContent=row?(row.ok?"Up":"Down"):"—";
+const note=$("note-"+name);if(note&&row)note.textContent=`:${row.port} ${row.detail||""}`}
+const devices=(st.gpu||{}).devices||[];const line=$("gpu-line");if(line)line.textContent=devices.length?devices.map(item=>item.util_percent==null?"-":`${item.util_percent}%`).join(" "):"—";
+const pinned=(st.gpu||{}).pinned;if(pinned)$("gpu-note").textContent=String(pinned).slice(0,48)}
 async function refresh(){try{
 const [st,usage,page]=await Promise.all([api("/monitor/state"),api("/v1/usage"),api("/v1/parse/jobs?limit=100&order=desc")]);
 state=st;
+runtime(st);
 if(selected&&!page.data.some(j=>j.job_id===selected)){selected=null;detail=null;$("selection").hidden=true;$("no-selection").hidden=false}
 if(selected){const d=await api(`/v1/parse/jobs/${selected}`);detail=d;showDetail()}
 jobs=page.data;
 const running=st.queue.running,pending=st.queue.pending;
 const label=st.model_status==="loading"?"Loading…":running?"In use":st.model_status==="loaded"?"Loaded":"Unloaded";
 text("model-status",label);$("model-state").className=`value ${running||st.model_status==="loading"?"busy":st.model_status==="loaded"?"loaded":""}`;
-text("model-note",st.model_idle_ttl_s>0?`Idle unload after ${st.model_idle_ttl_s}s`:st.model_status==="loaded"?"Resident until shutdown":"Loads on demand with the next job");
+text("model-note",(st.model_idle_ttl_s>0?`Idle unload after ${st.model_idle_ttl_s}s`:st.model_status==="loaded"?"Resident until shutdown":"Loads on demand with the next job")+(st.models&&st.models.source?` · via ${st.models.source}`:""));
 text("running",String(running));text("queue-note",`${pending} queued · max ${st.limits.max_concurrent_jobs} concurrent`);
 text("files",String(usage.current.files_processed));text("usage-note",`${usage.current.pages_processed} pages · ${usage.current.jobs_created} jobs`);
 const last=jobs.find(j=>!active(j.status));

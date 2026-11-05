@@ -157,7 +157,7 @@ $env:MINERU_MAX_PAGES = "200"
 
 Actual ports follow the `[start] ... on :<port>` lines in the startup log; run
 `./setup.sh status` for a one-shot check or `./setup.sh monitor` for the read-only
-monitor page (services, GPU, task queue).
+monitor page (services, model status, GPU, task queue).
 
 ## Stopping
 
