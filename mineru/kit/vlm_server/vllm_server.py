@@ -1,11 +1,12 @@
-'''
+"""
 Author: Future Meng futuremeng@gmail.com
 Date: 2026-05-20 10:02:55
 LastEditors: Future Meng futuremeng@gmail.com
 LastEditTime: 2026-06-26 11:47:39
 FilePath: /narrative-operator-MinerU/mineru/model/vlm/vllm_server.py
 Description: 这是默认设置,请设置`customMade`, 打开koroFileHeader查看配置 进行设置: https://github.com/OBKoro1/koro1FileHeader/wiki/%E9%85%8D%E7%BD%AE
-'''
+"""
+
 # Copyright (c) Opendatalab. All rights reserved.
 import os
 import sys
@@ -27,23 +28,13 @@ def _is_mac_cpu_mode() -> bool:
 
     On macOS, even if vllm_metal is installed, it may not work properly
     with certain vLLM versions, causing vLLM to fall back to CPU platform.
-    We check by looking at vLLM's actual platform detection.
     """
     if sys.platform != "darwin":
         return False
-    # Check if vLLM has already detected a non-CPU platform
-    # by checking the environment or vLLM's internal state
-    try:
-        from vllm import logger as vllm_logger
-        # If vllm_metal is properly working, the platform should be 'metal'
-        # Check via environment variable that can be set by users
-        platform_env = os.environ.get("VLLM_PLATFORM", "")
-        if platform_env == "metal":
-            return False
-    except Exception:
-        pass
-    # On macOS, vLLM often falls back to CPU even with vllm_metal installed
-    # due to version incompatibility. Be conservative and assume CPU mode.
+    # 用户用 VLLM_PLATFORM 显式选了 metal 时，说明 vllm_metal 已接管，不再按 CPU 处理。
+    if os.environ.get("VLLM_PLATFORM", "") == "metal":
+        return False
+    # 否则保守当作 CPU 模式：版本不兼容时 vLLM 会静默退回 CPU。
     return True
 
 
@@ -104,7 +95,7 @@ def main() -> None:
     # 重构参数，将模型路径作为位置参数
     sys.argv = [sys.argv[0]] + ["serve", model_path] + args
 
-    if os.getenv('OMP_NUM_THREADS') is None:
+    if os.getenv("OMP_NUM_THREADS") is None:
         os.environ["OMP_NUM_THREADS"] = "1"
 
     # 启动vllm服务器
