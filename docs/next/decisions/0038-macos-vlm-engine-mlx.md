@@ -1,4 +1,4 @@
-# ADR-0035: macOS 本地部署 VLM 引擎选择（mlx 独立服务）
+# ADR-0038: macOS 本地部署 VLM 引擎选择（mlx 独立服务）
 
 状态: Accepted
 日期: 2026-09-18

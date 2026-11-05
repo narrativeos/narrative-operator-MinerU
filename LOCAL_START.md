@@ -103,7 +103,7 @@ $env:MINERU_GPU = "1"; powershell -ExecutionPolicy Bypass -File .\setup.ps1 all
 - `llama.cpp`（Q8_0 量化）是 upstream 的 macOS 默认，但只能**内联**运行（不传
   `--vlm-server-url` 时），无法提供独立服务，对应本脚本的 `--vlm-engine inline`。
 
-选型对比与决策背景见 [ADR-0035](docs/next/decisions/0035-macos-vlm-engine-mlx.md)。
+选型对比与决策背景见 [ADR-0038](docs/next/decisions/0038-macos-vlm-engine-mlx.md)。
 
 ## 3. 常用启动命令
 

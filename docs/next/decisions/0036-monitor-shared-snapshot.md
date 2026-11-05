@@ -2,7 +2,7 @@
 
 - 状态：已接受
 - 日期：2026-11-05
-- 相关：ADR-0035（macOS VLM 引擎 mlx）、`docs/next/cli/mineru-kit-api-server.md`、`LOCAL_START.md`
+- 相关：ADR-0038（macOS VLM 引擎 mlx）、`docs/next/cli/mineru-kit-api-server.md`、`LOCAL_START.md`
 
 ## 背景
 
