@@ -12,6 +12,7 @@ import typer
 from loguru import logger
 
 from ...model.runtime.cuda_toolkit import ensure_jit_cuda_home, prefer_stable_vllm_sampler
+from ...model.runtime.device import prefer_first_cuda_device
 from ...model.runtime.platform import is_mac_os_version_supported
 from ...utils.i18n import t
 from ...utils.logger import configure_global_log_level
@@ -89,6 +90,9 @@ def vlm_server_cmd(
     if engine not in {"auto", "vllm", "lmdeploy", "mlx"}:
         exit_with_message("invalid_request", t("Unsupported engine '{engine}'.", engine=engine), "engine")
     extra_args = list(ctx.args)
+    # 本机引擎默认只占第一张卡；显式 CUDA_VISIBLE_DEVICES（或 launcher 的 --gpu）优先。
+    effective_cuda_devices = prefer_first_cuda_device()
+    logger.debug("CUDA_VISIBLE_DEVICES={}", effective_cuda_devices)
 
     if engine == "auto":
         engine = _resolve_auto_engine()

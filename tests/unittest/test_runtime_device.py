@@ -8,7 +8,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from mineru.model.runtime.device import get_device
+from mineru.model.runtime.device import get_device, prefer_first_cuda_device
 from mineru.model.runtime.memory import clean_memory, get_vram
 
 
@@ -77,3 +77,18 @@ def test_get_vram_reads_xpu_total_memory(monkeypatch: pytest.MonkeyPatch) -> Non
     )
     _install_fake_torch(monkeypatch, fake_torch)
     assert get_vram("xpu") == 12
+
+
+def test_prefer_first_cuda_device_defaults_to_first_gpu() -> None:
+    """未指定可见设备时，服务默认只暴露第一张卡。"""
+    env: dict[str, str] = {}
+    assert prefer_first_cuda_device(env=env) == "0"
+    assert env == {"CUDA_VISIBLE_DEVICES": "0"}
+
+
+def test_prefer_first_cuda_device_keeps_explicit_choice() -> None:
+    """显式设置（含空串表示不用 GPU）一律保持原样。"""
+    for value in ("1", "0,1", ""):
+        env = {"CUDA_VISIBLE_DEVICES": value}
+        assert prefer_first_cuda_device(env=env) == value
+        assert env == {"CUDA_VISIBLE_DEVICES": value}

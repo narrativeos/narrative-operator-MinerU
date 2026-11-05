@@ -37,7 +37,7 @@ import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Final
 
 # 服务端口表。定义在 mineru.monitor.services（监控页与 status 共用），但 launch.py 需要能在
 # 依赖尚未安装时按文件路径直接执行，因此这里保留一份 stdlib-only 的同形表；
@@ -56,6 +56,10 @@ PORT_ENV_NAMES: dict[str, str] = {
 # 健康检查路径；与 mineru.monitor.services.HEALTH_PATHS 同源，由测试钉住（见 DEFAULT_PORTS 说明）。
 # webui 走 Gradio 首页。
 HEALTH_PATHS: dict[str, str] = {"api": "/v1/health", "router": "/v1/health", "vlm": "/v1/models", "webui": "/"}
+
+# 默认只固定第一张卡；与 mineru.model.runtime.device.DEFAULT_CUDA_VISIBLE_DEVICE 一致，
+# 由 test_service_default_gpu 钉住。
+DEFAULT_GPU: Final = "0"
 
 # 模式 → 需要拉起的服务，顺序即启动顺序。静态映射，不注册、不反射。
 MODE_SERVICES: dict[str, tuple[str, ...]] = {
@@ -179,7 +183,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--gpu",
         type=_gpu_spec,
-        default=os.getenv("MINERU_GPU", "0"),
+        default=os.getenv("MINERU_GPU", DEFAULT_GPU),
         help="本服务独占的 GPU：索引 / CSV / none，默认 0（另一张卡留给其他服务）",
     )
     parser.add_argument(

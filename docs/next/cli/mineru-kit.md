@@ -89,7 +89,9 @@ mineru-api --host 127.0.0.1 --port 8000 --tier standard
 
 - 入口参数包括 `--host`、`--port`、`--reload`、`--upstream-url`、`--local-gpus`、`--worker-host`、`--worker-tier`、`--worker-concurrency`、`--preload-models`。
 - `--upstream-url` 可重复，用于接入已有 MinerU V1 API base URL。
-- `--local-gpus` 支持 `auto`、`none` 或 GPU CSV，例如 `0,1,2`。
+- `--local-gpus` 支持 `auto`、`none` 或 GPU CSV，例如 `0,1,2`。`auto` 按当前可见设备逐卡起
+  worker；未设置 `CUDA_VISIBLE_DEVICES` 时服务默认只暴露第一张卡，因此默认只有一个本地 worker
+  （见 [ADR-0037](../decisions/0037-default-first-gpu.md)）。
 - 本地 worker 统一启动 `mineru-kit api-server`；`--worker-tier` 默认 `standard`，`--worker-concurrency` 默认 `1`。
 - Router 完整代理 V1 health、models、tiers、uploads、files、parse jobs 与 usage；不再提供旧 `/tasks`、`/file_parse` 接口。
 - Router 只接受显式声明的参数，不再透传未知模型引擎参数；需要额外调优时应部署独立 upstream。

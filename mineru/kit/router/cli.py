@@ -8,6 +8,7 @@ from typing import cast
 import typer
 import uvicorn
 
+from ...model.runtime.device import prefer_first_cuda_device
 from ...types import SERVER_TIERS, ServerTier
 from ...utils.i18n import t
 from ...utils.logger import configure_global_log_level
@@ -43,6 +44,9 @@ def router_cmd(
             ),
             "worker_tier",
         )
+    if local_gpus.strip().lower() == "auto":
+        # auto 会按可见设备逐卡起 worker；未显式指定可见设备时先钉到第一张卡。
+        prefer_first_cuda_device()
     try:
         settings = RouterSettings(
             upstream_urls=tuple(upstream_url or ()),

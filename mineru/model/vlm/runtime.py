@@ -19,6 +19,7 @@ from mineru_vl_utils import MinerUClient
 
 from ..registry import MINERU_2_5_PRO_2605_1_2B, vlm_model_repo
 from ..runtime.cuda_toolkit import ensure_jit_cuda_home, prefer_stable_vllm_sampler
+from ..runtime.device import prefer_first_cuda_device
 from ..runtime.device import get_device
 from ..runtime.platform import is_mac_os_version_supported
 from .async_runtime import AsyncVlmPredictor, RuntimeOwner, runtime_owner
@@ -203,6 +204,8 @@ class ModelSingleton:
         elif backend != "http-client":
             if os.getenv("OMP_NUM_THREADS") is None:
                 os.environ["OMP_NUM_THREADS"] = "1"
+            # 未指定可见设备时只暴露第一张卡，其余显卡留给其他服务。
+            prefer_first_cuda_device()
 
             if backend == "vllm-engine":
                 # flashinfer 的 JIT 需要与 torch 同代的 nvcc；sampler 那条编译路径关掉最稳。

@@ -3,13 +3,17 @@
 
 from __future__ import annotations
 
+from collections.abc import MutableMapping
 import importlib.util
 import os
-from typing import Literal
+from typing import Final, Literal
 
 
 # 通过 getattr(torch, name) 探测可用性的附加加速后端，按优先级排列；xpu 为 Intel GPU 原生后端。
 PROBE_TORCH_DEVICE_APIS: tuple[str, ...] = ("xpu", "gcu", "musa", "mlu", "sdaa")
+
+# 服务默认只用第一张卡，多卡机器上其余显卡留给其他进程。
+DEFAULT_CUDA_VISIBLE_DEVICE: Final = "0"
 
 
 def get_device() -> str:
@@ -77,4 +81,26 @@ def resolve_small_model_backend(backend: str | None = None) -> Literal["onnx", "
     return "onnx"
 
 
-__all__ = ["PROBE_TORCH_DEVICE_APIS", "TORCH_REQUIRED_MODULES", "get_device", "module_available", "resolve_small_model_backend"]
+def prefer_first_cuda_device(*, env: MutableMapping[str, str] | None = None) -> str:
+    """服务入口共用：未显式指定可见设备时把推理钉到第一张卡。
+
+    已设置 `CUDA_VISIBLE_DEVICES`（包括空串）时原样返回，不覆盖调用方的选择。引擎只在
+    import 时读这个值，所以调用点必须早于 vLLM/LMDeploy 的 import。
+    """
+    target = os.environ if env is None else env
+    configured = target.get("CUDA_VISIBLE_DEVICES")
+    if configured is not None:
+        return configured
+    target["CUDA_VISIBLE_DEVICES"] = DEFAULT_CUDA_VISIBLE_DEVICE
+    return DEFAULT_CUDA_VISIBLE_DEVICE
+
+
+__all__ = [
+    "DEFAULT_CUDA_VISIBLE_DEVICE",
+    "PROBE_TORCH_DEVICE_APIS",
+    "TORCH_REQUIRED_MODULES",
+    "get_device",
+    "module_available",
+    "prefer_first_cuda_device",
+    "resolve_small_model_backend",
+]

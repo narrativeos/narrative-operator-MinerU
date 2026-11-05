@@ -49,7 +49,7 @@
 
 | 选项 | 说明 |
 |------|------|
-| `--gpu N\|0,1\|none` | 本次服务**独占**的 GPU，默认 `0`：通过 `CUDA_VISIBLE_DEVICES` 只暴露这张卡，另一张卡留给其他服务；`none` 表示沿用环境中的可见设备 |
+| `--gpu N\|0,1\|none` | 本次服务**独占**的 GPU，默认 `0`：通过 `CUDA_VISIBLE_DEVICES` 只暴露这张卡，另一张卡留给其他服务；`none` 表示沿用环境中的可见设备。不用启动脚本、直接跑 `mineru-kit vlm-server` / `mineru-kit router` / 内联 VLM 时也是同一默认（[ADR-0037](docs/next/decisions/0037-default-first-gpu.md)） |
 | `--host` | 监听地址，默认 `0.0.0.0`（局域网可访问）；只要本机能用就填 `127.0.0.1` |
 | `--port` | 用户直接访问的服务端口（`api` 模式即 API 端口，`all` 模式即 webui 端口） |
 | `--vlm-engine auto\|vllm\|lmdeploy\|mlx\|inline` | VLM 引擎；`inline` 表示不拉独立 VLM 服务，由 api-server 内联跑 llama.cpp |
@@ -196,6 +196,10 @@ MINERU_MODEL_SOURCE=huggingface MINERU_PORT_SCAN_SPAN=50 ./setup.sh webui
 启动；需要更细的参数（并发、上传目录、API key 等）时直接调用
 `.venv/bin/mineru-kit <子命令> --help`。服务编排与环境引导分开：环境在 `setup.sh` /
 `setup.ps1`，编排在 `mineru/kit/launch.py`（单一实现）。
+
+选卡规则与入口无关：未设置 `CUDA_VISIBLE_DEVICES` 时，推理只占第一张卡；已设置时（包括
+启动脚本的 `--gpu`）一律以用户给的为准。因此 `mineru-kit router --local-gpus auto` 默认也
+只在一个 worker 上跑；要多卡并发请显式写 `--local-gpus 0,1` 或 `CUDA_VISIBLE_DEVICES=0,1`。
 
 ## 8. 模型更新时刷新
 
