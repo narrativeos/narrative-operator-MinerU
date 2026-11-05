@@ -81,12 +81,18 @@ export MINERU_MODEL_VLM_MODEL=<LM Studio 中的模型名>
 
 | 命令 | 说明 |
 |------|------|
-| `bash scripts/start_mineru_local.sh gradio` | 启动 Web UI（`mineru-kit webui`，默认 8400，自动托管 V1 API server） |
-| `bash scripts/start_mineru_local.sh api` | 启动 V1 解析 API（`mineru-kit api-server`，默认 8401） |
-| `bash scripts/start_mineru_local.sh openai` | 启动 OpenAI 兼容 VLM 服务（`mineru-kit vlm-server`，默认 8402） |
-| `bash scripts/start_mineru_local.sh all` | 同时启动 VLM 服务与 Web UI |
+| `./setup.sh webui` | 启动 Web UI（`mineru-kit webui`，默认 8400，自动托管 V1 API server） |
+| `./setup.sh api` | 启动 V1 解析 API（`mineru-kit api-server`，默认 8401，同时拉起 VLM 服务 8402） |
+| `./setup.sh vlm` | 启动 OpenAI 兼容 VLM 服务（`mineru-kit vlm-server`，默认 8402） |
+| `./setup.sh all` | 同时启动 VLM 服务与 Web UI |
+| `./setup.sh status` | 探测各服务端口与 `/v1/health`，不启动进程 |
+| `./setup.sh install` | 只建环境、装依赖并打印版本 |
 
-端口被占用时脚本会自动向后寻找可用端口；实际端口以启动日志中的
+`setup.sh` 位于仓库根目录，首次运行会建 `.venv` 并装 `-e ".[all]"`；不写模式时
+默认 `api`。用 `uv pip install "mineru[all]"` 安装的用户可直接调用对应子命令
+（如 `mineru-kit api-server --port 8401`）。
+
+端口被占用时会自动向后寻找可用端口；实际端口以启动日志中的
 `[start] ... on :<port>` 为准。更多说明见仓库根目录 `LOCAL_START.md`。
 
 ## 第五步：解析文档
@@ -114,7 +120,8 @@ mineru-kit parse <input_path> -o <output_path> --tier flash
 
 - **选择本地引擎（默认）**：
   - 无需额外服务，开箱即用
-  - Apple Silicon 上 `auto` 默认使用 llama.cpp（CPU 推理），也可显式选择 `mlx`（需 `mlx-vlm`）
+  - Apple Silicon 上 `auto` 默认使用 llama.cpp（CPU 推理），也可显式选择 `mlx`（需 `mlx-vlm`，
+    已由 `mineru[all]` 在 darwin/arm64 上带入）
   - 首次运行按档位自动下载模型
 
 - **选择远程 VLM 服务（LM Studio）**：
@@ -198,13 +205,18 @@ export MINERU_MODEL_SMALL_BACKEND=auto
 
 ```bash
 # 一键启动（推荐）
-bash scripts/start_mineru_local.sh all
+./setup.sh all
 ```
 
-### 停止服务
+### 查看状态与停止服务
 
-- 单服务模式（`gradio/api/openai`）：终端按 `Ctrl+C` 即可停止。
-- `all` 模式：终端按 `Ctrl+C` 会同时停止所有子进程。
+```bash
+./setup.sh status        # 各服务端口与 /v1/health 探测结果（--json 机器可读）
+./setup.sh monitor       # 监控页：服务 + GPU + 任务队列（--once/--watch/--view）
+```
+
+- 所有模式都是前台运行：终端按 `Ctrl+C` 停止本次拉起的全部进程。
+- `api` / `all` 模式：`Ctrl+C` 会同时停止 VLM 服务与 api-server / webui。
 
 ## 相关文档
 

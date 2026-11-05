@@ -108,7 +108,7 @@ impl PlatformInfo {
         }
     }
 
-    /// 基础包之外需要追加安装的包（与 scripts/start_mineru_local.sh 保持一致）。
+    /// 基础包之外需要追加安装的包（与仓库根目录 `setup.sh` / `mineru[full]` 的平台标记保持一致）。
     pub fn extra_packages(&self) -> Vec<&'static str> {
         match self.vlm_plan {
             VlmPlan::Mlx => vec!["mlx-vlm==0.7.1"],

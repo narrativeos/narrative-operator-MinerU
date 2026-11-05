@@ -19,12 +19,12 @@ set -euo pipefail
 #   repo          Model repo to refresh (default: MinerU2.5-Pro-2605-1.2B)
 #
 # Options:
-#   --restart     After refreshing, (re)start the VLM server (openai mode)
+#   --restart     After refreshing, (re)start the VLM server (./setup.sh vlm)
 #   --no-stop     Do not stop a running VLM server before deleting
 #   --dry-run     Print the plan (stop/delete/download) without making changes
 #   -h, --help    Show this help
 #
-# Model source: MINERU_MODEL_SOURCE (default: modelscope), same as start script.
+# Model source: MINERU_MODEL_SOURCE (default: modelscope), same as setup.sh.
 
 print_help() {
   cat <<'EOF'
@@ -38,12 +38,12 @@ Arguments:
   repo          Model repo to refresh (default: MinerU2.5-Pro-2605-1.2B)
 
 Options:
-  --restart     After refreshing, (re)start the VLM server (openai mode)
+  --restart     After refreshing, (re)start the VLM server (./setup.sh vlm)
   --no-stop     Do not stop a running VLM server before deleting
   --dry-run     Print the plan (stop/delete/download) without making changes
   -h, --help    Show this help
 
-Model source: MINERU_MODEL_SOURCE (default: modelscope), same as start script.
+Model source: MINERU_MODEL_SOURCE (default: modelscope), same as setup.sh.
 
 Examples:
   bash scripts/refresh_vlm_model.sh
@@ -85,7 +85,7 @@ done
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT_DIR"
 
-# Activate the uv virtual environment (mirrors start_mineru_local.sh).
+# Activate the uv virtual environment (mirrors setup.sh).
 if [[ -d ".venv" ]]; then
   source .venv/bin/activate
 elif command -v uv &>/dev/null; then
@@ -94,7 +94,7 @@ elif command -v uv &>/dev/null; then
   source .venv/bin/activate
 fi
 
-# Model source: default to ModelScope, matching start_mineru_local.sh.
+# Model source: default to ModelScope, matching setup.sh.
 export MINERU_MODEL_SOURCE="${MINERU_MODEL_SOURCE:-modelscope}"
 
 if ! command -v mineru-kit &>/dev/null; then
@@ -197,8 +197,8 @@ fi
 
 # Optionally (re)start the VLM server in the foreground.
 if [[ "$RESTART" == "true" ]]; then
-  echo "[info] (re)starting VLM server via start_mineru_local.sh openai"
-  exec bash "$ROOT_DIR/scripts/start_mineru_local.sh" openai
+  echo "[info] (re)starting VLM server via setup.sh vlm"
+  exec bash "$ROOT_DIR/setup.sh" vlm
 fi
 
-echo "[ok] done. Start the server with: bash scripts/start_mineru_local.sh <mode>"
+echo "[ok] done. Start the server with: ./setup.sh <mode>"

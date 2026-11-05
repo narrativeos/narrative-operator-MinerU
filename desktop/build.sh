@@ -8,7 +8,7 @@
 # Steps:
 #   1. Build a DocVortex wheel from the pinned public commit.
 #   2. Build a MinerU wheel from a temporary copy of the repository with the
-#      docvortex git+ssh dependency patched to a plain registry name, so the
+#      docvortex git dependency patched to a plain registry name, so the
 #      bundled docvortex wheel satisfies it via --find-links at install time.
 set -euo pipefail
 
@@ -39,11 +39,11 @@ cp "$REPO_ROOT/pyproject.toml" "$SRC/pyproject.toml"
 cp "$REPO_ROOT/README.md" "$SRC/README.md"
 [ -f "$REPO_ROOT/LICENSE.md" ] && cp "$REPO_ROOT/LICENSE.md" "$SRC/LICENSE.md"
 
-if ! grep -q '"docvortex @ git+ssh://' "$SRC/pyproject.toml"; then
-  echo "[build] ERROR: docvortex git+ssh dependency not found in pyproject.toml" >&2
+if ! grep -Eq '"docvortex @ git\+(ssh|https?)://' "$SRC/pyproject.toml"; then
+  echo "[build] ERROR: docvortex git dependency not found in pyproject.toml" >&2
   exit 1
 fi
-sed -i.bak 's|"docvortex @ git+ssh://[^"]*"|"docvortex"|' "$SRC/pyproject.toml"
+sed -i.bak -E 's#"docvortex @ git\+(ssh|https?)://[^"]*"#"docvortex"#' "$SRC/pyproject.toml"
 rm -f "$SRC/pyproject.toml.bak"
 
 echo "[build] building mineru wheel"

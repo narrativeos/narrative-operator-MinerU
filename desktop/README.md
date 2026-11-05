@@ -44,7 +44,7 @@ API 服务有两种运行方式（状态栏「连接设置」可切换）：
 - **本地托管（managed，默认）**：桌面端通过 `mineru-kit` 启动并监管
   api-server（及独立 vlm-server），退出时整组清理。
 - **外部 API（external）**：连接用户自行启动的 API（`mineru-kit api-server`、
-  `scripts/start_mineru_local.*` 脚本、Docker 或远程服务器），桌面端不启动
+  仓库根目录的 `setup.sh` / `setup.ps1`、Docker 或远程服务器），桌面端不启动
   任何进程，也不要求完成本地首次准备。
 
 CLI / 脚本 / Docker 启动方式保持不变，见 `LOCAL_START.md` 与各平台部署指南。

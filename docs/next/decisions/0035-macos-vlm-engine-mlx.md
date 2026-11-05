@@ -49,4 +49,14 @@
 ## 后续动作
 
 - 若未来某场景只需"简单本地解析"（不需要 API / OpenAI 端点），可改用内联 llama.cpp：不启 vlm-server、`api-server` 不传 `--vlm-server-url`、安装 `mineru-llama-cpp`。
-- 跟踪 upstream 对 macOS VLM 引擎的默认选择与 `mlx-vlm` 版本范围变化，同步脚本。
+- 跟踪 upstream 对 macOS VLM 引擎的默认选择与 `mlx-vlm` 版本范围变化，同步启动入口。
+
+## 后续变更
+
+- 一键脚本收敛为根目录 `setup.sh` / `setup.ps1` + `mineru/kit/launch.py`（环境引导与
+  服务编排分离，跨平台单一实现）；本 ADR 提到的 `scripts/start_mineru_local.sh` 已废除，
+  决策本身（Apple Silicon 上 mlx 为独立 VLM 服务的唯一引擎）不变。
+- `mlx-vlm>=0.7.0,<0.8.0` 已加入 `pyproject.toml` 的 `full` extra（按
+  `sys_platform == 'darwin' and platform_machine == 'arm64'` 标记，与 vllm/lmdeploy 同构）。
+  因此本 ADR 正文中「脚本自动安装 mlx-vlm」「`full` extra 不覆盖」两条描述不再成立，
+  改为 `mineru[all]` 直接覆盖。

@@ -55,28 +55,37 @@ See [Model Source](./model_source.md) for download, verification, and offline us
 
 ## Step 3: One-Click Startup Script
 
-Provided script: `scripts\start_mineru_local.ps1` (Windows port of `scripts/start_mineru_local.sh`).
+Provided script: `setup.ps1` in the repository root (same implementation as `setup.sh`
+on Linux / macOS).
 
 Show help:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\start_mineru_local.ps1 --help
+powershell -ExecutionPolicy Bypass -File .\setup.ps1 --help
 ```
 
-Supported modes (4.0+ all start through `mineru-kit` subcommands):
+Supported modes (everything starts through `mineru-kit` subcommands):
 
 | Command | Description |
 |---------|-------------|
-| `... start_mineru_local.ps1 gradio` | Start the Web UI (`mineru-kit webui`, default 8400, auto-managed V1 API server) |
-| `... start_mineru_local.ps1 api` | Start the V1 parse API (default 8401); with NVIDIA also starts the lmdeploy VLM server, on CPU the VLM runs inline via llama.cpp |
-| `... start_mineru_local.ps1 openai` | Start the OpenAI-compatible VLM server (default 8402, **requires NVIDIA/lmdeploy**) |
-| `... start_mineru_local.ps1 all` | NVIDIA: VLM server + Web UI; CPU: Web UI only (inline VLM) |
+| `.\setup.ps1 webui` | Start the Web UI (`mineru-kit webui`, default 8400, auto-managed V1 API server) |
+| `.\setup.ps1 api` | Start the V1 parse API (default 8401); with NVIDIA also starts the lmdeploy VLM server, on CPU the VLM runs inline via llama.cpp |
+| `.\setup.ps1 vlm` | Start the OpenAI-compatible VLM server (default 8402, **requires NVIDIA/lmdeploy**) |
+| `.\setup.ps1 all` | NVIDIA: VLM server + Web UI; CPU: Web UI only (inline VLM) |
+| `.\setup.ps1 status` | Probe service ports and `/v1/health` without starting anything |
+| `.\setup.ps1 install` | Bootstrap the environment and print versions only |
+
+An empty mode means `api`. The remaining options (`--gpu`, `--host`, `--port`,
+`--vlm-engine`, …) are identical to `setup.sh`; see `LOCAL_START.md` in the
+repository root.
 
 Script behavior:
 
-- Creates/reuses a uv environment `.venv` in the repository root and runs
-  `uv pip install -e .` automatically when dependencies are missing
-  (`mineru[full]` when an NVIDIA GPU is detected).
+- The first run creates the uv environment `.venv` in the repository root and runs
+  `uv pip install -e ".[all]"`; later runs only start the services.
+- By default the services own exactly one GPU (`CUDA_VISIBLE_DEVICES=0`, override with
+  `--gpu` / `MINERU_GPU`), leaving the other card free for another service; data
+  parallelism stays at 1.
 - If a preferred port is busy, it scans forward for a free port (default span: 98).
 - The first Standard/Advanced run downloads the required models from the active
   model source (VLM weights ~2.15 GB); you can pre-download with
@@ -87,7 +96,7 @@ Script behavior:
 | Hardware | Engine | Notes |
 |----------|--------|-------|
 | NVIDIA GPU | `lmdeploy` | standalone `vlm-server` process; provided by `mineru[full]` (win32 marker) |
-| No NVIDIA | `llama.cpp` (inline) | Vulkan acceleration, CPU fallback; no standalone VLM server, so `openai` mode is unavailable |
+| No NVIDIA | `llama.cpp` (inline) | Vulkan acceleration, CPU fallback; no standalone VLM server, so `vlm` mode is unavailable |
 
 There are no usable vllm or mlx builds for Windows, so `MINERU_VLM_ENGINE` on
 Windows should only be `lmdeploy` or `inline` (auto-selected by default).
@@ -141,16 +150,18 @@ $env:MINERU_MAX_PAGES = "200"
 
 ## Endpoints
 
-- Web UI (Gradio): `http://127.0.0.1:<gradio_port>`
+- Web UI (Gradio): `http://127.0.0.1:<webui_port>`
 - V1 parse API health: `http://127.0.0.1:<api_port>/v1/health`
 - V1 parse API capability discovery: `http://127.0.0.1:<api_port>/v1/tiers`
-- OpenAI-compatible VLM server (example): `http://127.0.0.1:<openai_port>/v1/models`
+- OpenAI-compatible VLM server (example): `http://127.0.0.1:<vlm_port>/v1/models`
 
-Actual ports follow the `[start] ... on :<port>` lines in the startup log.
+Actual ports follow the `[start] ... on :<port>` lines in the startup log; run
+`./setup.sh status` for a one-shot check or `./setup.sh monitor` for the read-only
+monitor page (services, GPU, task queue).
 
 ## Stopping
 
-- Single-service modes (`gradio/openai`) and `api` on CPU: press `Ctrl+C` in the terminal.
+- Single-service modes (`webui` / `vlm`) and `api` on CPU: press `Ctrl+C` in the terminal.
 - `api` / `all` with NVIDIA: `Ctrl+C` stops the VLM server and the API/Web UI together.
 
 ## FAQ

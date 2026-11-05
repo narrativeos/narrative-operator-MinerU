@@ -93,10 +93,18 @@ One-click script modes (4.0 launches everything through `mineru-kit` subcommands
 
 | Command | Description |
 |---------|-------------|
-| `bash scripts/start_mineru_local.sh gradio` | Start the Web UI (`mineru-kit webui`, default 8400, auto-manages its own V1 API server) |
-| `bash scripts/start_mineru_local.sh api` | Start the V1 parsing API (`mineru-kit api-server`, default 8401) |
-| `bash scripts/start_mineru_local.sh openai` | Start the OpenAI-compatible VLM service (`mineru-kit vlm-server`, default 8402) |
-| `bash scripts/start_mineru_local.sh all` | Start the VLM service and the Web UI together |
+| `./setup.sh webui` | Start the Web UI (`mineru-kit webui`, default 8400, auto-manages its own V1 API server) |
+| `./setup.sh api` | Start the V1 parsing API (`mineru-kit api-server`, default 8401, with the VLM service on 8402) |
+| `./setup.sh vlm` | Start the OpenAI-compatible VLM service (`mineru-kit vlm-server`, default 8402) |
+| `./setup.sh all` | Start the VLM service and the Web UI together |
+| `./setup.sh status` | Probe service ports and `/v1/health` without starting anything |
+| `./setup.sh monitor` | Read-only monitor page: services, GPU and the task queue |
+| `./setup.sh install` | Bootstrap the environment and print versions only |
+
+`setup.sh` lives in the repository root; the first run creates `.venv` and installs
+`-e ".[all]"`, later runs only start services. An empty mode means `api`. Users who
+installed the published package call the matching subcommand directly (for example
+`mineru-kit api-server --port 8401`).
 
 When a port is occupied the script automatically picks the next free port; the
 actual port is shown in the startup log as `[start] ... on :<port>`. See
@@ -128,7 +136,8 @@ mineru-kit parse <input_path> -o <output_path> --tier flash
 - **Choose local engines (default)**:
   - No extra service required, works out of the box
   - On Apple Silicon, `auto` defaults to llama.cpp (CPU inference); `mlx` can be
-    selected explicitly (requires `mlx-vlm`)
+    selected explicitly (requires `mlx-vlm`, which `mineru[all]` pulls in on
+    darwin/arm64)
   - Models are downloaded automatically per tier on first run
 
 - **Choose a remote VLM service (LM Studio)**:
@@ -216,13 +225,19 @@ Use the `basic` tier, or combine a remote VLM service (LM Studio) with the
 
 ```bash
 # One-click start (recommended)
-bash scripts/start_mineru_local.sh all
+./setup.sh all
 ```
 
-### Stop Services
+### Check Status and Stop Services
 
-- Single-service modes (`gradio/api/openai`): press `Ctrl+C` in the terminal.
-- `all` mode: `Ctrl+C` stops all child processes together.
+```bash
+./setup.sh status        # ports and /v1/health per service (--json for scripts)
+./setup.sh monitor       # monitor page: services + GPU + task queue (--once/--watch/--view)
+```
+
+- Every mode runs in the foreground: press `Ctrl+C` to stop everything this run
+  started.
+- `api` / `all`: `Ctrl+C` stops the VLM server and the api-server / webui together.
 
 ## Related Documentation
 

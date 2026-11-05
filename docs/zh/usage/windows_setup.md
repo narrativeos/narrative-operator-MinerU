@@ -53,27 +53,34 @@ $env:MINERU_MODEL_SOURCE = "modelscope"
 
 ## 第三步：一键启动脚本
 
-已提供脚本：`scripts\start_mineru_local.ps1`（`scripts/start_mineru_local.sh` 的 Windows 移植）。
+已提供脚本：仓库根目录的 `setup.ps1`（与 Linux / macOS 的 `setup.sh` 同一个实现）。
 
 查看帮助：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\start_mineru_local.ps1 --help
+powershell -ExecutionPolicy Bypass -File .\setup.ps1 --help
 ```
 
-支持模式（4.0 起统一通过 `mineru-kit` 子命令启动）：
+支持模式（统一通过 `mineru-kit` 子命令启动）：
 
 | 命令 | 说明 |
 |------|------|
-| `... start_mineru_local.ps1 gradio` | 启动 Web UI（`mineru-kit webui`，默认 8400，自动托管 V1 API server） |
-| `... start_mineru_local.ps1 api` | 启动 V1 解析 API（默认 8401）；NVIDIA 时同时启动 lmdeploy VLM 服务，CPU 时 VLM 内联 llama.cpp |
-| `... start_mineru_local.ps1 openai` | 启动 OpenAI 兼容 VLM 服务（默认 8402，**需要 NVIDIA/lmdeploy**） |
-| `... start_mineru_local.ps1 all` | NVIDIA：VLM 服务 + Web UI；CPU：仅 Web UI（VLM 内联） |
+| `.\setup.ps1 webui` | 启动 Web UI（`mineru-kit webui`，默认 8400，自动托管 V1 API server） |
+| `.\setup.ps1 api` | 启动 V1 解析 API（默认 8401）；NVIDIA 时同时启动 lmdeploy VLM 服务，CPU 时 VLM 内联 llama.cpp |
+| `.\setup.ps1 vlm` | 启动 OpenAI 兼容 VLM 服务（默认 8402，**需要 NVIDIA/lmdeploy**） |
+| `.\setup.ps1 all` | NVIDIA：VLM 服务 + Web UI；CPU：仅 Web UI（VLM 内联） |
+| `.\setup.ps1 status` | 探测各服务端口与 `/v1/health`，不启动进程 |
+| `.\setup.ps1 install` | 只建环境、装依赖并打印版本 |
+
+不写模式时默认 `api`。其他选项（`--gpu`、`--host`、`--port`、`--vlm-engine` 等）
+与 `setup.sh` 完全一致，见根目录 `LOCAL_START.md`。
 
 脚本行为：
 
-- 自动创建/复用仓库根目录的 uv 环境 `.venv`，缺失依赖时自动执行
-  `uv pip install -e .`（检测到 NVIDIA 时安装 `mineru[full]`）。
+- 首次运行自动创建仓库根目录的 uv 环境 `.venv`，并执行 `uv pip install -e ".[all]"`；
+  之后运行只启动。
+- 默认只独占一张 GPU（`CUDA_VISIBLE_DEVICES=0`，可用 `--gpu` / `MINERU_GPU` 指定），
+  另一张卡留给其他服务；数据并行默认 1。
 - 端口被占用时自动向后寻找可用端口（默认最多向后扫描 98 个端口）。
 - 首次运行 Standard/Advanced 相关服务时会按当前模型源自动下载所需模型
   （VLM 权重约 2.15 GB），也可提前执行 `mineru-kit models download --tier standard`。
@@ -83,7 +90,7 @@ powershell -ExecutionPolicy Bypass -File scripts\start_mineru_local.ps1 --help
 | 硬件 | 引擎 | 说明 |
 |------|------|------|
 | NVIDIA GPU | `lmdeploy` | 独立 `vlm-server` 进程；`mineru[full]` 提供（win32 标记） |
-| 无 NVIDIA | `llama.cpp`（内联） | Vulkan 加速，CPU 回退；无独立 VLM 服务，`openai` 模式不可用 |
+| 无 NVIDIA | `llama.cpp`（内联） | Vulkan 加速，CPU 回退；无独立 VLM 服务，`vlm` 模式不可用 |
 
 Windows 上没有 vllm 与 mlx 的可用构建，因此 `MINERU_VLM_ENGINE` 在 Windows 上
 只应取 `lmdeploy` 或 `inline`（默认自动选择）。
@@ -137,16 +144,17 @@ $env:MINERU_MAX_PAGES = "200"
 
 ## 访问地址
 
-- Web UI（Gradio）: `http://127.0.0.1:<gradio_port>`
+- Web UI（Gradio）: `http://127.0.0.1:<webui_port>`
 - V1 解析 API health: `http://127.0.0.1:<api_port>/v1/health`
 - V1 解析 API 能力发现: `http://127.0.0.1:<api_port>/v1/tiers`
-- OpenAI 兼容 VLM 服务（示例）: `http://127.0.0.1:<openai_port>/v1/models`
+- OpenAI 兼容 VLM 服务（示例）: `http://127.0.0.1:<vlm_port>/v1/models`
 
-实际端口以启动日志中的 `[start] ... on :<port>` 为准。
+实际端口以启动日志中的 `[start] ... on :<port>` 为准；`./setup.sh status` 可直接查看，
+`./setup.sh monitor` 打开只读监控页（服务 + GPU + 任务队列）。
 
 ## 停止方式
 
-- 单服务模式（`gradio/openai`）与 CPU 下的 `api`：终端按 `Ctrl+C` 即可停止。
+- 单服务模式（`webui` / `vlm`）与 CPU 下的 `api`：终端按 `Ctrl+C` 即可停止。
 - NVIDIA 下的 `api` / `all`：终端按 `Ctrl+C` 会同时停止 VLM 服务与 API/Web UI。
 
 ## 常见问题

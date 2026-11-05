@@ -1,0 +1,583 @@
+"""MinerU 本地服务启动器 — 根目录 `setup.sh` / `setup.ps1` 的唯一实现。
+
+设计约束（见 CLAUDE.md「确定性优先」）:
+
+- 模块级只导入标准库。`status` 在依赖尚未安装时也必须可用，服务本身通过子进程调用
+  `mineru.kit.main`，本进程不加载 torch / vllm 等重依赖。
+- 模式与服务的对应关系是静态映射（``MODE_SERVICES``），不做运行时注册。
+- 端口、显存、GPU 索引等全部来自显式命令行选项或 ``MINERU_*`` 环境变量，不读取隐式配置。
+
+用法:
+
+    .venv/bin/python -m mineru.kit.launch [mode] [options]
+
+模式:
+
+    api      VLM 服务 + V1 解析 API（默认）
+    webui    Gradio Web UI（自带托管 V1 API server）
+    vlm      仅 OpenAI 兼容 VLM 服务
+    router   Router 服务（多卡编排）
+    all      VLM 服务 + Web UI
+    status   探测各服务端口与健康检查，不启动任何进程
+    install  仅打印环境与版本
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import platform
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from dataclasses import dataclass, field
+from typing import Any
+
+# 与退役前的 scripts/start_mineru_local.sh 保持一致的默认端口，避免已有文档/收藏失效。
+DEFAULT_PORTS: dict[str, int] = {"webui": 8400, "api": 8401, "vlm": 8402, "router": 8403}
+
+# 端口环境变量名；沿用 LOCAL_START.md 中已有的名称。
+PORT_ENV_NAMES: dict[str, str] = {
+    "webui": "MINERU_GRADIO_PORT",
+    "api": "MINERU_API_PORT",
+    "vlm": "MINERU_OPENAI_PORT",
+    "router": "MINERU_ROUTER_PORT",
+}
+
+# 健康检查路径；webui 走 Gradio 首页。
+HEALTH_PATHS: dict[str, str] = {"api": "/v1/health", "router": "/v1/health", "vlm": "/v1/models", "webui": "/"}
+
+# 模式 → 需要拉起的服务，顺序即启动顺序。静态映射，不注册、不反射。
+MODE_SERVICES: dict[str, tuple[str, ...]] = {
+    "api": ("vlm", "api"),
+    "webui": ("webui",),
+    "vlm": ("vlm",),
+    "router": ("router",),
+    "all": ("vlm", "webui"),
+}
+
+# --port / --extra 面向的服务（= 用户直接访问的那个），与启动顺序无关。
+MODE_PORT_TARGET: dict[str, str] = {"api": "api", "webui": "webui", "vlm": "vlm", "router": "router", "all": "webui"}
+
+MODE_HELP: dict[str, str] = {
+    "api": "VLM 服务 + mineru-kit api-server（Standard/Advanced 走本地 VLM 服务）",
+    "webui": "mineru-kit webui（自动托管一个 V1 API server）",
+    "vlm": "mineru-kit vlm-server（OpenAI 兼容端点）",
+    "router": "mineru-kit router（V1 API 多 worker 编排）",
+    "all": "VLM 服务 + webui（webui 托管自己的 V1 API server）",
+    "status": "探测服务端口与 /v1/health，不启动进程",
+    "monitor": "只读监控页（服务 / GPU / 任务队列），参数透给 mineru-kit monitor",
+    "install": "确认环境与依赖，打印版本后退出",
+}
+
+# VLM 推理引擎取值。inline 是 fork 特有取值：不拉独立 VLM 服务，由 api-server/webui
+# 内联运行 llama.cpp（Windows / 无 NVIDIA 环境，参见 ADR-0035 与 docs/zh/usage/windows_setup.md）。
+VLM_ENGINES: tuple[str, ...] = ("auto", "vllm", "lmdeploy", "mlx", "inline")
+
+DEFAULT_MODE = "api"
+
+# 这类模式不拉起服务，参数也不属于启动器自己，因此原样透给 mineru-kit 子命令。
+PASS_THROUGH_MODES: tuple[str, ...] = ("monitor",)
+PORT_SCAN_SPAN_DEFAULT = 98
+POLL_INTERVAL_SECONDS = 0.5
+
+
+class LauncherError(RuntimeError):
+    """启动器的可执行错误，统一以单行提示退出，不抛 traceback。"""
+
+
+# --------------------------------------------------------------------------- 选项解析
+
+
+@dataclass(frozen=True)
+class Options:
+    """一次启动请求的完整解析结果。"""
+
+    mode: str
+    host: str
+    gpu: str
+    gpu_pinned: bool
+    ports: dict[str, int]
+    scan_span: int
+    vlm_engine: str
+    vlm_memory_utilization: float
+    vlm_data_parallel_size: int
+    api_tier: str | None
+    max_pages: int | None
+    json_output: bool
+    extra: tuple[str, ...] = field(default_factory=tuple)
+
+
+def _positive_int(value: str) -> int:
+    number = int(value)
+    if number <= 0:
+        raise argparse.ArgumentTypeError("必须为正整数")
+    return number
+
+
+def _gpu_spec(value: str) -> str:
+    """GPU 选择：单个索引、CSV 或 none（不固定可见设备）。"""
+    spec = value.strip()
+    if not spec:
+        raise argparse.ArgumentTypeError("不能为空")
+    if spec == "none":
+        return spec
+    for part in spec.split(","):
+        if not part.strip().isdigit():
+            raise argparse.ArgumentTypeError("只接受索引、索引 CSV 或 none")
+    return spec
+
+
+def resolve_vlm_engine(explicit: str) -> str:
+    """引擎选择是静态规则，不在启动器进程里导入 vllm / lmdeploy 做探测。"""
+    if explicit:
+        return explicit
+    if sys.platform == "darwin" and platform.machine() == "arm64":
+        # ADR-0035：vllm-metal 无 Qwen2-VL 多模态适配，mlx 是该形态下唯一可用的独立服务引擎。
+        return "mlx"
+    if os.name == "nt" and shutil.which("nvidia-smi") is None:
+        # Windows 无 NVIDIA 时没有可用的独立 VLM 服务，VLM 由 api-server 内联跑 llama.cpp。
+        return "inline"
+    return "auto"
+
+
+def services_for_mode(mode: str, engine: str) -> tuple[str, ...]:
+    """模式须拉的服务；engine=inline 时不拉独立 VLM 服务。"""
+    if engine == "inline":
+        return tuple(name for name in MODE_SERVICES[mode] if name != "vlm")
+    return MODE_SERVICES[mode]
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        # Windows 上由 setup.ps1 调用，帮助里不要报另一个平台的入口名。
+        prog="setup.ps1" if os.name == "nt" else "setup.sh",
+        description="MinerU 本地服务启动器（首次运行安装依赖，之后只启动）；不写 mode 时默认 api",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="\n".join(f"  {name:<8}{text}" for name, text in MODE_HELP.items()),
+    )
+    parser.add_argument(
+        "mode",
+        nargs="?",
+        default=DEFAULT_MODE,
+        choices=sorted(MODE_HELP),
+        metavar="mode",
+        help="服务模式：" + "/".join(sorted(MODE_HELP)),
+    )
+    parser.add_argument("--host", default=os.getenv("MINERU_HOST", "0.0.0.0"), help="服务监听地址，默认 0.0.0.0")
+    parser.add_argument("--port", type=_positive_int, default=None, help="用户直接访问的服务端口（api / webui / vlm / router）")
+    parser.add_argument(
+        "--gpu",
+        type=_gpu_spec,
+        default=os.getenv("MINERU_GPU", "0"),
+        help="本服务独占的 GPU：索引 / CSV / none，默认 0（另一张卡留给其他服务）",
+    )
+    parser.add_argument(
+        "--vlm-engine",
+        default=os.getenv("MINERU_VLM_ENGINE", ""),
+        metavar="engine",
+        help="VLM 引擎：auto/vllm/lmdeploy/mlx/inline（inline = 不拉独立 VLM 服务；缺省按平台静态判定）",
+    )
+    parser.add_argument(
+        "--vlm-memory",
+        type=float,
+        default=float(os.getenv("MINERU_GPU_MEMORY_UTILIZATION", "0.4")),
+        help="VLM 服务的显存占用比例",
+    )
+    parser.add_argument(
+        "--data-parallel",
+        type=_positive_int,
+        default=int(os.getenv("MINERU_DATA_PARALLEL_SIZE", "1")),
+        help="VLM 数据并行副本数，单卡保持 1",
+    )
+    parser.add_argument("--tier", default=None, choices=["flash", "basic", "standard"], help="api-server 的能力档位")
+    parser.add_argument("--max-pages", type=_positive_int, default=None, help="webui 单次解析的最多页数")
+    parser.add_argument("--json", action="store_true", dest="json_output", help="status 以 JSON 输出")
+    parser.add_argument(
+        "--port-scan-span",
+        type=_positive_int,
+        default=int(os.getenv("MINERU_PORT_SCAN_SPAN", str(PORT_SCAN_SPAN_DEFAULT))),
+        help="端口被占用时向后扫描的范围",
+    )
+    parser.add_argument("--extra", nargs=argparse.REMAINDER, default=[], help="透传给 --port 对应的 mineru-kit 子命令")
+    return parser
+
+
+def _validate_choices(parser: argparse.ArgumentParser, namespace: argparse.Namespace) -> None:
+    """空字符串只用于“沿用平台默认”，不能当作引擎名透传给子命令。"""
+    allowed: dict[str, list[str]] = {
+        "mode": sorted(MODE_HELP),
+        "vlm_engine": ["", *VLM_ENGINES],
+        "tier": [None, "flash", "basic", "standard"],
+    }
+    for dest, values in allowed.items():
+        value = getattr(namespace, dest, None)
+        if value not in values:
+            option = "--" + dest.replace("_", "-")
+            choices = ", ".join(repr(item) for item in values if item != "")
+            print(
+                f"{parser.prog}: error: argument {option}: invalid choice: {value!r} (choose from {choices})",
+                file=sys.stderr,
+            )
+            parser.print_usage(sys.stderr)
+            raise SystemExit(2)  # 与 argparse 的参数错误保持一致的退出码
+
+
+def resolve_options(argv: list[str] | None = None) -> Options:
+    parser = build_parser()
+    namespace = parser.parse_args(argv)
+    assert isinstance(namespace.mode, str)
+    _validate_choices(parser, namespace)
+
+    ports: dict[str, int] = {}
+    for service, default_port in DEFAULT_PORTS.items():
+        env_name = PORT_ENV_NAMES.get(service)
+        raw = os.getenv(env_name) if env_name else None
+        ports[service] = int(raw) if raw and raw.isdigit() else default_port
+    vlm_engine = resolve_vlm_engine(str(namespace.vlm_engine or ""))
+    if namespace.port is not None and namespace.mode in MODE_PORT_TARGET:
+        ports[MODE_PORT_TARGET[namespace.mode]] = int(namespace.port)
+
+    gpu = str(namespace.gpu)
+    pinned = gpu != "none" and os.getenv("CUDA_VISIBLE_DEVICES") is None
+
+    return Options(
+        mode=namespace.mode,
+        host=str(namespace.host),
+        gpu=gpu,
+        gpu_pinned=pinned,
+        ports=ports,
+        scan_span=int(namespace.port_scan_span),
+        vlm_engine=vlm_engine,
+        vlm_memory_utilization=float(namespace.vlm_memory),
+        vlm_data_parallel_size=int(namespace.data_parallel),
+        api_tier=namespace.tier,
+        max_pages=namespace.max_pages,
+        json_output=bool(namespace.json_output),
+        extra=tuple(str(item) for item in (namespace.extra or [])),
+    )
+
+
+# --------------------------------------------------------------------------- 端口与可见设备
+
+
+def _port_is_free(host: str, port: int) -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            probe.bind((host, port))
+        except OSError:
+            return False
+    return True
+
+
+def pick_port(preferred: int, span: int) -> int:
+    """返回首选端口；被占用时在 span 范围内找第一个可绑定的端口。"""
+    for port in range(preferred, preferred + span + 1):
+        if _port_is_free("0.0.0.0", port):
+            if port != preferred:
+                print(f"[warn] :{preferred} 已被占用，改用 :{port}", file=sys.stderr, flush=True)
+            return port
+    raise LauncherError(f"在 {preferred}-{preferred + span} 范围内找不到可用端口")
+
+
+def pick_ports(services: tuple[str, ...], options: Options) -> dict[str, int]:
+    """按启动顺序依次选端口，避免后面的服务抢到前面尚未绑定的端口。"""
+    taken: set[int] = set()
+    chosen: dict[str, int] = {}
+    for service in services:
+        port = pick_port(options.ports[service], options.scan_span)
+        while port in taken:
+            port += 1
+        taken.add(port)
+        chosen[service] = port
+    return chosen
+
+
+def base_environment(extra: dict[str, str] | None = None) -> dict[str, str]:
+    env = dict(os.environ)
+    # 不 source activate，但子进程需要 venv/bin 上的工具可执行文件：
+    # 例如 vllm 的 JIT 编译会调用 ninja，不前置 PATH 会报 FileNotFoundError。
+    bin_dir = os.path.dirname(sys.executable)
+    env["VIRTUAL_ENV"] = os.environ.get("VIRTUAL_ENV") or os.path.dirname(bin_dir)
+    env["PATH"] = os.pathsep.join([bin_dir, env.get("PATH", "")])
+    env["MINERU_MODEL_SOURCE"] = os.getenv("MINERU_MODEL_SOURCE", "modelscope")
+    env.update(extra or {})
+    return env
+
+
+def build_environment(options: Options, extra: dict[str, str] | None = None) -> dict[str, str]:
+    env = base_environment(extra)
+    if options.gpu_pinned:
+        # 只暴露选中的卡；api-server 的小模型与 vllm 共用同一张卡，另一张留给其他服务。
+        env["CUDA_VISIBLE_DEVICES"] = options.gpu
+    return env
+
+
+# --------------------------------------------------------------------------- 服务定义
+
+
+@dataclass(frozen=True)
+class Service:
+    """一个待拉起的子进程规格。"""
+
+    name: str
+    args: list[str]
+    env: dict[str, str]
+    port: int
+
+
+def _kit_command(args: list[str]) -> list[str]:
+    """固定用当前解释器的模块入口，避免 venv PATH 差异。"""
+    return [sys.executable, "-m", "mineru.kit.main", *args]
+
+
+def build_services(options: Options, ports: dict[str, int]) -> list[Service]:
+    services: list[Service] = []
+    wanted = services_for_mode(options.mode, options.vlm_engine)
+    primary = MODE_PORT_TARGET[options.mode]
+    for name in wanted:
+        extra_env: dict[str, str] = {}
+        args: list[str] = []
+        if name == "vlm":
+            args = ["vlm-server", "--engine", options.vlm_engine, "--host", options.host, "--port", str(ports["vlm"])]
+            if options.vlm_engine != "mlx":
+                # mlx-vlm 的 server 不接受 vllm 的调度参数。
+                args += [
+                    "--data-parallel-size",
+                    str(options.vlm_data_parallel_size),
+                    "--gpu-memory-utilization",
+                    str(options.vlm_memory_utilization),
+                ]
+        elif name == "api":
+            args = ["api-server", "--host", options.host, "--port", str(ports["api"])]
+            if "vlm" in ports:
+                args += ["--vlm-server-url", f"http://127.0.0.1:{ports['vlm']}/v1"]
+            if options.api_tier:
+                args += ["--tier", options.api_tier]
+        elif name == "webui":
+            args = ["webui", "--server-name", options.host, "--server-port", str(ports["webui"]), "--enable-api"]
+            if options.max_pages:
+                args += ["--max-pages", str(options.max_pages)]
+            if "vlm" in ports:
+                extra_env["MINERU_MODEL_VLM_SERVER_URL"] = f"http://127.0.0.1:{ports['vlm']}/v1"
+        elif name == "router":
+            args = ["router", "--host", options.host, "--port", str(ports["router"])]
+            if options.gpu_pinned and options.gpu != "none":
+                args += ["--local-gpus", options.gpu]
+        if name == primary and options.extra:
+            args += list(options.extra)
+        services.append(
+            Service(name=name, args=_kit_command(args), env=build_environment(options, extra_env), port=ports[name])
+        )
+    return services
+
+
+# --------------------------------------------------------------------------- 进程监管
+
+
+_STOP_REQUESTED = False
+
+
+def _handle_signal(signum: int, _frame: Any) -> None:  # noqa: ANN401 - signal handler 签名固定
+    global _STOP_REQUESTED
+    _STOP_REQUESTED = True
+    print(f"\n[info] 收到信号 {signal.Signals(signum).name}，停止所有服务…", flush=True)
+
+
+def _terminate(children: list[subprocess.Popen[bytes]]) -> None:
+    for child in children:
+        if child.poll() is None:
+            child.terminate()
+    deadline = time.monotonic() + 15
+    for child in children:
+        remaining = max(0.0, deadline - time.monotonic())
+        try:
+            child.wait(remaining)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.wait()
+
+
+def supervise(services: list[Service]) -> int:
+    """前台监管：任一子进程退出即停止其余进程。"""
+    global _STOP_REQUESTED
+    _STOP_REQUESTED = False
+    children: list[tuple[str, subprocess.Popen[bytes]]] = []
+    for service in services:
+        print(f"[start] {service.name} on :{service.port}", flush=True)
+        children.append((service.name, subprocess.Popen(service.args, env=service.env)))
+
+    previous = {sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM)}
+    for sig in previous:
+        signal.signal(sig, _handle_signal)
+    code = 0
+    try:
+        while True:
+            if _STOP_REQUESTED:
+                code = 130
+                break
+            exited = [(name, child.poll()) for name, child in children if child.poll() is not None]
+            if exited:
+                name, exit_code = exited[0]
+                code = int(exit_code) if exit_code is not None else 1
+                print(f"[exit] {name} 已退出（code={exit_code}），停止其余服务", flush=True)
+                break
+            time.sleep(POLL_INTERVAL_SECONDS)
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+        _terminate([child for _, child in children])
+        print("[ok] 所有服务已停止", flush=True)
+    return code
+
+
+# --------------------------------------------------------------------------- status / install
+
+
+def probe(port: int, path: str, timeout: float = 2.0) -> dict[str, Any]:
+    """单个服务端点的只读探测；ok = 端口在听且返回不是 5xx。
+
+    status 与 monitor 页共用这里的判定，避免两处各自算一次。
+    """
+    url = f"http://127.0.0.1:{port}{path}"
+    result: dict[str, Any] = {"url": url, "listening": False, "status": None, "ok": False, "detail": "无监听"}
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=0.5):
+            result["listening"] = True
+    except OSError as exc:
+        result["detail"] = f"无监听（{exc.__class__.__name__}）"
+        return result
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as response:  # noqa: S310 - 固定 http URL
+            result["status"] = response.status
+            result["detail"] = f"HTTP {response.status}"
+    except urllib.error.HTTPError as exc:
+        result["status"] = exc.code
+        result["detail"] = f"HTTP {exc.code}"
+    except Exception as exc:  # noqa: BLE001 - 探测失败只影响展示
+        result["detail"] = f"{exc.__class__.__name__}: {exc}"
+    result["ok"] = bool(result["listening"] and (result["status"] or 0) < 500)
+    return result
+
+
+def status_report(options: Options) -> dict[str, Any]:
+    services: list[dict[str, Any]] = []
+    for name, default_port in DEFAULT_PORTS.items():
+        port = options.ports[name]
+        entry = probe(port, HEALTH_PATHS[name])
+        entry.update({"name": name, "port": port})
+        services.append(entry)
+    return {"gpu": options.gpu, "gpu_pinned": options.gpu_pinned, "services": services}
+
+
+def print_status(options: Options) -> int:
+    report = status_report(options)
+    if options.json_output:
+        print(json.dumps(report, ensure_ascii=False, indent=2), flush=True)
+        return 0 if any(item["ok"] for item in report["services"]) else 1
+    gpu_note = (
+        f"GPU {report['gpu']}（已固定可见设备）" if report["gpu_pinned"] else f"GPU {report['gpu']}（沿用环境中的可见设备）"
+    )
+    print(f"[status] {gpu_note}", flush=True)
+    for item in report["services"]:
+        flag = "up  " if item["ok"] else "down"
+        print(f"  {flag} {item['name']:<7} http://127.0.0.1:{item['port']:<5} {item['detail']}", flush=True)
+    return 0 if any(item["ok"] for item in report["services"]) else 1
+
+
+def print_environment(options: Options) -> int:
+    print(f"[info] python: {sys.executable}", flush=True)
+    print(f"[info] mode  : {options.mode}", flush=True)
+    print(f"[info] GPU   : {options.gpu}（pinned={options.gpu_pinned}）", flush=True)
+    print(f"[info] model source: {os.getenv('MINERU_MODEL_SOURCE', 'modelscope')}", flush=True)
+    code = subprocess.call([sys.executable, "-m", "mineru.kit.main", "version"])
+    if code == 0:
+        print("[ok] 依赖就绪。启动服务：./setup.sh api", flush=True)
+    return code
+
+
+# --------------------------------------------------------------------------- 入口
+
+
+def _describe(options: Options) -> None:
+    if options.mode in MODE_SERVICES:
+        print(f"[info] mode: {options.mode}", flush=True)
+        print(f"[info] host: {options.host}", flush=True)
+        print(f"[info] vlm-engine: {options.vlm_engine}", flush=True)
+        gpu_note = f"GPU {options.gpu}（其他卡不受影响）" if options.gpu_pinned else f"GPU {options.gpu}（沿用环境）"
+        print(f"[info] {gpu_note}", flush=True)
+
+
+def main(argv: list[str] | None = None) -> int:
+    raw = list(sys.argv[1:] if argv is None else argv)
+    if raw and raw[0] in PASS_THROUGH_MODES:
+        # 监控页属于包内实现（依赖 typer），不在启动器里再写一份，直接交给 mineru-kit。
+        return subprocess.call([sys.executable, "-m", "mineru.kit.main", *raw], env=base_environment())
+    try:
+        options = resolve_options(argv)
+    except SystemExit as exc:  # argparse / _validate_choices 已打印帮助或错误
+        if isinstance(exc.code, int):
+            return exc.code
+        return 0 if exc.code is None else 2
+
+    if options.mode == "status":
+        return print_status(options)
+    if options.mode == "install":
+        return print_environment(options)
+
+    _describe(options)
+    wanted = services_for_mode(options.mode, options.vlm_engine)
+    if not wanted:
+        print(
+            "[error] vlm 模式需要独立 VLM 服务，而当前引擎为 inline；改用 api 模式或 --vlm-engine vllm/lmdeploy。",
+            file=sys.stderr,
+        )
+        return 1
+    try:
+        ports = pick_ports(wanted, options)
+    except LauncherError as exc:
+        print(f"[error] {exc}", file=sys.stderr, flush=True)
+        return 1
+
+    services = build_services(options, ports)
+    if "vlm" in ports:
+        print(f"[info] VLM 推理 → http://127.0.0.1:{ports['vlm']}/v1（首次运行会下载权重，约 2.15 GB）", flush=True)
+    elif options.mode in {"api", "all"}:
+        print("[info] VLM 内联运行（api-server 进程内，llama.cpp Vulkan/CPU）", flush=True)
+    if options.mode in {"api", "webui", "all", "router"}:
+        key = "api" if "api" in ports else "router" if "router" in ports else None
+        if key:
+            print(f"[info] V1 解析 API → http://127.0.0.1:{ports[key]}/v1/health", flush=True)
+    if "webui" in ports:
+        print(f"[info] Web UI → http://127.0.0.1:{ports['webui']}", flush=True)
+    print("[info] Ctrl+C 停止全部服务", flush=True)
+
+    try:
+        return supervise(services)
+    except KeyboardInterrupt:
+        return 130
+
+
+__all__ = [
+    "DEFAULT_PORTS",
+    "MODE_SERVICES",
+    "LauncherError",
+    "Options",
+    "Service",
+    "build_services",
+    "main",
+    "resolve_options",
+    "services_for_mode",
+    "status_report",
+]
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

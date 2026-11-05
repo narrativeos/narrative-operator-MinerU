@@ -372,6 +372,7 @@ def test_kit_root_commands_keep_product_order() -> None:
         "api-server",
         "vlm-server",
         "router",
+        "monitor",
         "models",
         "queue",
         "version",

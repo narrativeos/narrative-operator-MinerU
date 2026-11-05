@@ -58,7 +58,7 @@
     {
       "label": "Start MinerU All Services",
       "type": "shell",
-      "command": "bash scripts/start_mineru_local.sh all",
+      "command": "bash setup.sh all",
       "group": "build",
       "presentation": {
         "echo": true,
@@ -76,7 +76,7 @@
     {
       "label": "Install Dependencies",
       "type": "shell",
-      "command": "pip install -e '.[all]'",
+      "command": "bash setup.sh install",
       "group": "build",
       "problemMatcher": [],
       "options": {
