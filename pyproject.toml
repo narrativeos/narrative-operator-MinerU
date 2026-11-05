@@ -39,7 +39,7 @@ classifiers = [
     "Programming Language :: Python :: 3.14",
 ]
 dependencies = [
-    "docvortex @ git+ssh://git@github.com/narrativeos/DocVortex.git@2e2f3a0edfa559c5a9a8420e36aecf9b2afadc8d",
+    "docvortex @ git+https://github.com/narrativeos/DocVortex.git@2e2f3a0edfa559c5a9a8420e36aecf9b2afadc8d",
     "gradio>=6.8,<7",
     "mineru[torch] ; sys_platform == 'darwin' and platform_machine == 'arm64'",
     "mineru-vl-utils>=2.0.4,<3",
@@ -105,6 +105,8 @@ full = [
     "vllm>=0.19.1,<0.29.0 ; sys_platform == 'linux'",
     "lmdeploy>=0.17.0,<0.18 ; sys_platform == 'win32'",
     "qwen-vl-utils>=0.0.14,<1 ; sys_platform == 'win32'",
+    # Apple Silicon 的独立 VLM 服务引擎（ADR-0035）；与 vllm/lmdeploy 同样按平台标记。
+    "mlx-vlm>=0.7.0,<0.8.0 ; sys_platform == 'darwin' and platform_machine == 'arm64'",
 ]
 all = [
     "mineru[full]",
