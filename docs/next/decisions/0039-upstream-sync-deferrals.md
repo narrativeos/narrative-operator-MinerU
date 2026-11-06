@@ -23,8 +23,13 @@ DocVortex 依赖已顺带解决：fork 分支 `8d737559`（上游 `v0.6.15` + �
 API` 引入的 `/v1/tasks`、Tasks 状态机、启动校准（startup calibration）、tier 协商与
 `_ExecutionRecord` 等内部符号本轮**不接入**。
 
-上游新增的 `mineru/parser/api_tasks.py`、`server_tiers.py`、`task_lifecycle.py`、
-`hardware_advice.py`、`startup_probe.py`、`ocr_lang.py` 留在树里但不接线，作为收口轮的输入。
+上游新增的 Tasks 实现留在树里但不接线：`mineru/tasks/{contracts,errors,execution,http,service}.py`、
+`mineru/task_types.py`、`mineru/parser/task_backend.py`、`task_outputs.py`、`server_tiers.py`。
+它们是收口轮（ADR-0041）的输入，不是已生效行为。
+
+例外是 Router：`mineru/kit/router/tasks.py` 已经全部说 `/v1/tasks`，因此 **`router` 模式对接
+fork api-server 当前不可用**（已复现：`503 upstream_unavailable`；三个探测端点单独请求均为
+200，Router 日志里看不到探测请求）。该契约由 ADR-0041 的 P0 钉死。
 
 ### D2 doclib 继续走 mineru/queue
 

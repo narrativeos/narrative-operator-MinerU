@@ -5,8 +5,10 @@
 
 ## 已收敛，不再重复排期
 
-- Tasks 是唯一异步解析接口，创建／查询／取消／上传响应独立；公共协议位于双语用户文档。
-- API 共享模型已集中在 `mineru/tasks/contracts.py`，Doclib 解析职责已拆分为入库、队列、执行、读取服务。
+- 上游已收敛为 Tasks 是唯一异步解析接口，公共协议位于双语用户文档；fork 本轮按 ADR-0039 D1
+  延后采用（jobs 面保留），收口方案见 ADR-0041，因此不得把上游该收敛当成 fork 现状。
+- API 共享模型已集中在 `mineru/tasks/contracts.py`，Doclib 解析职责已拆分为入库、队列、执行、
+  读取服务；其中 Tasks 内核与 doclib 队列拆分明细在 fork 内尚未接线（ADR-0039 D1／D2）。
 - Middle JSON 采用 DocVortex schema 2.0；历史兼容仅限 Doclib 缓存。旧 HTTP 3.x 兼容计划已结束。
 - `mineru-kit version`、四档名称、页码规范和服务启动上限已有实现，不再按早期计划重做。
 - 结构优化 PR #5665 的完成记录已归档。
@@ -27,6 +29,10 @@
 | D-10 | 公共 JSON Schema 发布方式及新增文档字段／结构化输出提案 | 待决策；共享 schema 变更归 DocVortex，MinerU 产品扩展归宿主；不把旧草案当成现行协议 |
 | D-11 | 质量评测语料、性能基线、可靠性指标、语言覆盖与公开路线图 | 待确定范围；旧 OQ-R 系列；历史性能结果只能证明其记录的版本和设备 |
 | D-12 | 第三方插件的本地 4.1 Tasks 集成验收及可导入工作流 | 待上游兼容证据；分别记录插件版本、云／本地模式和真实调用结果，不从旧截图推断兼容 |
+| D-13 | D1 收口：api-server 采用 Tasks 内核、jobs 做薄兼容层、监控队列来源切换、客户端与 Router 契约对齐 | 方案见 ADR-0041；验收是逐个删除 `tests/unittest/conftest.py` 里 D1 的 skip／ignore 条目并全绿；起点是 P0 契约基线 |
+| D-14 | D2 收口：doclib 切到 `parse_queue_svc` + `parse_execution_svc`，`mineru/queue` 退化为可选后端 | 待设计；与 D-13 分开做，避免状态机与队列归属同时改；验收删 doclib 那组 skip 条目 |
+| D-15 | D3 收口：webui／gradio 采用上游 `mineru.cli.gradio_app` 结构，并复核 gradio JS 的 observer 自观察是否真在浏览器里循环 | 待设计；保留平台标记的 `mlx-vlm`（ADR-0038）；验收删 `test_kit_gradio*` 条目 |
+| D-16 | DocVortex 发版后的补丁维护：rebase `block_id` 到新 tag、复核 epub 指纹剔除、抬 git pin | 流程见 ADR-0039 D6；每次先跑 DocVortex 套件（基线 7801 passed），再跑 MinerU 套件 |
 
 ## 证据与历史背景
 
