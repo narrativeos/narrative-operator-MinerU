@@ -144,6 +144,12 @@ Router 契约清单（upstream 必须暴露什么）：`GET /v1/health`（200 �
      切片 3 前置已经把后两项搬出 api_server，所以这里只剩调用点，不是重写。
    完事后 `mineru/parser/task_backend.py` 可导入，`create_app` 挂 `TaskStore` +
    `build_task_router`，`/v1/tasks` 端到端可用。
+1c. **写方向映射**（已实现，`mineru/parser/jobs_bridge.py`）：输出格式静态表 + 四种来源
+    落地。**已接受**的可见变化：`inline` / `local` 来源在接单阶段固化成 blob 并注册输入
+    文件视图，因此会像上传输入一样出现在 Files 里 —— 这是为了复用上游的内容去重
+    （`find_upload` → `pin_cached_blob` 要求 Files 中存在记录），不给上游 contract 加
+    fork 字段。代价换来的是零 contract 漂移，需要在 fork 用户文档里写明。
+
 2. **jobs 只读投影**：`/v1/parse/jobs*`、`/v1/uploads*`、`/v1/files*` 改为 `TaskStore` 上的
    投影，字段映射照 P0 差异表；`DELETE` → cancel；`markdown→default` 映射；
    `access_level`/`queued_ahead`/`model_status` 由投影补；旧 `JobStore` 从 api-server 摘下
