@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Protocol
 
 from ..task_types import TaskFileState
-from .contracts import ErrorDetail, FileParseInfo, TaskFileInput, TaskFileItem, UploadTaskOptions
+from .contracts import ErrorDetail, FileParseInfo, OutputFiles, TaskFileInput, TaskFileItem, TaskProgress, UploadTaskOptions
 
 
 @dataclass(frozen=True)
@@ -47,6 +47,9 @@ class TaskExecution:
     result_file_id: str | None = None
     error: ErrorDetail | None = None
     input_metadata: TaskInputMetadata | None = None
+    # fork 扩展（ADR-0041 D1-a）：页级进度与 jobs 词汇产物，由执行层写入。
+    progress: TaskProgress | None = None
+    output_files: OutputFiles | None = None
 
 
 class TaskBackend(Protocol):

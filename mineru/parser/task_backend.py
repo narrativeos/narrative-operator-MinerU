@@ -12,6 +12,7 @@ from ..tasks.contracts import TaskFileInput, TaskFileItem, UploadTaskOptions
 from ..tasks.errors import invalid_task_request
 from ..tasks.execution import TaskExecution, TaskUpload
 from ..tasks.service import TERMINAL_TASK_STATUSES, resolve_task_tier
+from .jobs_translate import TranslateRequest
 from ..utils.async_utils import run_sync
 from .api_server import (
     FileStore,
@@ -23,6 +24,16 @@ from .api_server import (
     _validate_source_policy,
     submit_execution,
 )
+
+
+def translate_options_for_execution(options: UploadTaskOptions) -> TranslateRequest | None:
+    """把任务级翻译语言对翻译成 parser 侧的请求模型；任一缺省即视为不翻译。"""
+    if options.translate_lang_in is None and options.translate_lang_out is None:
+        return None
+    return TranslateRequest(
+        lang_in=options.translate_lang_in or "auto",
+        lang_out=options.translate_lang_out or "zh",
+    )
 
 
 class ApiTaskBackend:
@@ -136,6 +147,8 @@ class ApiTaskBackend:
             tier=tier,
             ocr_mode=options.ocr_mode,
             output_formats=options.output_formats,
+            artifact_formats=list(options.artifact_formats),
+            translate=translate_options_for_execution(options),
         )
         await submit_execution(body, self.request, self.files, self.executions, execution_id=execution_id)
         return await self.get(execution_id)

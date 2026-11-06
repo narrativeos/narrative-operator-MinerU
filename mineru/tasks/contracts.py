@@ -46,6 +46,32 @@ class TaskProgress(BaseModel):
     pages: TaskPagesProgress | None = None
 
 
+
+class OutputFileRef(BaseModel):
+    """fork 扩展：产物引用。jobs 面用 ``{file_id, bytes}`` 描述每个输出。"""
+
+    model_config = _PYDANTIC_CONFIG
+    file_id: str
+    bytes: int
+
+
+class OutputFiles(BaseModel):
+    """fork 扩展：一次执行的产物集合。jobs 与 Tasks 共用同一份，不再各自维护副本。"""
+
+    model_config = _PYDANTIC_CONFIG
+    markdown: OutputFileRef | None = None
+    markdown_source: OutputFileRef | None = None
+    middle_json: OutputFileRef | None = None
+    structured_content: OutputFileRef | None = None
+    layout_quality: OutputFileRef | None = None
+    layout_pdf: OutputFileRef | None = None
+    layout_pdf_translated: OutputFileRef | None = None
+    html: OutputFileRef | None = None
+    latex: OutputFileRef | None = None
+    docx: OutputFileRef | None = None
+    zip: OutputFileRef | None = None
+
+
 class FileParseInfo(BaseModel):
     model_config = _PYDANTIC_CONFIG
     tier: Tier
@@ -118,6 +144,11 @@ class UploadTaskOptions(BaseModel):
     ocr_mode: Literal["auto", "txt", "ocr"] = "auto"
     page_range: str = ""
     output_formats: list[TaskOutputFormat] = Field(default_factory=lambda: ["default"], min_length=1)
+    # fork 扩展（ADR-0041 P1）：jobs 词汇的额外产物与翻译参数。
+    # 翻译只以语言对出现，连接参数仍留在服务端，contract 层不依赖 parser。
+    artifact_formats: list[str] = Field(default_factory=list)
+    translate_lang_in: str | None = Field(default=None, min_length=1)
+    translate_lang_out: str | None = Field(default=None, min_length=1)
 
 
 class CreateTaskRequest(UploadTaskOptions):
@@ -164,6 +195,8 @@ class TaskFileDetail(TaskFileIdentity):
     parse: FileParseInfo | None = None
     result_url: str | None = None
     error: ErrorDetail | None = None
+    # fork 扩展（ADR-0041 D1-a）：页级进度。tasks 与 jobs 投影共用同一份。
+    progress: TaskProgress | None = None
 
     @model_validator(mode="after")
     def validate_upload_action(self) -> TaskFileDetail:
@@ -219,6 +252,8 @@ __all__ = [
     "ErrorResponse",
     "TaskProgress",
     "TaskPagesProgress",
+    "OutputFileRef",
+    "OutputFiles",
     "FileParseInfo",
     "TaskFileIdentity",
     "TaskFileInput",

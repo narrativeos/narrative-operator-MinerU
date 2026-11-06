@@ -1,38 +1,12 @@
 # Copyright (c) Opendatalab. All rights reserved.
-"""jobs 面的产物引用模型（fork 扩展）。
+"""jobs 面的产物引用模型。
 
-放在独立模块是为了让产物写入逻辑不必反向依赖 ``api_server``：``api_server`` 单向导入这里，
-换 Tasks 内核（ADR-0041 P1）时产物形状仍有一处定义。
+定义已搬到 ``mineru.tasks.contracts``（ADR-0041 P1）：Tasks 执行记录也要携带产物集合，
+而 contract 层不该反向依赖 parser。这里保持再导出，parser 侧的既有 import 不变。
 """
 
 from __future__ import annotations
 
-from pydantic import BaseModel, ConfigDict
-
-_PYDANTIC_CONFIG = ConfigDict(extra="forbid")
-
-
-class OutputFileRef(BaseModel):
-    model_config = _PYDANTIC_CONFIG
-    file_id: str
-    bytes: int
-
-
-class OutputFiles(BaseModel):
-    """Per-file output artifacts. Content is downloaded via the Files API."""
-
-    model_config = _PYDANTIC_CONFIG
-    markdown: OutputFileRef | None = None
-    markdown_source: OutputFileRef | None = None
-    middle_json: OutputFileRef | None = None
-    structured_content: OutputFileRef | None = None
-    layout_quality: OutputFileRef | None = None
-    layout_pdf: OutputFileRef | None = None
-    layout_pdf_translated: OutputFileRef | None = None
-    html: OutputFileRef | None = None
-    latex: OutputFileRef | None = None
-    docx: OutputFileRef | None = None
-    zip: OutputFileRef | None = None
-
+from ..tasks.contracts import OutputFileRef, OutputFiles
 
 __all__ = ["OutputFileRef", "OutputFiles"]

@@ -117,6 +117,9 @@ def _file_payload(record: TaskRecord, index: int, request: Request) -> dict[str,
     }
     if state.execution is not None:
         payload["error"] = state.execution.error
+        # fork 扩展（ADR-0041 D1-a）：页级进度在两个表面共用同一份。
+        if state.execution.progress is not None:
+            payload["progress"] = state.execution.progress
         if state.status == "completed":
             payload["parse"] = state.execution.parse
         if (metadata := state.execution.input_metadata) is not None:
