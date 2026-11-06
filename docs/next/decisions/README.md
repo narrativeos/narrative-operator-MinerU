@@ -67,6 +67,7 @@
 | [ADR-0037](0037-default-first-gpu.md) | Accepted | 本地服务默认只使用第一张可见设备 |
 | [ADR-0038](0038-macos-vlm-engine-mlx.md) | Accepted | macOS 本地部署 VLM 引擎选择（mlx 独立服务） |
 | [ADR-0039](0039-upstream-sync-deferrals.md) | Accepted | 上游同步的三处延后采用（api-server jobs / doclib 队列 / webui 结构） |
+| [ADR-0040](0040-fork-version-label.md) | Accepted | fork 产物版本号用 local label 标记（4.1.7+narrative） |
 
 ## 模板
 
