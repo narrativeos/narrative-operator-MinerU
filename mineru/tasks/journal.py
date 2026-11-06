@@ -1,0 +1,221 @@
+# Copyright (c) Opendatalab. All rights reserved.
+"""TaskStore 的记录镜像与准入（ADR-0041 D1-d 选项 B）。
+
+Tasks 内核是内存态，而 fork 的 jobs 一直有三项对外保证：跨重启可查、过载准入、
+排队可见性。这一层把这三项补齐，同时**不引入第二套状态机**：
+
+* 唯一的运行状态仍然只在 ``TaskStore``；journal 只被单向写入，任何执行决策都不读它。
+* 存储复用 ``mineru.queue.QueueStore``（fork 已有的 SQLite 队列存储），因此不新增存储实现，
+  也不再往 ``api_server.py`` 这类上游冲突热点里塞持久化代码。
+* 重启恢复的语义与 fork 现状一致：重启前 ``running`` 的记录标成
+  ``failed(server_restarted)``（无法安全续跑）供查询；**不**做 pending 重排续跑。
+
+准入上限是软限制（与 ``QueueStore.submit`` 一致，检查与写入非跨进程原子）。
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from ..queue import QueueFullError, QueueStore, default_queue_db_path
+from ..queue.types import CANCELED, DONE, FAILED, PENDING, RUNNING, QueueTask
+from .service import TaskRecord
+
+# 与 fork 现有 jobs 队列同名，跨重启记录因此落在同一批行上。
+JOB_TASK_TYPE = "parse_job"
+RESTART_ERROR_CODE = "server_restarted"
+RESTART_ERROR_MESSAGE = "Server restarted while the job was running"
+
+# Tasks 状态 → 队列状态。终态用队列自身的终态，便于队列侧统计。
+TASK_TO_QUEUE_STATUS: dict[str, str] = {
+    "waiting-file": PENDING,
+    "pending": PENDING,
+    "running": RUNNING,
+    "completed": DONE,
+    "partial": DONE,
+    "failed": FAILED,
+    "canceled": CANCELED,
+}
+
+TERMINAL_TASK_STATUSES: frozenset[str] = frozenset({"completed", "partial", "failed", "canceled"})
+
+
+@dataclass(frozen=True)
+class JournalRecord:
+    """重启后仍可查询到的 jobs 记录（只读，不含运行态）。"""
+
+    task_id: str
+    status: str
+    created_at: str
+    started_at: str | None
+    finished_at: str | None
+    error_code: str | None
+    error_message: str | None
+    payload: dict[str, Any]
+
+    @property
+    def is_terminal(self) -> bool:
+        return self.status in TERMINAL_TASK_STATUSES
+
+
+def _now_iso() -> str:
+    from datetime import datetime, timezone
+
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def record_payload(record: TaskRecord) -> dict[str, Any]:
+    """接单时可固化的那部分 jobs 描述；运行期字段由 :meth:`TaskJournal.update` 补写。"""
+    return {
+        "job_id": record.id,
+        "status": record.status,
+        "created_at": record.created_at,
+        "started_at": None,
+        "finished_at": None,
+        "tier": record.options.tier,
+        "ocr_mode": record.options.ocr_mode,
+        "output_formats": list(record.options.output_formats),
+        "artifact_formats": list(record.options.artifact_formats),
+        "file_count": len(record.inputs),
+        "file_names": [item.file_name for item in record.inputs],
+        "error_code": None,
+        "error_message": None,
+    }
+
+
+class TaskJournal:
+    """jobs 记录的镜像写入、准入与重启恢复。"""
+
+    def __init__(self, db_path: str | Path | None = None, *, max_pending: int = 100) -> None:
+        path = Path(db_path) if db_path is not None else default_queue_db_path()
+        self._queue = QueueStore(str(path), max_pending=max_pending)
+        self.max_pending = max_pending
+
+    def admit(self, record: TaskRecord) -> None:
+        """登记一条待排记录；超过上限抛 :class:`QueueFullError`（路由侧转 429）。"""
+        self._queue.submit(JOB_TASK_TYPE, record_payload(record), task_id=record.id)
+
+    def abandon(self, task_id: str) -> None:
+        """接单后同请求内即失败时回收镜像行，避免留下永不到达终态的 pending。"""
+        self._queue.cancel(task_id)
+
+    def update(self, record: TaskRecord) -> None:
+        """把 ``TaskStore`` 的当前状态镜像下来；终态先转换、再同步载荷。
+
+        顺序是有意的：先做队列侧的终态转换（此时行仍是 pending/running，才落得到
+        ``done_at``），再用 ``update_payload`` 同步载荷——队列的终态是粘性的，载荷同步不会
+        把状态往回带，所以重复镜像幂等、迟到的非终态写入也不会覆盖终态。
+        """
+        payload = dict(record_payload(record))
+        payload["status"] = record.status
+        payload["started_at"] = _first_started_at(record)
+        payload["finished_at"] = record.finished_at
+        error = record.error if isinstance(record.error, dict) else {}
+        payload["error_code"] = error.get("code")
+        payload["error_message"] = error.get("message")
+
+        if record.status == "failed":
+            self._queue.fail(
+                record.id,
+                error_code=str(payload["error_code"] or "parse_failed"),
+                error_msg=payload["error_message"],
+            )
+        elif record.status == "canceled":
+            self._queue.cancel(record.id)
+        elif record.status in TERMINAL_TASK_STATUSES:
+            self._queue.complete(record.id)
+        self._queue.update_payload(record.id, payload, status=TASK_TO_QUEUE_STATUS.get(record.status, PENDING))
+
+    def get(self, task_id: str) -> JournalRecord | None:
+        task = self._queue.get(task_id)
+        if task is None or task.type != JOB_TASK_TYPE:
+            return None
+        payload = dict(task.payload or {})
+        return JournalRecord(
+            task_id=task.id,
+            status=_task_status(task, payload),
+            created_at=str(payload.get("created_at") or ""),
+            started_at=payload.get("started_at"),
+            finished_at=payload.get("finished_at") or _iso_from_ms(task.done_at),
+            error_code=payload.get("error_code") or task.error_code,
+            error_message=payload.get("error_message") or task.error_msg,
+            payload=payload,
+        )
+
+    def queued_ahead(self, task_id: str) -> int:
+        """与 fork 的 ``queued_ahead`` 同义：同类型中严格排在前面的待排数。"""
+        return self._queue.queued_ahead(task_id)
+
+    def counts(self) -> dict[str, int]:
+        """监控页用的 ``{pending, running}``；镜像行不代表执行决策。"""
+        rows = self._queue.counts()
+        return {"pending": int(rows.get(PENDING, 0)), "running": int(rows.get(RUNNING, 0))}
+
+    def recover(self) -> int:
+        """启动时把重启前 ``running`` 的记录标成 ``failed(server_restarted)``。"""
+        changed = 0
+        for task in self._queue.list(status=RUNNING, limit=10_000, task_type=JOB_TASK_TYPE):
+            self._queue.fail(task.id, error_code=RESTART_ERROR_CODE, error_msg=RESTART_ERROR_MESSAGE)
+            payload = dict(task.payload or {})
+            payload["status"] = "failed"
+            payload["error_code"] = RESTART_ERROR_CODE
+            payload["error_message"] = RESTART_ERROR_MESSAGE
+            payload["finished_at"] = payload.get("finished_at") or _now_iso()
+            self._queue.update_payload(task.id, payload, status=FAILED)
+            changed += 1
+        return changed
+
+    def close(self) -> None:
+        self._queue.close()
+
+
+def _first_started_at(record: TaskRecord) -> str | None:
+    for state in record.file_states:
+        if state.execution is not None and state.execution.started_at:
+            return state.execution.started_at
+    return None
+
+
+def _task_status(task: QueueTask, payload: dict[str, Any]) -> str:
+    """队列行的终态是权威；非终态时取载荷里最后写入的 Tasks 状态。"""
+    if task.status in (DONE, FAILED, CANCELED):
+        carried = str(payload.get("status") or "")
+        if task.status == DONE and carried in {"completed", "partial"}:
+            return carried
+        if task.status == DONE:
+            return "completed"
+        if task.status == CANCELED:
+            return "canceled"
+        return "failed"
+    if task.status == RUNNING:
+        return "running"
+    return str(payload.get("status") or "pending")
+
+
+def _queue_status_to_task_status(status: str) -> str:
+    for task_status, queue_status in TASK_TO_QUEUE_STATUS.items():
+        if queue_status == status:
+            return task_status
+    return "failed"
+
+
+def _iso_from_ms(value: int | None) -> str | None:
+    if not value:
+        return None
+    from datetime import datetime, timezone
+
+    return datetime.fromtimestamp(value / 1000, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+__all__ = [
+    "JOB_TASK_TYPE",
+    "RESTART_ERROR_CODE",
+    "RESTART_ERROR_MESSAGE",
+    "TASK_TO_QUEUE_STATUS",
+    "JournalRecord",
+    "QueueFullError",
+    "TaskJournal",
+    "record_payload",
+]

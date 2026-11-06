@@ -1,0 +1,152 @@
+# Copyright (c) Opendatalab. All rights reserved.
+"""TaskJournal 的三项保证（ADR-0041 D1-d 选项 B）。
+
+journal 只被单向写入：这里验证的是「跨重启可查」「准入 429」「排队可见性」，
+以及重启恢复只把 running 标成中断记录、不做续跑。不加载模型。
+"""
+
+from __future__ import annotations
+
+import hashlib
+from pathlib import Path
+
+import pytest
+from mineru.queue import QueueFullError
+from mineru.tasks.contracts import TaskFileInput, UploadTaskOptions
+from mineru.tasks.journal import RESTART_ERROR_CODE, JOB_TASK_TYPE, TaskJournal
+from mineru.tasks.service import TaskRecord
+
+
+def _record(task_id: str, *, status: str = "pending", finished: bool = False) -> TaskRecord:
+    options = UploadTaskOptions.model_validate({"tier": "flash", "output_formats": ["default"]})
+    record = TaskRecord(
+        id=task_id,
+        backend=None,
+        options=options,
+        inputs=[TaskFileInput(file_name="a.pdf", sha256sum=hashlib.sha256(task_id.encode()).hexdigest(), bytes=10)],
+        directory=Path("/tmp"),
+        expires_at=0,
+        file_states=[],
+    )
+    record.status = status
+    if finished:
+        record.finished_at = "2026-07-29T10:00:05Z"
+    return record
+
+
+@pytest.fixture
+def journal(tmp_path: Path) -> TaskJournal:
+    store = TaskJournal(tmp_path / "queue.db")
+    try:
+        yield store
+    finally:
+        store.close()
+
+
+def test_admit_then_update_keeps_one_terminal_record(journal: TaskJournal) -> None:
+    record = _record("job_a", status="pending")
+    journal.admit(record)
+    assert journal.get("job_a") is not None
+    assert journal.get("job_a").status == "pending"
+
+    record.status = "running"
+    journal.update(record)
+    assert journal.get("job_a").status == "running"
+
+    record.status = "completed"
+    journal.update(record)
+    done = journal.get("job_a")
+    assert done is not None and done.is_terminal
+    assert done.payload["file_names"] == ["a.pdf"]
+    # 迟到的非终态镜像不能把终态往回带。
+    record.status = "running"
+    journal.update(record)
+    assert journal.get("job_a").status == "completed"
+    assert journal.get("job_a").payload["tier"] == "flash"
+
+
+def test_failure_records_error_code(journal: TaskJournal) -> None:
+    record = _record("job_b", status="pending")
+    journal.admit(record)
+    record.status = "failed"
+    record.error = {"code": "parse_failed", "message": "boom", "type": "api_error"}
+    journal.update(record)
+    stored = journal.get("job_b")
+    assert stored is not None
+    assert stored.status == "failed" and stored.error_code == "parse_failed"
+
+
+def test_cancel_terminates_the_mirror(journal: TaskJournal) -> None:
+    record = _record("job_c", status="pending")
+    journal.admit(record)
+    record.status = "canceled"
+    journal.update(record)
+    assert journal.get("job_c").status == "canceled"
+
+
+def test_abandon_removes_pending_row(journal: TaskJournal) -> None:
+    record = _record("job_d", status="pending")
+    journal.admit(record)
+    journal.abandon(record.id)
+    assert journal.counts()["pending"] == 0
+
+
+def test_admission_cap_is_enforced(tmp_path: Path) -> None:
+    store = TaskJournal(tmp_path / "queue.db", max_pending=2)
+    try:
+        store.admit(_record("cap_1"))
+        store.admit(_record("cap_2"))
+        with pytest.raises(QueueFullError):
+            store.admit(_record("cap_3"))
+    finally:
+        store.close()
+
+
+def test_queued_ahead_counts_records_strictly_in_front(journal: TaskJournal) -> None:
+    first = _record("ahead_1")
+    second = _record("ahead_2")
+    journal.admit(first)
+    journal.admit(second)
+    assert journal.queued_ahead(first.id) == 0
+    assert journal.queued_ahead(second.id) == 1
+
+
+def test_restart_marks_interrupted_records_as_failed(tmp_path: Path) -> None:
+    db = tmp_path / "queue.db"
+    first = TaskJournal(db)
+    running = _record("rst_running", status="pending")
+    done = _record("rst_done", status="pending")
+    first.admit(running)
+    first.admit(done)
+    running.status = "running"
+    first.update(running)
+    done.status = "completed"
+    first.update(done)
+    first.close()
+
+    # 新进程：没有任何执行逻辑读 journal，只有查询与恢复。
+    second = TaskJournal(db)
+    try:
+        assert second.recover() == 1
+        interrupted = second.get("rst_running")
+        assert interrupted is not None
+        assert interrupted.status == "failed"
+        assert interrupted.error_code == RESTART_ERROR_CODE
+        assert interrupted.is_terminal
+        # 终态记录不受影响。
+        assert second.get("rst_done").status == "completed"
+        assert second.recover() == 0
+    finally:
+        second.close()
+
+
+def test_journal_stays_out_of_the_execution_path() -> None:
+    """journal 只做单向镜像：执行代码里不许出现它，否则就是第二套状态机。"""
+    import inspect
+
+    import mineru.parser.api_server as api_server
+    import mineru.tasks.service as service
+
+    assert "journal" not in inspect.getsource(api_server).lower().replace("job_journal", "")
+    assert "journal" not in inspect.getsource(service).lower()
+    assert JOB_TASK_TYPE == "parse_job"
