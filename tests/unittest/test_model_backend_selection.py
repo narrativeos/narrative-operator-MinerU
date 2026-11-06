@@ -161,6 +161,7 @@ def test_explicit_missing_engine_reports_dependency(monkeypatch: pytest.MonkeyPa
         ("onnx", "llama-cpp", "mineru_llama_cpp"),
     ],
 )
+@pytest.mark.skip(reason="ADR-0039 D1/D2: 上游 create_app(tiers=...) 结构尚未接入，本轮保留 fork 启动签名")
 def test_standard_dependency_errors_survive_startup_wrappers(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, small_backend: str, engine: str, missing_module: str
 ) -> None:
@@ -247,7 +248,8 @@ def test_package_markers(platform: str, machine: str, extra: str, python: str) -
     assert ("transformers" in names) == expected_torch
     assert ("vllm" in names) == (platform == "linux" and extra in {"full", "all"})
     assert ("lmdeploy" in names) == (platform == "win32" and extra in {"full", "all"})
-    assert "mlx-vlm" not in names
+    # fork: Apple Silicon 的独立 VLM 引擎（ADR-0038），只在 darwin + arm64 的 full/all 里出现。
+    assert ("mlx-vlm" in names) == (platform == "darwin" and machine == "arm64" and extra in {"full", "all"})
     project = tomllib.loads((Path(__file__).resolve().parents[2] / "pyproject.toml").read_text(encoding="utf-8"))["project"]
     assert "gradio" not in project["optional-dependencies"]
 

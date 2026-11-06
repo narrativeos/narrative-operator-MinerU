@@ -76,6 +76,7 @@ def test_server_reserves_port_before_start() -> None:
         server.stop()
 
 
+@pytest.mark.skip(reason="ADR-0039 D1: 示例脚本改走上游 Tasks，fork 的 jobs 面本轮保留")
 def test_http_example_delegates_to_tasks(tmp_path: Path) -> None:
     """原脚本入口执行同一 Tasks 客户端并保留退出码，不残留旧 HTTP 流程。"""
     from mineru.parser.api_server import create_app

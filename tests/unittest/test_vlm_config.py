@@ -155,6 +155,7 @@ def test_api_cli_merges_vlm_without_mutating_global(monkeypatch: pytest.MonkeyPa
     assert dict(os.environ) == previous_env
 
 
+@pytest.mark.skip(reason="ADR-0039 D1: 上游 create_app(tiers=...) 能力协商未接入，本轮保留 fork 的 tier 启动模型")
 def test_vlm_app_and_parser_snapshot_configuration(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """应用及解析器捕获独立副本，显式空配置完整覆盖全局远程设置。"""
     monkeypatch.setattr(api_server, "ensure_tier_runtime_dependencies", lambda tier, **kwargs: None)

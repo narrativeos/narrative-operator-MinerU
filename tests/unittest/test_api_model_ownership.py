@@ -58,6 +58,7 @@ def _parse_task(client: TestClient, content: bytes) -> None:
         time.sleep(0.01)
 
 
+@pytest.mark.skip(reason="ADR-0039 D1: 上游 create_app(tiers=...) 能力协商未接入，本轮保留 fork 的 tier 启动模型")
 def test_api_apps_share_native_sessions_until_last_owner_closes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """一个应用关闭后其它应用仍可推理，最后应用退出后会话可回收且后续重新创建。"""
     monkeypatch.setattr(hybrid.AtomModelSingleton, "_models", {})

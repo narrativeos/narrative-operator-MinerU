@@ -2123,11 +2123,13 @@ def test_server_start_failure_points_to_log_and_does_not_discard_child_stderr(mo
 
     result = runner.invoke(app, ["server", "start"])
 
+    # Typer/rich 按终端宽度折行，先还原被换行切断的路径再断言。
+    output = result.output.replace("\n", "")
     assert result.exit_code == 1
-    assert "See log:" in result.output
-    assert "doclib.log" in result.output
-    assert "doclib.stdout.log" in result.output
-    assert "doclib.stderr.log" in result.output
+    assert "See log:" in output
+    assert "doclib.log" in output
+    assert "doclib.stdout.log" in output
+    assert "doclib.stderr.log" in output
     assert "child stdout\n" not in log_path.read_text(encoding="utf-8")
     assert "child failed\n" not in log_path.read_text(encoding="utf-8")
     assert "child stdout\n" in stdout_log_path.read_text(encoding="utf-8")

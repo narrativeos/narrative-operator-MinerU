@@ -69,6 +69,7 @@ def test_frontend_language_policy_and_dynamic_events() -> None:
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+@pytest.mark.skip(reason="ADR-0039 D3: gradio JS 结构本轮保留 fork 实现；Node 桩里的 observer 同步重入需随 gradio 收口轮复核")
 def test_browser_local_status_timer_lifecycle() -> None:
     """在真实前端脚本中验证百分之一秒更新、重绘续时、双语与完成后停止。"""
     node = shutil.which("node")

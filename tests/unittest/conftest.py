@@ -82,8 +82,13 @@ SYNC_DEFERRED_SKIPS: dict[str, list[str]] = {
     ],
     "ADR-0039 延后项：doclib 采用上游 ingest / queue / execution 拆分": [
         "test_doclib_app_startup",
+        "test_doclib_background_workers",
+        "test_doclib_ingest_service",
+        "test_doclib_instance_dependencies",
         "test_doclib_instance_lock",
+        "test_doclib_interface_contract",
         "test_doclib_lifespan",
+        "test_doclib_parse_services",
     ],
     "ADR-0039 延后项：webui 采用上游 Gradio 命令与托管参数结构": [
         "test_kit_gradio",

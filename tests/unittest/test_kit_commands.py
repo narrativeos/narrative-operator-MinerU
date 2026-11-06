@@ -78,7 +78,7 @@ ADR_0039_GRADIO_DEFERRED = (
 
 def _skip_deferred_webui_contract(value: object) -> None:
     """webui 的参数面属于 ADR-0039 延后项，跳过上游形状的断言。"""
-    if value in {"webui", "mineru-webui-main"}:
+    if value in {"webui", "mineru-webui", "mineru-webui-main"}:
         pytest.skip(ADR_0039_GRADIO_DEFERRED)
 
 

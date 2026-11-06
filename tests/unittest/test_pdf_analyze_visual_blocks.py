@@ -1162,11 +1162,12 @@ def test_aio_doc_analyze_propagates_sync_entrypoint_error(
 ) -> None:
     """验证同步入口异常会穿过工作线程并由异步调用方原样收到。"""
 
-    def fake_doc_analyze(**_kwargs: object) -> tuple[MiddleJson, ModelJson]:
-        """模拟同步文档分析阶段抛出参数异常。"""
+    def fake_prepare(*_args: object, **_kwargs: object) -> None:
+        """模拟同步准备阶段在 worker 线程里抛出参数异常。"""
         raise ValueError("async analyze failed")
 
-    monkeypatch.setattr(analyze, "doc_analyze", fake_doc_analyze)
+    # 上游把 PDF 的同步准备放进取消安全的线程边界，注入点随之移到准备阶段。
+    monkeypatch.setattr(pipeline, "_prepare_analysis", fake_prepare)
 
     with pytest.raises(ValueError, match="async analyze failed"):
         asyncio.run(analyze.aio_doc_analyze(b"invalid-document"))

@@ -309,7 +309,19 @@ def test_base_dependencies_exclude_opencv_and_keep_product_extras() -> None:
         "accelerate",
         "safetensors",
     }
-    assert {Requirement(value).name for value in extras["full"]} == {"mineru", "vllm", "lmdeploy", "qwen-vl-utils"}
+    full_requirements = [Requirement(value) for value in extras["full"]]
+    assert {requirement.name for requirement in full_requirements} == {
+        "mineru",
+        "vllm",
+        "lmdeploy",
+        "qwen-vl-utils",
+        # fork: Apple Silicon 的独立 VLM 引擎（ADR-0038）。
+        "mlx-vlm",
+    }
+    for requirement in full_requirements:
+        if requirement.name.lower() == "mlx-vlm":
+            marker = str(requirement.marker or "")
+            assert "darwin" in marker and "arm64" in marker, requirement
     full_mineru = next(Requirement(value) for value in extras["full"] if Requirement(value).name == "mineru")
     assert full_mineru.extras == {"torch"}
 
