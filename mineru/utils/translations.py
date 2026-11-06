@@ -492,6 +492,9 @@ ZH_MESSAGES: dict[str, str] = {
     "Managed server OCR language": "托管服务的 OCR 语言",
     "Disable managed server image analysis": "禁用托管服务的图像分析",
     "Preload managed server models": "预加载托管服务的模型",
+    # ------------------------------------------------------- kit monitor / vlm-server
+    "Read-only monitor page: services, GPU and the task queue.": "只读监控页：服务、GPU 与任务队列。",
+    "Using the CUDA toolkit shipped with the wheels for JIT builds: {home}": "JIT 构建使用 wheel 自带的 CUDA 工具包：{home}",
     # ------------------------------------------------------- kit api-server
     "Unsupported server tier '{tier}'. Supported server tiers: {tiers}": "不支持的服务档位 '{tier}'。支持的档位: {tiers}",
     "Server host": "服务监听主机",
