@@ -78,6 +78,11 @@ from .tier import (
     ensure_tier_runtime_dependencies,
     runtime_options_for_tier,
 )
+from ..integrations.docvortex import MinerUMetadata
+from ..model.vlm.errors import is_fatal_engine_error
+from ..task_types import TaskFileState, TaskOutputFormat
+from ..tasks.errors import raise_api_error
+from ..tasks.execution import TaskExecution, TaskInputMetadata, execution_timestamp, new_execution_id
 from .jobs_contracts import OutputFileRef, OutputFiles
 from .jobs_outputs import (
     OutputDeps,
@@ -100,6 +105,8 @@ _API_SERVER_LANGUAGES = PUBLIC_OCR_LANGUAGES
 _MAX_INLINE_BYTES_DEFAULT = 1024 * 1024
 _MAX_FILES_PER_JOB_DEFAULT = 100
 _MAX_FILE_SIZE_BYTES_DEFAULT = 209715200
+# 上游执行内核用独立名字表达 URL 拉取上限，取值与单文件上限一致。
+_MAX_URL_BYTES_DEFAULT = _MAX_FILE_SIZE_BYTES_DEFAULT
 _LOCAL_PARSE_OUTPUT_FORMATS: tuple[OutputFormat, ...] = (
     "markdown",
     "middle_json",
@@ -672,12 +679,51 @@ class FileStore:
         self._blobs.mkdir(parents=True, exist_ok=True)
         self._uploads: dict[str, _UploadRecord] = {}
         self._files: dict[str, _FileRecord] = {}
+        # Tasks 内核的产物 ID 预留索引；jobs 路径不使用，只参与查重。
+        self._id_lock = threading.RLock()
+        self._allocated_file_ids: set[str] = set()
+        self._reserved_output_ids: set[str] = set()
+        self._task_file_ids: set[str] = set()
 
     # ── ID generation ────────────────────────────────────────────────
 
     @staticmethod
     def _new_upload_id() -> str:
         return "upload_" + secrets.token_hex(12)
+
+    def _allocate_file_id(self) -> str:
+        """检查产物、源文件和仍被任务持有的 ID，避免覆盖活跃资源。"""
+        with self._id_lock:
+            while True:
+                file_id = self._new_file_id()
+                if file_id not in self._allocated_file_ids and file_id not in self._files:
+                    self._allocated_file_ids.add(file_id)
+                    return file_id
+
+    def reserve_file_id(self, *, task_owned: bool = True) -> str:
+        """只预留公共产物 ID，完成前不建立可查询的 Files 对象。"""
+        with self._id_lock:
+            file_id = self._allocate_file_id()
+            self._reserved_output_ids.add(file_id)
+            if task_owned:
+                self._task_file_ids.add(file_id)
+            return file_id
+
+    def forget_file_id(self, file_id: str) -> None:
+        """任务记录过期后回收 ID 索引，仍存在的 Files 资源继续阻止占用。"""
+        with self._id_lock:
+            self._task_file_ids.discard(file_id)
+            self._reserved_output_ids.discard(file_id)
+            if file_id not in self._files:
+                self._allocated_file_ids.discard(file_id)
+
+    def discard_file_id(self, file_id: str) -> None:
+        """取消未发布的产物及其预留，迟到写出不得重新注册该 ID。"""
+        with self._id_lock:
+            self._reserved_output_ids.discard(file_id)
+            record = self._files.get(file_id)
+            if record is not None and record.purpose == "parse_output":
+                self._files.pop(file_id)
 
     @staticmethod
     def _new_file_id() -> str:
@@ -3052,6 +3098,625 @@ def main(
 
 if __name__ == "__main__":
     main()
+
+
+
+# ═══════════════════════════════════════════════════════════════════════
+#  TASKS 执行内核（ADR-0041 P1 切片 1a：搬入但未接路由，jobs 仍走原内核）
+#  来源：上游 mineru/parser/api_server.py 的执行层；fork 已有的
+#  _validate_source_policy / _page_range_from_result_pages / _ExtractedSource /
+#  _extract_bytes / _suffix_type 直接复用，不在此重复定义。
+# ═══════════════════════════════════════════════════════════════════════
+
+
+class _StoredSource(BaseModel):
+    model_config = _PYDANTIC_CONFIG
+    type: Literal["file_id"] = "file_id"
+    file_id: str
+
+
+class _UrlSource(BaseModel):
+    model_config = _PYDANTIC_CONFIG
+    type: Literal["url"] = "url"
+    url: str
+
+
+_ExecutionSource = Annotated[
+    _StoredSource | _UrlSource,
+    Field(discriminator="type"),
+]
+
+
+class _ExecutionRequest(BaseModel):
+    """本地单文件执行请求，公开结果身份与内部源文件引用分别保存。"""
+
+    model_config = _PYDANTIC_CONFIG
+    source: _ExecutionSource
+    file_id: str
+    file_name: str
+    bytes: int | None = None
+    sha256sum: str | None = None
+    page_range: str | None = Field(default=None, description=PAGE_RANGE_DESCRIPTION, examples=["1-5,8,r3-r1", "all"])
+    tier: Tier | None = None
+    ocr_mode: Literal["auto", "txt", "ocr"] = "auto"
+    output_formats: list[TaskOutputFormat] = Field(default_factory=lambda: ["default"])
+
+
+def _get_execution_store(request: Request) -> ExecutionStore:
+    """读取当前应用持有的单文件执行存储。"""
+    return request.app.state.execution_store
+
+
+def _validate_execution_source_policy(req: _ExecutionRequest, *, allow_http_source: bool) -> None:
+    """校验单个来源并保留 Tasks 对外错误参数的位置约定。"""
+    try:
+        _validate_source_policy(req.source, allow_http_source=allow_http_source)
+    except ValueError as exc:
+        message = str(exc)
+        code = "unsupported_source" if "source" in message else "invalid_request"
+        raise_api_error(400, code=code, message=message, param="files.0.source")
+
+
+class _ExecutionRecord:
+    """保存一次单文件执行的状态和资源租约，批次进度只由父 Task 聚合。"""
+
+    id: str
+    request: _ExecutionRequest
+    status: TaskFileState = "pending"
+    created_at: str = ""
+    started_at: str | None = None
+    finished_at: str | None = None
+    page_range: str = ""
+    parse: FileParseInfo | None = None
+    error: ErrorDetail | None = None
+    input_blobs: dict[str, str] = field(default_factory=dict)
+    input_metadata: TaskInputMetadata | None = None
+    prepared_input: _PreparedInput | None = None
+    file_store: FileStore | None = None
+    usage_counted: bool = False
+    result_file_id: str | None = None
+    retention_held: bool = False
+    retention_epoch: float | None = None
+
+
+def _discard_unfinished_output(rec: _ExecutionRecord) -> None:
+    """失败或取消时撤销预留结果，阻止尚在排空的后台线程发布迟到产物。"""
+    if rec.file_store is not None and rec.status != "completed":
+        rec.file_store.discard_file_id(rec.request.file_id)
+
+
+class ExecutionStore:
+    """管理本地单文件执行、并发名额及结果保留期。"""
+
+    def __init__(self, concurrency: int = 1, retention_seconds: int = 86400) -> None:
+        """初始化本应用执行状态、准备限流与解析信号量。"""
+        self.retention_seconds = retention_seconds
+        self._jobs_created = 0
+        self._files_processed = 0
+        self._pages_processed = 0
+        self._executions: dict[str, _ExecutionRecord] = {}
+        self._concurrency = max(1, concurrency)
+        self._semaphore = asyncio.Semaphore(self._concurrency)
+        self._preparation_semaphore = asyncio.Semaphore(self._concurrency)
+        self._started_at = execution_timestamp()
+        self._tasks: dict[str, asyncio.Task[None]] = {}
+        self._completion_events: dict[str, asyncio.Event] = {}
+        self._closing = False
+        self.runtime_owner = RuntimeOwner()
+
+    def fail_engine(self, message: str) -> None:
+        """标记本应用未结束执行的引擎错误，并沿原边界取消和排空任务。"""
+        if self.runtime_owner.engine_error is None:
+            self.runtime_owner.engine_error = message
+        current = asyncio.current_task()
+        for execution_id, task in tuple(self._tasks.items()):
+            rec = self._executions[execution_id]
+            if task.done() or rec.status == "canceled":
+                continue
+            rec.status = "failed"
+            rec.error = ErrorDetail(code="engine_dead", message=message)
+            _discard_unfinished_output(rec)
+            if task is not current and not task.cancelling():
+                task.cancel()
+
+    def require_ready(self) -> None:
+        """健康和提交入口共用引擎死亡状态及现有错误封装。"""
+        message = self.runtime_owner.engine_error
+        if message is not None:
+            self.fail_engine(message)
+            raise_api_error(503, code="engine_dead", message=message)
+
+    def start_task(
+        self,
+        rec: _ExecutionRecord,
+        operation: Callable[[], Awaitable[None]],
+        *,
+        prepare: Callable[[], Awaitable[None]] | None = None,
+    ) -> None:
+        """保存真实后台任务及所属应用租约，排队取消也不会开始解析。"""
+        self.require_ready()
+        if self._closing:
+            raise_api_error(503, code="server_shutting_down", message="Server is shutting down")
+        self._completion_events[rec.id] = asyncio.Event()
+
+        async def run_owned() -> None:
+            """准备输入不占解析名额，等待解析时仍限制准备任务数以控制内存。"""
+            token = runtime_owner.set(self.runtime_owner)
+            acquired = False
+            try:
+                if prepare is not None:
+                    async with self._preparation_semaphore:
+                        if rec.status not in {"canceled", "failed"}:
+                            await prepare()
+                        if rec.status != "pending":
+                            return
+                        # 取得解析名额后才允许下一份输入准备，避免待解析字节无限堆积。
+                        await self._semaphore.acquire()
+                        acquired = True
+                else:
+                    await self._semaphore.acquire()
+                    acquired = True
+                if rec.status == "pending":
+                    await operation()
+            except asyncio.CancelledError:
+                if rec.status != "failed":
+                    rec.status = "canceled"
+                raise
+            finally:
+                rec.prepared_input = None
+                if acquired:
+                    self._semaphore.release()
+                runtime_owner.reset(token)
+
+        def finished(task: asyncio.Task[None]) -> None:
+            """回收句柄并读取异常，覆盖任务首次执行前就被取消的路径。"""
+            self._tasks.pop(rec.id, None)
+            rec.finished_at = execution_timestamp()
+            if not rec.retention_held:
+                if rec.retention_epoch is None:
+                    rec.retention_epoch = time.time()
+                if rec.file_store is not None:
+                    rec.file_store.finalize_outputs(rec.id, rec.retention_epoch)
+            if rec.file_store is not None:
+                rec.file_store.release_inputs(rec.input_blobs)
+            if not task.cancelled():
+                error = task.exception()
+                if error is not None:
+                    logger.error("Parse job task failed: %s", rec.id, exc_info=(type(error), error, error.__traceback__))
+                    if rec.status != "canceled":
+                        rec.status = "failed"
+            _discard_unfinished_output(rec)
+            self._record_usage(rec)
+            self._completion_events[rec.id].set()
+
+        task = asyncio.create_task(run_owned(), name=f"mineru-job-{rec.id}")
+        self._tasks[rec.id] = task
+        task.add_done_callback(finished)
+
+    async def wait_for_terminal(self, job_id: str, timeout: float) -> _ExecutionRecord:
+        """只等待完成通知，超时或等待方取消不会传播到后台解析任务。"""
+        rec = self.get(job_id)
+        event = self._completion_events.get(job_id)
+        if event is not None:
+            try:
+                await asyncio.wait_for(event.wait(), timeout=timeout)
+            except asyncio.TimeoutError:
+                pass
+        return rec
+
+    async def shutdown(self) -> None:
+        """停止接单并等待所有任务清理，再释放应用持有的推理运行时。"""
+        self._closing = True
+        tasks = list(self._tasks.items())
+        for job_id, task in tasks:
+            if not task.done():
+                rec = self._executions[job_id]
+                if rec.status not in {"canceled", "failed"}:
+                    rec.status = "canceled"
+                if not task.cancelling():
+                    task.cancel()
+        try:
+            await drain_future(asyncio.gather(*(task for _, task in tasks), return_exceptions=True))
+        finally:
+            from ..model.runtime.ownership import release_runtime_owner
+
+            await run_sync(release_runtime_owner, self.runtime_owner)
+
+    def create(self, req: _ExecutionRequest, file_store: FileStore, *, execution_id: str | None = None) -> _ExecutionRecord:
+        """登记一个已确定档位的文件执行，持有源字节引用而不创建内部批次。"""
+        if req.tier is None:
+            raise ValueError("_ExecutionRequest.tier must be resolved before execution creation")
+        execution_id = execution_id or new_execution_id()
+        if execution_id in self._executions:
+            raise_api_error(409, code="job_already_exists", message="Job already exists")
+        rec = _ExecutionRecord(
+            id=execution_id,
+            request=req,
+            status="waiting-file" if isinstance(req.source, _UrlSource) else "pending",
+            created_at=execution_timestamp(),
+            page_range=req.page_range or "",
+            file_store=file_store,
+            input_blobs=file_store.acquire_inputs([req.source.file_id] if isinstance(req.source, _StoredSource) else []),
+        )
+        self._executions[execution_id] = rec
+        self._jobs_created += 1
+        return rec
+
+    def collect_expired(self) -> None:
+        """按清理完成时间删除终态任务、事件及其文件视图，运行任务不受 TTL 影响。"""
+        if not self.retention_seconds:
+            return
+        now = time.time()
+        for job_id, rec in tuple(self._executions.items()):
+            if job_id in self._tasks or rec.finished_at is None or rec.retention_held:
+                continue
+            finished = rec.retention_epoch or datetime.fromisoformat(rec.finished_at.replace("Z", "+00:00")).timestamp()
+            if finished + self.retention_seconds <= now:
+                self._record_usage(rec)
+                self._executions.pop(job_id)
+                self._completion_events.pop(job_id, None)
+
+    def release_task_result(self, job_id: str, finished: float) -> None:
+        """父 Task 收尾后才开始子作业与产物的保留期，不更改真实完成时间。"""
+        rec = self._executions.get(job_id)
+        if rec is None:
+            return
+        rec.retention_held = False
+        rec.retention_epoch = finished
+        if rec.file_store is not None:
+            rec.file_store.finalize_outputs(job_id, finished)
+
+    def get(self, job_id: str) -> _ExecutionRecord:
+        """读取仍在保留期内的执行，未知标识沿用已有错误合同。"""
+        self.collect_expired()
+        rec = self._executions.get(job_id)
+        if rec is None:
+            raise_api_error(
+                404,
+                code="job_not_found",
+                message=f"Job {job_id} not found",
+            )
+        return rec
+
+    def cancel(self, job_id: str) -> _ExecutionRecord:
+        """取消尚未完成的执行并撤销结果预留，不强制中断同步工作。"""
+        rec = self.get(job_id)
+        if rec.status in ("completed", "failed", "canceled"):
+            raise_api_error(
+                409,
+                code="job_already_terminal",
+                message=f"Job is {rec.status}",
+            )
+        rec.status = "canceled"
+        _discard_unfinished_output(rec)
+        task = self._tasks.get(job_id)
+        if task is not None and not task.done():
+            task.cancel()
+        return rec
+
+    def snapshot(self, rec: _ExecutionRecord) -> TaskExecution:
+        """返回独立的有类型快照，公开文件身份始终取预留结果 ID。"""
+        return TaskExecution(
+            execution_id=rec.id,
+            file_id=rec.request.file_id,
+            file_name=rec.request.file_name,
+            status=rec.status,
+            created_at=rec.created_at,
+            started_at=rec.started_at,
+            finished_at=rec.finished_at,
+            page_range=rec.page_range,
+            parse=rec.parse.model_copy(deep=True) if rec.parse is not None else None,
+            result_file_id=rec.result_file_id,
+            error=rec.error.model_copy(deep=True) if rec.error is not None else None,
+            input_metadata=rec.input_metadata,
+        )
+
+    def _record_usage(self, rec: _ExecutionRecord) -> None:
+        """每个执行只计入一次成功文件和实际页面，用量不随记录到期倒退。"""
+        if not rec.usage_counted:
+            if rec.status == "completed":
+                self._files_processed += 1
+                self._pages_processed += _count_pages_in_range(rec.page_range)
+            rec.usage_counted = True
+
+    def usage(self, access_level: AccessLevel) -> UsageResponse:
+        """保留公开 jobs_created 与并发上限字段，按真实单文件执行累计用量。"""
+        pending = [rec for rec in self._executions.values() if not rec.usage_counted and rec.status == "completed"]
+        return UsageResponse(
+            access_level=access_level,
+            billing_period=UsageBillingPeriod(start=self._started_at),
+            current=UsageCurrent(
+                pages_processed=self._pages_processed + sum(_count_pages_in_range(rec.page_range) for rec in pending),
+                files_processed=self._files_processed + len(pending),
+                jobs_created=self._jobs_created,
+            ),
+            limits=UsageLimits(
+                max_concurrent_jobs=self._concurrency,
+                max_file_retention_days=(self.retention_seconds + 86399) // 86400 if self.retention_seconds else None,
+            ),
+        )
+
+    def install(self, app_state: State) -> None:
+        """把执行存储显式安装到当前应用实例。"""
+        app_state.execution_store = self
+
+
+def _execution_can_default_to_flash(req: _ExecutionRequest) -> bool:
+    """原生格式或等待下载后识别类型的无扩展名 URL 可使用 Flash 回退。"""
+    return is_flash_only_parse_extension(req.file_name) or (
+        isinstance(req.source, _UrlSource) and not pathlib.Path(req.file_name).suffix
+    )
+
+
+def _execution_requires_flash(req: _ExecutionRequest) -> bool:
+    """按清单声明的逻辑文件名判断单文件是否必须使用原生解析。"""
+    return is_flash_only_parse_extension(req.file_name)
+
+
+class _PreparedInput:
+    """暂存已校验的 URL 输入及准备耗时，等待解析队列不计入文件执行耗时。"""
+
+    source: _ExtractedSource
+    duration_seconds: float
+
+
+def _validate_url_input(rec: _ExecutionRecord, extracted: _ExtractedSource) -> None:
+    """下载完成后核对声明大小与哈希，实际输入元数据直接归属于本次执行。"""
+    data = extracted.data
+    if not data:
+        raise MineruError("invalid_request", "Empty files are not supported")
+    if rec.request.bytes is not None and len(data) != rec.request.bytes:
+        raise MineruError("bytes_mismatch", "Declared size does not match downloaded bytes")
+    if rec.request.sha256sum is not None and hashlib.sha256(data).hexdigest() != rec.request.sha256sum:
+        raise MineruError("file_hash_mismatch", "SHA-256 mismatch")
+    rec.input_metadata = TaskInputMetadata(bytes=len(data))
+
+
+async def _prepare_execution_input(
+    rec: _ExecutionRecord,
+    file_store: FileStore,
+    *,
+    url_timeout: int,
+    allow_http_source: bool,
+    max_url_bytes: int,
+) -> None:
+    """在准备限流内下载一个 URL，保留来源及耗时，完成后再等待解析名额。"""
+    if rec.status in {"canceled", "failed"} or not isinstance(rec.request.source, _UrlSource):
+        return
+    rec.status = "waiting-file"
+    rec.started_at = rec.started_at or execution_timestamp()
+    started = time.monotonic()
+    try:
+        extracted = await _extract_bytes(
+            rec.request.source,
+            file_store,
+            url_timeout=url_timeout,
+            allow_http_source=allow_http_source,
+            max_url_bytes=max_url_bytes,
+        )
+        _validate_url_input(rec, extracted)
+        rec.prepared_input = _PreparedInput(extracted, time.monotonic() - started)
+        if rec.status not in {"canceled", "failed"}:
+            rec.status = "pending"
+    except Exception as exc:
+        logger.exception("Parse-server input preparation failed: job_id=%s file=%r", rec.id, rec.request.file_name)
+        if rec.status in {"canceled", "failed"}:
+            return
+        rec.status = "failed"
+        rec.error = (
+            ErrorDetail(code=exc.code, message=str(exc), param=exc.param)
+            if isinstance(exc, MineruError)
+            else ErrorDetail(code="parse_failed", message=str(exc))
+        )
+
+
+async def _run_execution(
+    rec: _ExecutionRecord,
+    file_store: FileStore,
+    *,
+    image_analysis: bool,
+    url_timeout: int = 60,
+    allow_http_source: bool = False,
+    max_url_bytes: int = _MAX_URL_BYTES_DEFAULT,
+    vlm_config: VlmConfig | None = None,
+    execution_store: ExecutionStore | None = None,
+) -> None:
+    """执行唯一输入并发布同一公开文件身份的产物，取消时排空已有同步阶段。"""
+    if rec.status in {"canceled", "failed"}:
+        return
+    rec.status = "running"
+    rec.started_at = rec.started_at or execution_timestamp()
+    req = rec.request
+    prepared = rec.prepared_input
+    rec.prepared_input = None
+
+    with tempfile.TemporaryDirectory(prefix="mineru_job_") as tmpdir:
+        try:
+            file_started = time.monotonic() - (prepared.duration_seconds if prepared is not None else 0)
+            extracted = (
+                prepared.source
+                if prepared is not None
+                else await _extract_bytes(
+                    req.source,
+                    file_store,
+                    url_timeout=url_timeout,
+                    allow_http_source=allow_http_source,
+                    max_url_bytes=max_url_bytes,
+                    input_blobs=rec.input_blobs,
+                )
+            )
+            data = extracted.data
+            if prepared is None and isinstance(req.source, _UrlSource):
+                _validate_url_input(rec, extracted)
+            suffix = pathlib.Path(req.file_name).suffix
+            stype = _suffix_type(req.file_name)
+            if not stype and not suffix and isinstance(req.source, _UrlSource) and extracted.media_type == "text/html":
+                stype = "html"
+                suffix = ".html"
+            if not stype:
+                raise ValueError(f"Unsupported file type: {req.file_name}")
+
+            suffix = suffix or ".pdf"
+            tmp_path = pathlib.Path(tmpdir) / f"input_0{suffix}"
+            tmp_path.write_bytes(data)
+            effective_tier = batch_effective_parse_tier(req.tier, suffix)
+            source_context = None
+            if stype == "html":
+                from docvortex.document.contracts import HtmlSourceContext
+
+                source_context = HtmlSourceContext(
+                    source_uri=extracted.source_uri,
+                    local_resource_root=extracted.local_resource_root,
+                    transport_encoding=extracted.transport_encoding,
+                )
+            result = await parse_async(
+                str(tmp_path),
+                tier=effective_tier,
+                ocr_mode=req.ocr_mode,
+                image_analysis=image_analysis,
+                page_range=req.page_range or "",
+                source_context=source_context,
+                vlm_config=vlm_config,
+            )
+            if rec.status in {"canceled", "failed"}:
+                return
+            actual_metadata = MinerUMetadata.model_validate(result.middle_json.extensions.get("mineru"))
+            from .task_outputs import build_task_output
+
+            try:
+                artifact = await run_sync(build_task_output, result, req.output_formats, pathlib.Path(tmpdir) / "outputs_0")
+                if rec.status in {"canceled", "failed"}:
+                    return
+                rec.result_file_id = await run_sync(
+                    file_store.create_file_for_output_path,
+                    pathlib.Path(req.file_name).stem + artifact.suffix,
+                    artifact,
+                    job_id=rec.id,
+                    file_id=req.file_id,
+                )
+                if rec.status in {"canceled", "failed"}:
+                    file_store.discard_file_id(rec.result_file_id)
+                    return
+            except Exception as exc:
+                raise MineruError("result_packaging_failed", str(exc)) from exc
+
+            rec.page_range = _page_range_from_result_pages(result.pages)
+            rec.parse = FileParseInfo(
+                tier=actual_metadata.tier,
+                duration_ms=int((time.monotonic() - file_started) * 1000),
+                parser_version=__version__,
+            )
+            rec.status = "completed"
+        except Exception as exc:
+            if execution_store is not None and is_fatal_engine_error(exc):
+                execution_store.fail_engine(str(exc))
+                raise
+            if rec.status in {"canceled", "failed"}:
+                return
+            logger.exception(
+                "Parse-server job file failed: job_id=%s file=%r tier=%s page_range=%r",
+                rec.id,
+                req.file_name,
+                req.tier,
+                rec.page_range,
+            )
+            rec.status = "failed"
+            rec.error = (
+                ErrorDetail(code=exc.code, message=str(exc), param=exc.param)
+                if isinstance(exc, MineruError)
+                else ErrorDetail(code="parse_failed", message=str(exc))
+            )
+        finally:
+            rec.finished_at = execution_timestamp()
+
+
+async def submit_execution(
+    body: _ExecutionRequest,
+    request: Request,
+    file_store: FileStore,
+    execution_store: ExecutionStore,
+    *,
+    execution_id: str | None = None,
+) -> _ExecutionRecord:
+    """校验单文件执行请求并接入唯一并发队列，不再创建内部批次或按序号映射。"""
+    try:
+        body.page_range = normalize_page_range_input(body.page_range) or None
+    except MineruError as exc:
+        raise_api_error(400, code=exc.code, message=str(exc), param="files.0.page_range")
+    _require_model_preload_ready(request)
+    default_tier: Tier | None = request.app.state.default_tier
+    can_default_to_flash = _execution_can_default_to_flash(body)
+    native_document = _execution_requires_flash(body)
+    if native_document:
+        body.tier = "flash"
+    if body.tier is None and default_tier is None:
+        if can_default_to_flash:
+            body.tier = "flash"
+        else:
+            raise_api_error(
+                503,
+                code="quality_tier_unavailable",
+                message=(
+                    "No basic, standard, or advanced tier available in this server. "
+                    "Pass tier='flash' explicitly for flash parsing."
+                ),
+            )
+    else:
+        body.tier = body.tier or default_tier
+    runtime_options: dict[Tier, ParserRuntimeOptions] = request.app.state.tier_runtime_options
+    # 公开 runtime 表仅约束 PDF/图片；原生文档始终走独立 Flash 路径。
+    runtime = runtime_options_for_tier("flash") if native_document else runtime_options.get(body.tier)
+    if runtime is None and can_default_to_flash:
+        runtime = runtime_options_for_tier("flash")
+    if runtime is None:
+        raise_api_error(
+            400,
+            code="invalid_request",
+            message=f"Tier '{body.tier}' not available in this server",
+        )
+    _validate_execution_source_policy(body, allow_http_source=request.app.state.allow_http_source)
+    if execution_store._closing:
+        raise_api_error(503, code="server_shutting_down", message="Server is shutting down")
+    rec = execution_store.create(body, file_store, execution_id=execution_id)
+    rec.retention_held = True
+    url_timeout_val: int = request.app.state.url_timeout
+    allow_http_source_val: bool = request.app.state.allow_http_source
+    max_url_bytes_val: int = request.app.state.max_url_bytes
+    image_analysis_val: bool = request.app.state.image_analysis
+    vlm_config_val: VlmConfig = request.app.state.vlm_config
+
+    async def _bg_run() -> None:
+        """运行单文件内容，排队、资源租约和取消排空仍由执行存储管理。"""
+        await _run_execution(
+            rec,
+            file_store,
+            image_analysis=image_analysis_val,
+            url_timeout=url_timeout_val,
+            allow_http_source=allow_http_source_val,
+            max_url_bytes=max_url_bytes_val,
+            vlm_config=vlm_config_val,
+            execution_store=execution_store,
+        )
+
+    async def _bg_prepare() -> None:
+        """沿用来源配置准备 URL 输入，完整下载并校验后才进入解析队列。"""
+        await _prepare_execution_input(
+            rec,
+            file_store,
+            url_timeout=url_timeout_val,
+            allow_http_source=allow_http_source_val,
+            max_url_bytes=max_url_bytes_val,
+        )
+
+    try:
+        execution_store.start_task(rec, _bg_run, prepare=_bg_prepare if isinstance(body.source, _UrlSource) else None)
+    except BaseException:
+        file_store.release_inputs(rec.input_blobs)
+        execution_store._executions.pop(rec.id, None)
+        execution_store._jobs_created -= 1
+        raise
+    return rec
+
 
 
 __all__ = ["create_app", "main"]
