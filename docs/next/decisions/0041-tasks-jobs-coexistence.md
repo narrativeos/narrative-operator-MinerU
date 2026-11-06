@@ -91,7 +91,7 @@ Router 契约清单（upstream 必须暴露什么）：`GET /v1/health`（200 �
 `GET /v1/tiers`、`GET /v1/models`，以及作业面走 `POST /v1/parse/jobs` 时由 Router 翻译成
 `POST /v1/tasks`。当前 jobs 路由已通，Tasks 路由待 P2。
 
-### P1 Tasks 内核接入（约 2–3 天，改动最大）
+### P1 Tasks 内核接入（约 2–3 天，改动最大）——已开工，接缝已定位
 
 1. api-server 换成上游实现，`--tier`／tier 协商暂时保留 fork 语义。
 2. `/v1/parse/jobs*`、`/v1/uploads*`、`/v1/files*` 实现为 Tasks 之上的兼容路由，响应形状由
@@ -105,6 +105,35 @@ Router 契约清单（upstream 必须暴露什么）：`GET /v1/health`（200 �
 
 出口：这些模块全部恢复且全绿；新增一个 jobs↔tasks 进度一致性测试（同一个 job 在两个表面
 上轮询，`completed` / `total` / 页级字段逐项相等）；fork 用户文档里的 jobs 契约不变。
+
+#### P1 工作分解（P0 实测后补充）
+
+接缝只有一处。Tasks 侧 7 个模块都已可 import（`mineru/tasks/*`、`task_outputs`、
+`server_tiers`）；唯一断点是 `mineru/parser/task_backend.py` → `api_server.ExecutionStore`
+一族，6 个符号缺失：`ExecutionStore`、`_ExecutionRecord`、`_ExecutionRequest`、
+`_StoredSource`、`_UrlSource`、`submit_execution`。这个状态由
+`tests/unittest/test_tasks_kernel_seam.py` 钉住，补全后该测试自动转为要求 import 成功。
+
+切片（同一分支内提交，整块作为一个 PR 发布；中间提交不可发布，因为会出现两个状态机）：
+
+1. **内核落地**：从上游 `mineru/parser/api_server.py` 搬执行内核（`ExecutionStore` 788–1047、
+   `_ExecutionRecord` 760、`_ExecutionRequest`/`_StoredSource`/`_UrlSource` 266–305、
+   `_prepare_execution_input` 1099、`submit_execution` 1514），并给 FileStore 补
+   `reserve_file_id` / `discard_file_id` / `forget_file_id`（fork 这边叫
+   `create_upload`/`complete_upload`，命名不同需对齐）。完事后
+   `mineru/parser/task_backend.py` 可导入，`create_app` 挂 `TaskStore` +
+   `build_task_router`，`/v1/tasks` 端到端可用。
+2. **jobs 只读投影**：`/v1/parse/jobs*`、`/v1/uploads*`、`/v1/files*` 改为 `TaskStore` 上的
+   投影，字段映射照 P0 差异表；`DELETE` → cancel；`markdown→default` 映射；
+   `access_level`/`queued_ahead`/`model_status` 由投影补；旧 `JobStore` 从 api-server 摘下
+   （`mineru/queue` 继续留给 doclib，D1-b）。
+3. **fork 扩展回到 Tasks**：translate、11 种输出格式（layout_quality / zip /
+   markdown_source / layout_pdf_translated）、页级进度回调写进执行器、`--tier` 门控与
+   `server_tiers` 对齐。前置：先把 translate 与输出写入从 api_server.py 抽成独立模块，
+   否则它们会被内核搬迁一次性扫到（monitor 已按 D1-c 抽走，这里是剩下的两处）。
+4. **收口**：删 conftest 里 D1 的 skip／ignore；加 jobs↔tasks 进度一致性测试；监控队列
+   来切 `TaskStore`；`mineru-kit parse --remote-url` 复活；删
+   `test_tasks_kernel_seam.py`。
 
 ### P2 客户端与 Router（约 1–2 天）
 
