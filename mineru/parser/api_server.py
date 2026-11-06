@@ -38,7 +38,7 @@ from docvortex.assets import validate_image_sidecar_path
 from fastapi import APIRouter, Body, Depends, FastAPI, HTTPException, Path, Query, Request, Response, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.datastructures import State
 from starlette.middleware.cors import CORSMiddleware
@@ -54,16 +54,6 @@ from ..filetypes import (
 )
 from ..model.ocr.language import PUBLIC_OCR_LANGUAGES, validate_public_ocr_lang
 from ..model.runtime.lifecycle import models_warm, unload_idle_models
-from ..monitor import (
-    SnapshotCache,
-    SnapshotSources,
-    collect_gpu,
-    collect_services,
-    collect_snapshot,
-    model_status as _model_status,
-    normalize_queue_counts,
-    server_state,
-)
 from ..queue import QueueFullError, QueueStore, QueueTask, default_queue_db_path
 from ..types import SERVER_TIERS, TIERS_BY_SERVER_TIER, DeploymentTier, PageInfo, ServerTier, Tier, select_default_quality_tier
 from ..utils.async_utils import drain_future, run_sync
@@ -73,7 +63,7 @@ from ..utils.stdio import configure_standard_streams
 from ..version import __version__
 from . import parse_async
 from .base import ParseResult
-from .monitor_page import MONITOR_HTML
+from .monitor_routes import MonitorDeps, build_monitor_router
 from .page_range import (
     PAGE_RANGE_DESCRIPTION,
     normalize_page_range_input,
@@ -2982,85 +2972,28 @@ def create_app(
     application.include_router(_build_v1_router())
 
     # ── 内置监控页（fork 扩展，不进入 OpenAPI）───────────────────────
+    # 路由与 store 适配器在 mineru/parser/monitor_routes.py：上游没有 /monitor，单独放文件
+    # 可以让同步上游 api-server 时只冲突这一行（ADR-0041 D1-c）。
 
-    # 内置监控页与 CLI 监控页共用 mineru.monitor 的快照：采集与判定只有一套。
-    monitor_cache = SnapshotCache(MONITOR_SNAPSHOT_TTL_S)
-
-    @application.get("/monitor", include_in_schema=False)
-    async def _monitor_page() -> HTMLResponse:
-        """内置监控页；页面本身公开，数据接口沿用 api-key 鉴权。"""
-        return HTMLResponse(MONITOR_HTML)
-
-    @application.get("/monitor/state", include_in_schema=False)
-    async def _monitor_state(request: Request) -> dict[str, Any]:
-        """监控快照：模型暖机状态、队列计数、服务可达性与 GPU。
-
-        模型与队列的数取自**本进程**（JobStore 与生命周期），服务与 GPU 用只读探测；
-        响应里既有的契约字段由 :func:`server_state` 从快照折算，其余段落原样附上。
-        """
-        job_store: JobStore = request.app.state.job_store
-        tiers: list[TierInfoData] = request.app.state.tiers
-
-        def build() -> dict[str, Any]:
-            counts = normalize_queue_counts(job_store.monitor_counts())
-
-            def models() -> dict[str, Any]:
-                warm = models_warm()
-                return {
-                    "status": _model_status(running=counts["running"], warm=warm),
-                    "warm": warm,
-                    "idle_ttl_s": _model_idle_ttl_s,
-                    "source": "process",
-                }
-
-            return collect_snapshot(
-                sources=SnapshotSources(
-                    services=lambda: collect_services(timeout=MONITOR_PROBE_TIMEOUT_S),
-                    api=lambda: {
-                        "source": "api",
-                        "port": request.url.port,
-                        "version": __version__,
-                        "features": {
-                            "sources": _parse_sources_for_server(allow_local_source=request.app.state.allow_local_source),
-                            "output_formats": list(_LOCAL_PARSE_OUTPUT_FORMATS),
-                        },
-                        "tiers": [item["id"] for item in tiers],
-                    },
-                    # 任务列表页面自己读 /v1/parse/jobs；这里只给计数，不再读一遍 SQLite。
-                    queue=lambda: {
-                        "path": job_store.db_path,
-                        "exists": True,
-                        "source": "job_store",
-                        "counts": counts,
-                        "recent": [],
-                    },
-                    gpu=lambda: collect_gpu(timeout=MONITOR_GPU_TIMEOUT_S),
-                    models=models,
-                )
+    application.include_router(
+        build_monitor_router(
+            MonitorDeps(
+                store=lambda request: request.app.state.job_store,
+                warm=lambda: models_warm(),
+                unload_idle=lambda: unload_idle_models(),
+                fail=_raise_api_error,
+                tier_ids=[item["id"] for item in _tiers],
+                feature_sources=_parse_sources_for_server(allow_local_source=allow_local_source),
+                output_formats=list(_LOCAL_PARSE_OUTPUT_FORMATS),
+                version=__version__,
+                model_idle_ttl_s=_model_idle_ttl_s,
+                snapshot_ttl_s=MONITOR_SNAPSHOT_TTL_S,
+                probe_timeout_s=MONITOR_PROBE_TIMEOUT_S,
+                gpu_timeout_s=MONITOR_GPU_TIMEOUT_S,
             )
-
-        snapshot = await run_sync(monitor_cache.get, build)
-        # 手动卸载后快照里的模型状态已失效，下一次轮询重新采集。
-        monitor_cache.invalidate()
-        return server_state(
-            snapshot,
-            version=__version__,
-            tiers=[item["id"] for item in tiers],
-            max_concurrent_jobs=job_store.concurrency,
         )
+    )
 
-    @application.post("/monitor/unload", include_in_schema=False)
-    async def _monitor_unload(request: Request) -> dict[str, int]:
-        """手动触发一次空闲卸载；有任务在飞或排队时返回 409。"""
-        job_store: JobStore = request.app.state.job_store
-        if not job_store.is_idle():
-            _raise_api_error(
-                409,
-                error_type="invalid_request_error",
-                code="jobs_active",
-                message="Parse jobs are still running or queued",
-            )
-        return await run_sync(unload_idle_models)
 
     return application
 

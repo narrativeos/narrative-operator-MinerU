@@ -6,8 +6,8 @@
 
 本文件是 ADR-0039 D1 的落地方案，不改变当前行为；接受后按阶段执行，每阶段一个 PR。
 
-其中两项已先定：D1-a（jobs 轮询长期保留，作为 `TaskStore` 只读投影）、D1-b（D2 分开一轮）；
-剩下的待决项与整体方案接受一起定。
+三项子决策已先定：D1-a（jobs 轮询长期保留，作为 `TaskStore` 只读投影）、D1-b（D2 分开一轮）、
+D1-c（fork 独有表面独立且移出冲突热点文件，已实现）。整体方案接受后即可开工 P0。
 
 ## 背景：当前树里的实际形状
 
@@ -135,9 +135,23 @@ fork api-server 的公开面：`/v1/health`、`/v1/models`、`/v1/models/{model}
 
 D1 不动 doclib。状态机与队列归属分两轮改，否则回归面翻倍；对应 backlog D-14。
 
+### D1-c fork 独有表面保持独立，并仍出冲突热点文件
+
+结论：**表面独立不够，代码住在哪个文件才决定同步冲突量。**
+
+- `/monitor`、`/monitor/state`、`/monitor/unload` 确为 fork 独有（上游 `mineru/` 内
+  `"/monitor` 命中 0 个文件）。已抽到 `mineru/parser/monitor_routes.py`，`create_app` 只剩
+  一行 `include_router(build_monitor_router(...))`；上游重写 api-server 时这里不再跟着冲突。
+- store 耦合通过 `MonitorDeps` 显式注入（`MonitorStore` 协议 + 一组启动期算好的值），而不是
+  在路由里读 `app.state`。D1 换 Tasks 内核时只换 `MonitorStore` 适配器，路由与响应契约不动。
+- `/v1/usage` **不**是 fork 独有：两边 `class UsageResponse` 逐字段一致，上游也有该路由。
+  直接跟着上游形状，不维护平行版本。
+- 监控的采集与判定仍然只有 `mineru.monitor` 一套（ADR-0036）；D1 P1 只需在那里加一个
+  TaskStore 计数适配器，状态词表已有一处定义与现有测试钉住。
+
 ## 待决问题
 
-1. `/v1/usage`、`/monitor` 这类 fork 独有表面：并入 Tasks 语义，还是保持独立表面。
+无。整体方案接受后即可开工 P0；D1-a／D1-b／D1-c 已定，其中 D1-c 的抽文件已实现。
 
 ## 后果
 
