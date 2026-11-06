@@ -234,7 +234,36 @@ D1 不动 doclib。状态机与队列归属分两轮改，否则回归面翻倍�
 
 ## 待决问题
 
-无。整体方案接受后即可开工 P0；D1-a／D1-b／D1-c 已定，其中 D1-c 的抽文件已实现。
+### D1-d 翻转会让 jobs 丢掉三项 fork 现有保证（P1 翻转的阻断项）
+
+前置切片（内核落地、fork 执行期扩展、只读投影、写方向映射）都已进分支并全绿。真要把
+api-server 翻到 Tasks 内核时，实测发现 fork 的 jobs 比上游 Tasks 多三项**对外可见**的保证，
+上游都没有对应物。这三项都不是实现细节，静默丢掉等于改语义，必须先定。
+
+| 保证 | fork 现状 | 上游 Tasks | 代码位置 |
+| --- | --- | --- | --- |
+| 记录跨重启可查 | 队列 DB 是唯一事实源；重启时 running → `failed(server_restarted)`，pending 等 `resume_pending` 重新入队，旧 job 仍然查得到 | 内存 `TaskStore` + 临时目录，重启后 task/job ID 直接 404 | `JobStore._recover_interrupted` / `resume_pending` |
+| 排队准入 429 | `max_pending=100`，超了返回 `429 queue_full`（`rate_limit_error`） | 只有并发信号量，没有待排上限，也就没有这条错误路径 | `JobStore.__init__` / `create` |
+| 排队可见性 | `queued_ahead`（queued 状态下为整数）+ 监控页的 `queue{pending,running}` | 无队列概念，`queued_ahead` 恒为 null | `JobStore.build_response` |
+
+监控页的 `queue` 计数可以改读 `TaskStore`（仍然单一来源，ADR-0036 不变），这条不阻塞。
+阻塞的是前两条：一个改「重启后还查不查得到」，一个改「过载时报不报错」。
+
+三个选项：
+
+- **A 接受上游语义**：jobs 变内存态，ID 不跨重启，没有 429，`queued_ahead` 恒 null。
+  最贴近上游、冲突面最小，但要改 fork 的用户文档，且丢掉过载准入。
+- **B 给 TaskStore 加只读 journal（推荐）**：新文件 `mineru/tasks/journal.py`，在
+  create／取消／终态时镜像到同一份 SQLite，启动时把重启前 running 的记录标成
+  `failed(server_restarted)` 供查询；准入上限也留在 journal 层。语义保住，代价是多一个
+  fork 独有文件，以及 pending 重排（恢复即入队）不复现——恢复出来的是「已中断」的记录，
+  不是续跑。因为它是**新文件而不是改上游文件**，同步冲突面仍然很小。
+- **C 只做记录保留**：journal 只保留记录不做准入，429 与 `queued_ahead` 按 A 处理。
+
+推荐 B：它把 fork 的两条保证留在一个上游没有的新文件里，既不改上游 contract，也不在
+`api_server.py` 这种冲突热点里长驻留。C 是折中，A 只适合我们愿意正式宣布「解析作业不再
+跨重启」。
+
 
 ## 后果
 
