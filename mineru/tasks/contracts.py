@@ -29,11 +29,21 @@ class ErrorResponse(BaseModel):
     error: ErrorDetail
 
 
+class TaskPagesProgress(BaseModel):
+    """fork 扩展（ADR-0041 D1-a）：页级进度，执行层写入、jobs 与 tasks 两面共同投影。"""
+
+    model_config = _PYDANTIC_CONFIG
+    current_page: int = 0
+    total_pages: int = 0
+    stage: str = ""
+
+
 class TaskProgress(BaseModel):
     model_config = _PYDANTIC_CONFIG
     completed: int = 0
     failed: int = 0
     total: int = 0
+    pages: TaskPagesProgress | None = None
 
 
 class FileParseInfo(BaseModel):
@@ -208,6 +218,7 @@ __all__ = [
     "ErrorDetail",
     "ErrorResponse",
     "TaskProgress",
+    "TaskPagesProgress",
     "FileParseInfo",
     "TaskFileIdentity",
     "TaskFileInput",

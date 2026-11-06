@@ -82,6 +82,7 @@ from .tier import (
 from ..integrations.docvortex import MinerUMetadata
 from ..model.vlm.errors import is_fatal_engine_error
 from ..task_types import TaskFileState, TaskOutputFormat
+from ..tasks.contracts import TaskPagesProgress, TaskProgress
 from ..tasks.errors import raise_api_error
 from ..tasks.execution import TaskExecution, TaskInputMetadata, execution_timestamp, new_execution_id
 from .jobs_contracts import OutputFileRef, OutputFiles
@@ -3335,6 +3336,11 @@ class _ExecutionRequest(BaseModel):
     tier: Tier | None = None
     ocr_mode: Literal["auto", "txt", "ocr"] = "auto"
     output_formats: list[TaskOutputFormat] = Field(default_factory=lambda: ["default"])
+    # fork 扩展：翻译参数，只在内核执行阶段消费；连接参数仍取服务端配置。
+    translate: TranslateRequest | None = None
+    # fork 扩展：jobs 词汇的额外产物（markdown / middle_json / zip / layout_pdf ...）。
+    # 不改上游 TaskOutputFormat 的取值域；这些格式由 collect_outputs 另行落盘。
+    artifact_formats: list[str] = Field(default_factory=list)
 
 
 def _get_execution_store(request: Request) -> ExecutionStore:
@@ -3373,6 +3379,9 @@ class _ExecutionRecord:
     result_file_id: str | None = None
     retention_held: bool = False
     retention_epoch: float | None = None
+    # fork 扩展（ADR-0041 D1-a）：页级进度与 jobs 专属产物，由内核写入、投影读取。
+    progress: TaskProgress | None = None
+    output_files: OutputFiles | None = None
 
 
 def _discard_unfinished_output(rec: _ExecutionRecord) -> None:
@@ -3767,6 +3776,35 @@ def _kernel_error_detail(exc: Exception) -> ErrorDetail:
     return ErrorDetail(type="engine_error", code="parse_failed", message=str(exc))
 
 
+def _kernel_page_progress(rec: _ExecutionRecord) -> Callable[[int, int, str], None]:
+    """页级进度回调：写入执行记录，由 tasks 详情与 jobs 投影共同读取（ADR-0041 D1-a）。"""
+
+    def _report(current_page: int, total_pages: int, stage: str) -> None:
+        rec.progress = TaskProgress(
+            completed=0,
+            failed=0,
+            total=1,
+            pages=TaskPagesProgress(current_page=current_page, total_pages=total_pages, stage=stage),
+        )
+
+    return _report
+
+
+def _set_kernel_stage(rec: _ExecutionRecord, stage: str) -> None:
+    """阶段切换（如 translating）保留已知页数，只改 stage。"""
+    pages = rec.progress.pages if rec.progress is not None else None
+    rec.progress = TaskProgress(
+        completed=0,
+        failed=0,
+        total=1,
+        pages=TaskPagesProgress(
+            current_page=pages.current_page if pages else 0,
+            total_pages=pages.total_pages if pages else 0,
+            stage=stage,
+        ),
+    )
+
+
 async def _run_execution(
     rec: _ExecutionRecord,
     file_store: FileStore,
@@ -3803,6 +3841,9 @@ async def _run_execution(
                 )
             )
             data = extracted.data
+            # fork 扩展：jobs 词汇的产物走 collect_outputs；上游 output_formats
+            # （default/docx/html/latex）继续走单一结果产物通道。
+            fork_output_formats = list(req.artifact_formats)
             if prepared is None and isinstance(req.source, _UrlSource):
                 _validate_url_input(rec, extracted)
             suffix = pathlib.Path(req.file_name).suffix
@@ -3834,10 +3875,40 @@ async def _run_execution(
                 page_range=req.page_range or "",
                 source_context=source_context,
                 vlm_config=vlm_config,
+                progress_callback=_kernel_page_progress(rec),
             )
             if rec.status in {"canceled", "failed"}:
                 return
-            actual_metadata = MinerUMetadata.model_validate(result.middle_json.extensions.get("mineru"))
+            # 校验解析结果确实带 mineru 扩展元数据（内核产物的前置条件）。
+            MinerUMetadata.model_validate(result.middle_json.extensions.get("mineru"))
+            # fork 扩展：翻译阶段与 jobs 专属产物。内容基准切到译文，原结果保留给
+            # markdown_source 与原文版面 PDF；失败语义与 jobs 路径一致。
+            content_result = result
+            if req.translate is not None:
+                _set_kernel_stage(rec, "translating")
+                try:
+                    content_result = await _translate_parse_result(result, req.translate)
+                except ValueError as exc:
+                    raise MineruError("invalid_request", str(exc), "translate") from None
+            if fork_output_formats:
+                rec.output_files = await collect_outputs(
+                    result=result,
+                    content_result=content_result,
+                    translate_requested=req.translate is not None,
+                    output_formats=fork_output_formats,
+                    name=pathlib.Path(req.file_name).name,
+                    job_id=rec.id,
+                    source_bytes=data,
+                    suffix=suffix,
+                    page_range=req.page_range or "",
+                    deps=OutputDeps(
+                        store=file_store,
+                        render_layout_pdf=_render_layout_pdf_bytes,
+                        render_translated_layout_pdf=_render_translated_layout_pdf_bytes,
+                        compute_layout_quality=_compute_layout_quality,
+                        build_zip=_build_self_contained_zip_output,
+                    ),
+                )
             from .task_outputs import build_task_output
 
             try:
