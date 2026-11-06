@@ -6,6 +6,9 @@
 
 本文件是 ADR-0039 D1 的落地方案，不改变当前行为；接受后按阶段执行，每阶段一个 PR。
 
+其中两项已先定：D1-a（jobs 轮询长期保留，作为 `TaskStore` 只读投影）、D1-b（D2 分开一轮）；
+剩下的待决项与整体方案接受一起定。
+
 ## 背景：当前树里的实际形状
 
 合并后同时存在两套异步解析实现，只有一套接线：
@@ -32,7 +35,7 @@ fork api-server 的公开面：`/v1/health`、`/v1/models`、`/v1/models/{model}
 
 ## 决策（待接受）
 
-**采用上游 Tasks 作为唯一内核，把 jobs 做成同进程之上的薄兼容层。**
+**采用上游 Tasks 作为唯一内核，把 jobs 做成同一状态机之上的只读投影，并长期保留（D1-a）。**
 
 - 状态机只有一份：`TaskStore` 承担异步任务生命周期；`/v1/parse/jobs*` 只做请求与响应的
   形状转换，不维护第二套记录、第二套存储、第二套配额。
@@ -63,15 +66,20 @@ fork api-server 的公开面：`/v1/health`、`/v1/models`、`/v1/models/{model}
 2. `/v1/parse/jobs*`、`/v1/uploads*`、`/v1/files*` 实现为 Tasks 之上的兼容路由，响应形状由
    P0 快照测试守住。
 3. 监控快照与 `mineru-kit monitor` 的队列来源切到 `TaskStore`。
-4. 逐模块删除 `conftest.py` 里 D1 的 skip／ignore 条目：`test_task_*`（7）、`test_v1_router`、
+4. 给 `TaskProgress` 加可选 `pages` 块（`current_page` / `total_pages` / `stage`），页级进度由
+   执行层写入 `TaskStore`；jobs 的 `FileProgress` 与 `/v1/tasks` 都从这一份投影（D1-a）。
+5. 逐模块删除 `conftest.py` 里 D1 的 skip／ignore 条目：`test_task_*`（7）、`test_v1_router`、
    `test_file_parse`、`test_parse_result_assets`、`test_resource_retention`、`test_pdf_page_id`、
    `test_parser_api_status`、`test_api_offline_docs`、`test_api_server_logging`。
 
-出口：这些模块全部恢复且全绿；fork 用户文档里的 jobs 契约不变。
+出口：这些模块全部恢复且全绿；新增一个 jobs↔tasks 进度一致性测试（同一个 job 在两个表面
+上轮询，`completed` / `total` / 页级字段逐项相等）；fork 用户文档里的 jobs 契约不变。
 
 ### P2 客户端与 Router（约 1–2 天）
 
-1. `mineru/parser/api_client.py` 收敛为单一路径（Tasks），关闭 D4 缺口。
+1. `mineru/parser/api_client.py` 以 Tasks 为主路径，并保留 jobs 轮询后端；选路由
+   `/v1/health` 的显式能力声明决定（例如 `features.async_api: ["tasks", "jobs"]`），
+   不允许靠 404 猜。这是 D1-a 把 jobs 定为长期表面的直接推论，不再是过渡垫片。D4 关闭。
 2. Router 按 P0 契约清单接入 fork api-server：`setup.sh router` 能真实完成一次解析。
 3. 删除 `test_router_*`（5）与 `test_v1_router` 的 ignore 条目。
 
@@ -95,21 +103,44 @@ fork api-server 的公开面：`/v1/health`、`/v1/models`、`/v1/models/{model}
 | 风险 | 对策 |
 |---|---|
 | 状态机语义差异被静默接受 | P0 快照测试先行；差异表进 PR 描述 |
-| jobs 与 tasks 两套记录被同时写入 | 兼容层只读／写 `TaskStore`，代码审查检查点：不新增 store 字段 |
+| jobs 兼容层被误当成内核，长出第二套进度 | D1-a 定为长期只读投影；新增两个表面的进度一致性测试 |
 | 监控出现第二个队列来源 | 只允许 `TaskStore` 一个来源，`test_monitor_snapshot` 的既有断言继续钉住 |
 | Doclib 与 api-server 共享队列的假设被打断 | D1 不动 doclib；两条链路的队列归属在 D2 一起收 |
 | Router 契约猜错导致再次断裂 | P0 出契约清单并有测试，P2 才动 Router |
 | 一次性改动过大无法回滚 | 每阶段一个 PR；P1 出问题可整体 revert 到 fork api-server |
 
+## 已定
+
+### D1-a jobs 轮询长期保留，作为 TaskStore 的投影
+
+下游需要靠 job 进度做调度，因此 `/v1/parse/jobs*` 不是过渡层，**长期保留**。长期不等于
+双内核：它只能读 `TaskStore`，不得维护第二套计数器或第二套生命周期。
+
+进度字段已核对，投影代价极低：
+
+- 上游 `mineru/tasks/contracts.py::TaskProgress` 与 fork `JobProgress` 字段完全一致
+  （`completed` / `failed` / `total`），jobs 响应直接 1:1 投影，字段名不变。
+- fork 独有的页级进度 `FileProgress`（`current_page` / `total_pages` / `stage`）上游契约里没有
+  对应项。处理方式：给 `TaskProgress` 加可选的 `pages` 块，由执行层写入 `TaskStore`，jobs
+  表面再投影回 `FileProgress`。这样进度只有一个来源，`/v1/tasks` 与 `/v1/parse/jobs` 读同一份。
+- 轮询频率由下游自定；不引入 SSE / WebSocket。将来若要推送，仍然在同一份状态上挂，不另建计数。
+
+为什么不选其他方式：
+
+- 只留 `/v1/tasks` 让下游迁移——否，下游要稳定的进度面。
+- jobs 自己维护进度计数——否，与 TaskStore 必然漂移，且监控会出现两个队列来源（ADR-0036）。
+- 推送式进度——延后；需要先定断线语义，不是 D1 的前提。
+
+### D1-b D2（doclib 队列切换）单独一轮
+
+D1 不动 doclib。状态机与队列归属分两轮改，否则回归面翻倍；对应 backlog D-14。
+
 ## 待决问题
 
-1. jobs 兼容层的存活周期：一个上游同步周期，还是长期保留？决定 SDK 是否继续提供 jobs 轮询。
-2. doclib 的 `parse_queue_svc`／`parse_execution_svc`（D2）是否与 D1 同轮：建议分开，否则
-   状态机与队列归属同时改，回归面翻倍。
-3. `/v1/usage`、`/monitor` 这类 fork 独有表面：并入 Tasks 语义，还是保持独立表面。
+1. `/v1/usage`、`/monitor` 这类 fork 独有表面：并入 Tasks 语义，还是保持独立表面。
 
 ## 后果
 
 - 上游同步方向重新一致：Router、客户端、doclib 与 api-server 说同一种异步协议。
-- fork 的 jobs 用户面在一段周期内保持不变，代价是维护一个只读映射层。
+- jobs 表面长期保留（D1-a），但只是一个只读投影；进度只有 `TaskStore` 一个来源。
 - `mineru/queue` 的职责收窄到 doclib 与批处理，D2 收口时再决定是否退役。
