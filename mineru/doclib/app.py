@@ -19,7 +19,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from loguru import logger as loguru_logger
 
-from ..config import Config, LogConfig, _mineru_home, config, get_config_source
+from ..config import Config, LogConfig, _mineru_home, get_config, get_config_source
 from ..errors import MineruError, error_response, http_status_for
 from ..queue import RUNNING, default_queue_db_path
 from ..utils.logger import configure_global_log_level
@@ -657,7 +657,7 @@ def _remove_owned_uds_path(uds_path: str, expected_identity: tuple[int, int]) ->
 
 
 def _resolve_log_level(log_cfg: LogConfig) -> int:
-    level = log_cfg.level or config.log.level
+    level = log_cfg.level or get_config().log.level
     return getattr(logging, level.upper(), logging.INFO)
 
 

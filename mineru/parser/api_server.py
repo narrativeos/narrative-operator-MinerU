@@ -44,7 +44,7 @@ from starlette.datastructures import State
 from starlette.middleware.cors import CORSMiddleware
 
 from ..config import VlmConfig
-from ..config import config as mineru_config
+from ..config import get_config
 from ..errors import MineruError
 from ..filetypes import (
     PARSEABLE_EXTENSIONS,
@@ -67,7 +67,7 @@ from ..monitor import (
 from ..queue import QueueFullError, QueueStore, QueueTask, default_queue_db_path
 from ..types import SERVER_TIERS, TIERS_BY_SERVER_TIER, DeploymentTier, PageInfo, ServerTier, Tier, select_default_quality_tier
 from ..utils.async_utils import drain_future, run_sync
-from ..model.vlm.async_runtime import RuntimeOwner, runtime_owner
+from ..model.runtime.ownership import RuntimeOwner, runtime_owner
 from ..utils.logger import configure_global_log_level
 from ..utils.stdio import configure_standard_streams
 from ..version import __version__
@@ -1079,7 +1079,7 @@ async def _translate_parse_result(result: ParseResult, translate: TranslateReque
     """
     from ..translate import TranslationCache, aio_translate_middle_json
 
-    translate_config = mineru_config.translate.model_copy(update={"lang_in": translate.lang_in, "lang_out": translate.lang_out})
+    translate_config = get_config().translate.model_copy(update={"lang_in": translate.lang_in, "lang_out": translate.lang_out})
     translate_config.require_credentials()
     cache = TranslationCache(translate_config.resolved_cache_path)
     translation = await aio_translate_middle_json(result.middle_json, translate_config, cache=cache)
@@ -2339,7 +2339,7 @@ async def create_job(
     # fork 扩展：请求翻译时提前校验服务端 translate 凭据，缺失时在建任务前返回 400。
     if body.translate is not None:
         try:
-            mineru_config.translate.model_copy(
+            get_config().translate.model_copy(
                 update={"lang_in": body.translate.lang_in, "lang_out": body.translate.lang_out}
             ).require_credentials()
         except ValueError as exc:
@@ -2510,13 +2510,19 @@ def _build_v1_router() -> APIRouter:
 
 
 def _normalize_server_tier(tier: str | None) -> ServerTier:
-    """规范化 API server 的单个启动能力档位。"""
+    """规范化 API server 的单个启动能力档位。
+
+    上游 CLI 允许 `auto`（按硬件推荐档位）。本 fork 的 API server 不做硬件推断，`auto` 归一
+    为产品默认上限，其余取值与 `SERVER_TIERS` 一致。
+    """
     if tier is not None and not isinstance(tier, str):
-        raise ValueError("Server tier must be a single value: flash, basic, or standard")
+        raise ValueError("Server tier must be a single value: auto, flash, basic, standard, or advanced")
     normalized = (tier or _DEFAULT_API_SERVER_TIER).strip().lower()
+    if normalized == "auto":
+        return _DEFAULT_API_SERVER_TIER
     if normalized in SERVER_TIERS:
         return normalized  # type: ignore[return-value]
-    supported = ", ".join(SERVER_TIERS)
+    supported = ", ".join(("auto", *SERVER_TIERS))
     raise ValueError(f"Unsupported server tier '{tier}'. Supported server tiers: {supported}")
 
 
@@ -2588,7 +2594,7 @@ def _preflight_tier_dependencies(tier: ServerTier, vlm_config: VlmConfig | None 
     """远程 VLM 仅预检本地 Hybrid 依赖，避免要求安装本地 VLM serving 引擎。"""
     if tier == "flash":
         return
-    settings = vlm_config if vlm_config is not None else mineru_config.model.vlm
+    settings = vlm_config if vlm_config is not None else get_config().model.vlm
     if tier == "standard":
         settings.validate_environment()
     try:
@@ -2789,10 +2795,8 @@ def create_app(
     server_tiers = _request_tiers_for_server_tier(tier, no_flash=no_flash, no_advanced=no_advanced)
     tier_runtime_options = _runtime_options_for_server_tiers(server_tiers)
     default_tier = select_default_quality_tier(tier_runtime_options)
-    startup_runtime = runtime_options_for_tier(tier)
-    backend = startup_runtime.backend
     effort = effort_for_tier(tier)
-    vlm_config = (vlm_config if vlm_config is not None else mineru_config.model.vlm).model_copy(deep=True)
+    vlm_config = (vlm_config if vlm_config is not None else get_config().model.vlm).model_copy(deep=True)
     _preflight_tier_dependencies(tier, vlm_config)
     _api_key: str | None = api_key or None
     _upload_dir = pathlib.Path(upload_dir) if upload_dir else pathlib.Path(tempfile.mkdtemp(prefix="mineru_"))
@@ -2817,7 +2821,6 @@ def create_app(
         application.state.tier = tier
         application.state.default_tier = default_tier
         application.state.flash_enabled = not no_flash
-        application.state.backend = backend
         application.state.tier_runtime_options = tier_runtime_options
         application.state.model_ids = _model_ids
         application.state.tiers = _tiers
@@ -2895,7 +2898,6 @@ def create_app(
     application.state.tier = tier
     application.state.default_tier = default_tier
     application.state.flash_enabled = not no_flash
-    application.state.backend = backend
     application.state.tier_runtime_options = tier_runtime_options
     application.state.model_ids = _model_ids
     application.state.tiers = _tiers
@@ -3254,7 +3256,7 @@ def main(
         }
         vlm_settings = VlmConfig.model_validate(
             {
-                **mineru_config.model.vlm.model_dump(),
+                **get_config().model.vlm.model_dump(),
                 **{key: value for key, value in vlm_overrides.items() if value is not None},
             }
         )

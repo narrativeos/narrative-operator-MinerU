@@ -4,25 +4,27 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import os
 import socket
 import subprocess
 import sys
 import tempfile
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, cast
+from urllib.parse import urlsplit
 
 import httpx
 from loguru import logger
 
 from ...model.runtime.device import get_device
 from ...parser.process_control import ManagedProcessControl
-from ...types import SERVER_TIERS, ServerTier, Tier
+from ...types import SERVER_TIERS, TIERS, ServerTier, Tier
 from ...utils.stdio import utf8_subprocess_env
+from ...utils.retention import resolve_retention_seconds
 
 DEFAULT_WORKER_REFRESH_INTERVAL_SECONDS = 2.0
 DEFAULT_WORKER_STARTUP_TIMEOUT_SECONDS = 300.0
@@ -30,11 +32,38 @@ DEFAULT_WORKER_SHUTDOWN_TIMEOUT_SECONDS = 10.0
 
 
 def normalize_base_url(url: str) -> str:
-    """规范化 upstream base URL 并拒绝空地址。"""
-    normalized = str(url).strip().rstrip("/")
-    if not normalized:
-        raise ValueError("Router upstream URL must not be empty")
-    return normalized
+    """统一校验并规范化 HTTP base URL，保留路径前缀且禁止凭证、查询和片段。"""
+    normalized = url.strip()
+    try:
+        parts = urlsplit(normalized)
+        parsed = httpx.URL(normalized)
+        valid = (
+            parsed.scheme in {"http", "https"}
+            and bool(parsed.host)
+            and parts.username is None
+            and parts.password is None
+            and "?" not in normalized
+            and "#" not in normalized
+            and not any(char.isspace() or ord(char) < 32 for char in normalized)
+            and "\\" not in normalized
+        )
+    except (ValueError, httpx.InvalidURL):
+        valid = False
+    if not valid:
+        raise ValueError("Upstream must be an HTTP(S) base URL without credentials, query, or fragment")
+    return str(parsed).rstrip("/")
+
+
+def _read_tier_metadata(payload: Any) -> dict[Tier, dict[str, Any]]:
+    """在发布探测结果前校验全部 tier，拒绝未知 ID 和畸形条目，保留合法附加元数据。"""
+    if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
+        raise ValueError("Invalid upstream tiers response: expected a data array")
+    metadata: dict[Tier, dict[str, Any]] = {}
+    for item in payload["data"]:
+        if not isinstance(item, dict) or item.get("id") not in TIERS:
+            raise ValueError("Invalid upstream tiers response: unsupported tier ID")
+        metadata[cast(Tier, item["id"])] = dict(item)
+    return metadata
 
 
 def worker_connect_host(bind_host: str) -> str:
@@ -134,10 +163,15 @@ class RouterSettings:
     worker_tier: ServerTier = "standard"
     worker_concurrency: int = 1
     preload_models: bool = False
+    retention_seconds: int | None = None
     worker_refresh_interval_seconds: float = DEFAULT_WORKER_REFRESH_INTERVAL_SECONDS
+    admin_api_key: str | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         """校验 worker tier、并发数和刷新间隔。"""
+        object.__setattr__(self, "retention_seconds", resolve_retention_seconds(self.retention_seconds))
+        object.__setattr__(self, "upstream_urls", tuple(dict.fromkeys(normalize_base_url(url) for url in self.upstream_urls)))
+        object.__setattr__(self, "admin_api_key", (self.admin_api_key or "").strip() or None)
         if self.worker_tier not in SERVER_TIERS:
             raise ValueError(f"Unsupported worker tier: {self.worker_tier}")
         if self.worker_concurrency <= 0:
@@ -163,16 +197,22 @@ class RouterSettings:
             worker_tier=cast(ServerTier, tier),
             worker_concurrency=int(os.getenv("MINERU_ROUTER_WORKER_CONCURRENCY", "1")),
             preload_models=os.getenv("MINERU_ROUTER_PRELOAD_MODELS", "0").lower() in {"1", "true", "yes"},
+            admin_api_key=os.getenv("MINERU_ROUTER_ADMIN_API_KEY"),
         )
 
     def apply_to_env(self) -> None:
         """把 Router 配置写入 reload 子进程可读取的环境变量。"""
+        os.environ["MINERU_API_RETENTION_SECONDS"] = str(self.retention_seconds)
         os.environ["MINERU_ROUTER_UPSTREAM_URLS_JSON"] = json.dumps(list(self.upstream_urls))
         os.environ["MINERU_ROUTER_LOCAL_GPUS"] = self.local_gpus
         os.environ["MINERU_ROUTER_WORKER_HOST"] = self.worker_host
         os.environ["MINERU_ROUTER_WORKER_TIER"] = self.worker_tier
         os.environ["MINERU_ROUTER_WORKER_CONCURRENCY"] = str(self.worker_concurrency)
         os.environ["MINERU_ROUTER_PRELOAD_MODELS"] = "1" if self.preload_models else "0"
+        if self.admin_api_key:
+            os.environ["MINERU_ROUTER_ADMIN_API_KEY"] = self.admin_api_key
+        else:
+            os.environ.pop("MINERU_ROUTER_ADMIN_API_KEY", None)
 
 
 @dataclass
@@ -205,6 +245,8 @@ class ManagedLocalWorker:
             self.settings.worker_tier,
             "--concurrency",
             str(self.settings.worker_concurrency),
+            "--retention-seconds",
+            str(self.settings.retention_seconds),
             "--log-level",
             "warning",
             *(["--preload-models"] if self.settings.preload_models else []),
@@ -312,15 +354,56 @@ class WorkerState:
     max_concurrent_jobs: int = 1
     last_error: str | None = None
     generation: int = 0
+    restart_requested: bool = False
+    restart_failures: int = 0
+    retry_at: float = 0.0
+    refresh_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    state: Literal["active", "draining"] = "active"
+    active_requests: int = 0
 
     @property
     def tiers(self) -> set[Tier]:
         """返回当前 generation 保留的 tier 标识集合。"""
         return set(self.tier_metadata)
 
+    def acquire_request(self) -> WorkerRequest:
+        """在首次网络等待前保护节点，普通请求及流式响应结束后归还引用。"""
+        self.active_requests += 1
+        return WorkerRequest(self)
+
+
+@dataclass
+class WorkerRequest:
+    """持有一个请求期间的节点引用，与执行预占和结果租约分别计数。"""
+
+    worker: WorkerState
+    released: bool = False
+
+    def release(self) -> None:
+        """幂等释放请求引用，取消或响应失败也不能遗留 draining 阻塞。"""
+        if not self.released:
+            self.released = True
+            self.worker.active_requests -= 1
+
+
+@dataclass
+class JobReservation:
+    """持有特定 worker generation 的一次提交预占，释放操作保持幂等。"""
+
+    worker: WorkerState
+    generation: int
+    released: bool = False
+
+    def release(self) -> None:
+        """仅归还所属 generation 的名额，避免迟到清理影响 replacement。"""
+        if not self.released:
+            self.released = True
+            if self.worker.generation == self.generation:
+                self.worker.active_jobs = max(0, self.worker.active_jobs - 1)
+
 
 class WorkerPool:
-    """维护 Router worker 集合并按能力、负载和 affinity 选择目标。"""
+    """维护 Router worker 集合，按能力、负载与独立轮询分配请求。"""
 
     def __init__(
         self,
@@ -334,19 +417,18 @@ class WorkerPool:
         self.client = httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=10.0), transport=transport)
         self._on_local_worker_replaced = on_local_worker_replaced
         self._workers: dict[str, WorkerState] = {}
+        self._remote_urls: dict[str, WorkerState] = {}
+        self._next_remote_id = 1
         self._monitor_task: asyncio.Task[None] | None = None
         self._built = False
+        self._selection_cursors: dict[str, str] = {}
 
     def _build_workers(self) -> None:
         """在 lifespan 启动阶段解析设备并创建 remote/local worker 状态。"""
         if self._built:
             return
-        for index, url in enumerate(
-            dict.fromkeys(normalize_base_url(item) for item in self.settings.upstream_urls),
-            start=1,
-        ):
-            worker_id = f"remote-{index}"
-            self._workers[worker_id] = WorkerState(worker_id=worker_id, base_url=url, source="remote")
+        for url in self.settings.upstream_urls:
+            self.register_remote(url)
         for index, gpu in enumerate(parse_local_gpus(self.settings.local_gpus), start=1):
             worker_id = f"local-{gpu if gpu is not None else 'cpu'}-{index}"
             local_worker = ManagedLocalWorker(worker_id, self.settings.worker_host, gpu, self.settings)
@@ -367,6 +449,41 @@ class WorkerPool:
     def get(self, worker_id: str) -> WorkerState:
         """按稳定 worker 标识读取状态。"""
         return self._workers[worker_id]
+
+    def register_remote(self, url: str) -> tuple[WorkerState, bool]:
+        """同步登记或恢复远程节点；首次 await 前完成去重，删除后不复用 ID。"""
+        normalized = normalize_base_url(url)
+        existing = self._remote_urls.get(normalized)
+        if existing is not None:
+            existing.state = "active"
+            return existing, False
+        worker_id = f"remote-{self._next_remote_id}"
+        self._next_remote_id += 1
+        worker = WorkerState(worker_id=worker_id, base_url=normalized, source="remote")
+        self._workers[worker_id] = worker
+        self._remote_urls[normalized] = worker
+        return worker, True
+
+    def drain_remote(self, worker_id: str) -> WorkerState:
+        """同步停止远程节点的新预占，保留已有执行和资源访问使用的对象。"""
+        worker = self.get(worker_id)
+        if worker.source != "remote":
+            raise KeyError(worker_id)
+        worker.state = "draining"
+        return worker
+
+    def remove_drained_workers(self, route_count: Callable[[str], int]) -> None:
+        """仅删除无预占、请求和任何路由引用的远程 draining 节点。"""
+        for worker in self.workers:
+            if (
+                worker.source == "remote"
+                and worker.state == "draining"
+                and worker.active_jobs == 0
+                and worker.active_requests == 0
+                and route_count(worker.worker_id) == 0
+            ):
+                del self._workers[worker.worker_id]
+                del self._remote_urls[worker.base_url]
 
     async def start(self) -> None:
         """启动本地 worker、刷新全部能力并开启后台健康检查。"""
@@ -410,30 +527,54 @@ class WorkerPool:
         """并发刷新全部 worker 的 V1 health、tiers 与 models。"""
         await asyncio.gather(*(self.refresh(worker) for worker in self.workers))
 
+    def notify_engine_dead(self, worker: WorkerState) -> None:
+        """收到明确 engine_dead 后立即剔除；仅托管进程由 Router 负责恢复。"""
+        worker.healthy = False
+        worker.last_error = "engine_dead"
+        worker.restart_requested = worker.local_worker is not None
+
     async def refresh(self, worker: WorkerState) -> None:
-        """刷新单个 worker；本地进程退出时先尝试重启。"""
+        """序列化单 worker 的健康刷新，确保同一 generation 只替换一次。"""
+        if self._workers.get(worker.worker_id) is not worker:
+            return
+        reference = worker.acquire_request()
+        try:
+            async with worker.refresh_lock:
+                await self._refresh_worker(worker)
+        finally:
+            reference.release()
+
+    async def _refresh_worker(self, worker: WorkerState) -> None:
+        """复用启停超时重建死亡进程，启动失败按 5/10/20/30 秒退避。"""
         if worker.local_worker is not None:
             process = worker.local_worker.process
-            if process is None or process.poll() is not None:
+            if worker.restart_requested or process is None or process.poll() is not None:
+                worker.healthy = False
+                if time.monotonic() < worker.retry_at:
+                    return
                 try:
-                    replacing = worker.generation > 0 and process is not None
+                    replacing = worker.generation > 0 and (process is not None or worker.restart_requested)
                     if replacing:
-                        worker.healthy = False
                         worker.base_url = ""
-                        worker.active_jobs = 0
                         worker.tier_metadata.clear()
                         worker.models.clear()
                         worker.features.clear()
                         await worker.local_worker.stop()
                         if self._on_local_worker_replaced is not None:
                             await self._on_local_worker_replaced(worker)
+                        worker.active_jobs = 0
                         worker.generation += 1
+                        worker.restart_requested = False
                     await worker.local_worker.start(self.client)
                     worker.base_url = worker.local_worker.base_url
                     worker.generation = max(worker.generation, 1)
+                    worker.restart_failures = 0
+                    worker.retry_at = 0.0
                 except Exception as exc:
-                    worker.healthy = False
                     worker.last_error = str(exc)
+                    delay = (5, 10, 20, 30)[min(worker.restart_failures, 3)]
+                    worker.restart_failures += 1
+                    worker.retry_at = time.monotonic() + delay
                     return
         try:
             health, tiers, models = await asyncio.gather(
@@ -441,17 +582,20 @@ class WorkerPool:
                 self.client.get(f"{worker.base_url}/v1/tiers"),
                 self.client.get(f"{worker.base_url}/v1/models"),
             )
+            if health.status_code == 503 and (health.json().get("error") or {}).get("code") == "engine_dead":
+                self.notify_engine_dead(worker)
+                return
             health.raise_for_status()
             tiers.raise_for_status()
             models.raise_for_status()
-            health_payload = health.json()
-            tier_payload = tiers.json()
-            model_payload = models.json()
-            worker.features = dict(health_payload.get("features") or {})
-            worker.tier_metadata = {
-                cast(Tier, item["id"]): dict(item) for item in tier_payload.get("data", []) if item.get("id")
-            }
-            worker.models = [dict(item) for item in model_payload.get("data", [])]
+            health_payload, tier_payload, model_payload = health.json(), tiers.json(), models.json()
+            # 先完整读取并校验，失败时保留上一份合法快照，避免局部更新污染管理响应。
+            tier_metadata = _read_tier_metadata(tier_payload)
+            features = dict(health_payload.get("features") or {})
+            model_metadata = [dict(item) for item in model_payload.get("data", [])]
+            worker.features = features
+            worker.tier_metadata = tier_metadata
+            worker.models = model_metadata
             worker.healthy = health_payload.get("status") == "ok"
             worker.last_error = None if worker.healthy else health.text
         except Exception as exc:
@@ -459,8 +603,8 @@ class WorkerPool:
             worker.last_error = str(exc)
 
     def healthy_workers(self) -> list[WorkerState]:
-        """返回当前健康且具有 base URL 的 worker。"""
-        return [worker for worker in self.workers if worker.healthy and worker.base_url]
+        """仅返回允许新任务接入的健康节点；旧任务仍可通过 get 访问 draining。"""
+        return [worker for worker in self.workers if worker.state == "active" and worker.healthy and worker.base_url]
 
     def available_tiers(self) -> set[Tier]:
         """聚合全部健康 worker 暴露的请求 tier。"""
@@ -471,50 +615,78 @@ class WorkerPool:
         *,
         tier: Tier | None,
         required_sources: set[str] | None = None,
-        affinity_key: str | None = None,
         preferred_worker_id: str | None = None,
+        required_task_outputs: set[str] | None = None,
+        selection_kind: Literal["upload", "job"] = "job",
     ) -> WorkerState | None:
-        """按 tier、source、preferred worker、affinity 和活动任务数选择目标。"""
-        required = required_sources or set()
-        eligible = [
-            worker
-            for worker in self.healthy_workers()
-            if (tier is None or tier in worker.tiers) and required.issubset(set(worker.features.get("sources") or []))
-        ]
+        """按能力和负载选取目标，文件归属仅在最低负载候选中优先。"""
+        eligible = self.capable_workers(
+            tier=tier,
+            required_sources=required_sources,
+            required_task_outputs=required_task_outputs,
+        )
         if not eligible:
             return None
+        loads = {
+            worker.worker_id: (worker.active_jobs / max(worker.max_concurrent_jobs, 1), worker.active_jobs)
+            for worker in eligible
+        }
+        minimum = min(loads.values())
+        eligible = sorted((worker for worker in eligible if loads[worker.worker_id] == minimum), key=lambda w: w.worker_id)
         if preferred_worker_id is not None:
             preferred = next((worker for worker in eligible if worker.worker_id == preferred_worker_id), None)
             if preferred is not None:
+                self._selection_cursors[selection_kind] = preferred.worker_id
                 return preferred
-        if affinity_key:
-            ordered = sorted(eligible, key=lambda worker: worker.worker_id)
-            digest = hashlib.sha256(affinity_key.encode("utf-8")).digest()
-            return ordered[int.from_bytes(digest[:8], "big") % len(ordered)]
-        return min(
-            eligible,
-            key=lambda worker: (
-                worker.active_jobs / max(worker.max_concurrent_jobs, 1),
-                worker.active_jobs,
-                worker.worker_id,
-            ),
+        previous = self._selection_cursors.get(selection_kind, "")
+        selected = next((worker for worker in eligible if worker.worker_id > previous), eligible[0])
+        self._selection_cursors[selection_kind] = selected.worker_id
+        return selected
+
+    def capable_workers(
+        self,
+        *,
+        tier: Tier | None,
+        required_sources: set[str] | None = None,
+        required_task_outputs: set[str] | None = None,
+    ) -> list[WorkerState]:
+        """只读过滤完整能力组合，供预检复用；不改变轮询游标或预占负载。"""
+        return [
+            worker
+            for worker in self.healthy_workers()
+            if (tier is None or tier in worker.tiers)
+            and (required_sources or set()).issubset(set(worker.features.get("sources") or []))
+            and (required_task_outputs or set()).issubset(set(worker.features.get("task_output_formats") or []))
+        ]
+
+    def reserve_job(
+        self,
+        *,
+        tier: Tier | None,
+        required_sources: set[str],
+        preferred_worker_id: str | None = None,
+        required_task_outputs: set[str] | None = None,
+    ) -> JobReservation | None:
+        """在第一次网络等待前同步选择并预占解析 worker。"""
+        worker = self.select(
+            tier=tier,
+            required_sources=required_sources,
+            preferred_worker_id=preferred_worker_id,
+            required_task_outputs=required_task_outputs,
         )
-
-    def mark_job_started(self, worker_id: str) -> None:
-        """增加指定 worker 的活动任务计数。"""
-        self.get(worker_id).active_jobs += 1
-
-    def mark_job_finished(self, worker_id: str) -> None:
-        """安全减少指定 worker 的活动任务计数。"""
-        worker = self.get(worker_id)
-        worker.active_jobs = max(0, worker.active_jobs - 1)
+        if worker is None:
+            return None
+        worker.active_jobs += 1
+        return JobReservation(worker, worker.generation)
 
 
 __all__ = [
+    "JobReservation",
     "accelerator_device_count",
     "ManagedLocalWorker",
     "RouterSettings",
     "WorkerPool",
+    "WorkerRequest",
     "WorkerState",
     "normalize_base_url",
     "parse_local_gpus",

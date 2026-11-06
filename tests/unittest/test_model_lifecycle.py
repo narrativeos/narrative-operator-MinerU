@@ -63,7 +63,9 @@ def test_models_warm_false_when_vlm_still_loading_even_with_local() -> None:
 
 def test_unload_idle_models_clears_every_cache(monkeypatch: pytest.MonkeyPatch) -> None:
     closed: list[object] = []
-    monkeypatch.setattr(vlm_runtime, "_shutdown_predictors", closed.extend)
+    monkeypatch.setattr(
+        vlm_runtime.ModelSingleton, "_close_detached", lambda _self, entries: closed.extend(entry[1] for entry in entries)
+    )
     sentinel = object()
     vlm_runtime.ModelSingleton()._models["vlm"] = sentinel
     AtomModelSingleton._models[("ocr",)] = object()
@@ -78,8 +80,8 @@ def test_unload_idle_models_clears_every_cache(monkeypatch: pytest.MonkeyPatch) 
 
 def test_model_singleton_unload_all_returns_count(monkeypatch: pytest.MonkeyPatch) -> None:
     shutdown_calls: list[list[object]] = []
-    monkeypatch.setattr(vlm_runtime, "_shutdown_predictors", shutdown_calls.append)
     singleton = vlm_runtime.ModelSingleton()
+    monkeypatch.setattr(singleton, "_close_detached", lambda entries: shutdown_calls.append([entry[1] for entry in entries]))
     singleton._models["a"] = object()
     singleton._models["b"] = object()
 

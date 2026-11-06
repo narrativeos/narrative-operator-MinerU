@@ -537,7 +537,9 @@ def test_mixed_cell_merge_flows_through_strict_middle_json_and_renderer() -> Non
         ),
     )
 
-    assert _merged_row_texts(middle_json) == [["H1", "H2"], ["AB", "X"], ["", "Y"]]
+    # DocVortex 0.6.15 的行边界规则会在两个拉丁词干之间补一个分隔空格（resolve_text_line_boundary），
+    # 因此跨页单元格续接渲染为 "A B"；上游 4.1.7 的断言仍是旧行为。
+    assert _merged_row_texts(middle_json) == [["H1", "H2"], ["A B", "X"], ["", "Y"]]
 
 
 def test_postprocess_reuses_one_client_for_both_features() -> None:

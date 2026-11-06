@@ -7,11 +7,11 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple, Union
 
-import cv2
 import numpy as np
 from loguru import logger
 from tqdm import tqdm
 
+from ....ocr.image import rgb_to_bgr
 from ....registry import small_model_repo
 from .matcher import TableMatch
 from .table_structure import TableStructurer
@@ -19,6 +19,7 @@ from .table_structure import TableStructurer
 
 @dataclass
 class PaddleTableInput:
+    small_backend: str | None = None
     model_type: Optional[str] = "slanet_plus"
     model_path: Union[str, Path, None, Dict[str, str]] = None
     use_cuda: bool = False
@@ -150,15 +151,15 @@ def escape_html(input_string):
 
 
 class PaddleTableModel(object):
-    def __init__(self, ocr_engine: Any, *, model_path: str | None = None) -> None:
+    def __init__(self, ocr_engine: Any, *, model_path: str | None = None, small_backend: str | None = None) -> None:
         """加载所选模型栈的无线表格资源并共享其 OCR 引擎。"""
-        slanet_plus_model_path = model_path or str(small_model_repo().slanet_plus.ensure())
-        input_args = PaddleTableInput(model_type="slanet_plus", model_path=slanet_plus_model_path)
+        slanet_plus_model_path = model_path or str(small_model_repo(small_backend).slanet_plus.ensure())
+        input_args = PaddleTableInput(model_type="slanet_plus", model_path=slanet_plus_model_path, small_backend=small_backend)
         self.table_model = PaddleTable(input_args)
         self.ocr_engine = ocr_engine
 
     def predict(self, image, ocr_result=None):
-        bgr_image = cv2.cvtColor(np.asarray(image), cv2.COLOR_RGB2BGR)
+        bgr_image = rgb_to_bgr(np.asarray(image))
         # Continue with OCR on potentially rotated image
 
         if ocr_result is None:
@@ -187,7 +188,7 @@ class PaddleTableModel(object):
         with tqdm(total=len(table_res_list), desc="Table-wireless Predict") as pbar:
             for index in range(0, len(table_res_list), batch_size):
                 batch_imgs = [
-                    cv2.cvtColor(np.asarray(table_res_list[i]["table_img"]), cv2.COLOR_RGB2BGR)
+                    rgb_to_bgr(np.asarray(table_res_list[i]["table_img"]))
                     for i in range(index, min(index + batch_size, len(table_res_list)))
                 ]
                 batch_ocrs = [

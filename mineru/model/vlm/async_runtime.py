@@ -7,28 +7,19 @@ import asyncio
 import concurrent.futures
 import threading
 from collections.abc import Awaitable, Callable, Sequence
-from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from ...utils.async_utils import drain_future, run_sync
+from ..runtime import ownership
+from .errors import EngineDeadError, is_fatal_engine_error
+from .handles import RuntimeHandle
+from .text_recognition import TextRecognitionResult, raise_unrecoverable_text_error, validate_text_result
 
 if TYPE_CHECKING:
-    from mineru_vl_utils import MinerUClient
     from mineru_vl_utils.structs import ContentBlock, ExtractResult
     from PIL.Image import Image
 
 T = TypeVar("T")
-
-
-class RuntimeOwner:
-    """标识应用持有的模型租约；独立解析使用进程级缓存租约。"""
-
-    def __init__(self) -> None:
-        """记录关闭状态，阻止已关闭应用重新取得模型。"""
-        self.closed = False
-
-
-runtime_owner: ContextVar[RuntimeOwner | None] = ContextVar("mineru_vlm_runtime_owner", default=None)
 
 
 class _Submission:
@@ -54,8 +45,7 @@ class AsyncVlmPredictor:
 
     def __init__(
         self,
-        factory: Callable[[], MinerUClient],
-        dispose: Callable[[MinerUClient], None],
+        factory: Callable[[], RuntimeHandle],
         *,
         backend: str,
         max_concurrency: int,
@@ -65,13 +55,13 @@ class AsyncVlmPredictor:
             raise ValueError("VLM max_concurrency must be positive")
         self.backend = backend
         self.max_concurrency = max_concurrency
-        self.owners: set[RuntimeOwner] = set()
+        self.owners: set[ownership.RuntimeOwner] = set()
         self.pinned = False
         self._factory = factory
-        self._dispose = dispose
         self._ready: concurrent.futures.Future[None] = concurrent.futures.Future()
         self._state_lock = threading.Lock()
         self._closing = False
+        self._fatal_error: BaseException | None = None
         self._shutdown_lock = threading.Lock()
         self._submissions: set[_Submission] = set()
         self._thread = threading.Thread(target=self._serve, name=f"mineru-{backend}", daemon=True)
@@ -79,8 +69,13 @@ class AsyncVlmPredictor:
 
     async def _initialize(self) -> None:
         """在固定循环创建引擎和共享请求信号量。"""
-        self._predictor = self._factory()
-        self._semaphore = asyncio.Semaphore(self.max_concurrency)
+        self._runtime_handle = self._factory()
+        try:
+            self._predictor = self._runtime_handle.predictor
+            self._semaphore = asyncio.Semaphore(self.max_concurrency)
+        except BaseException:
+            await self._runtime_handle.aclose()
+            raise
 
     def _serve(self) -> None:
         """运行独立事件循环，退出前回收异步生成器及线程池工作。"""
@@ -127,7 +122,21 @@ class AsyncVlmPredictor:
 
         async def execute() -> T:
             """在所属循环执行调用级操作，不占用等待线程。"""
-            return await operation()
+            try:
+                if self._fatal_error is not None:
+                    raise EngineDeadError(str(self._fatal_error)) from self._fatal_error
+                return await operation()
+            except Exception as exc:
+                if self.backend != "http-client" and is_fatal_engine_error(exc):
+                    with self._state_lock:
+                        if self._fatal_error is None:
+                            self._fatal_error = exc
+                        for owner in tuple(self.owners):
+                            owner.engine_error = str(exc)
+                        owner = ownership.runtime_owner.get()
+                        if owner is not None:
+                            owner.engine_error = str(exc)
+                raise
 
         def finish(task: asyncio.Task[T]) -> None:
             """底层任务退出后才发布结果和清理完成信号。"""
@@ -148,6 +157,8 @@ class AsyncVlmPredictor:
                 submission.task.cancel()
 
         with self._state_lock:
+            if self._fatal_error is not None:
+                raise EngineDeadError(str(self._fatal_error)) from self._fatal_error
             if self._closing:
                 raise RuntimeError("VLM runtime is shutting down")
             self._loop.call_soon_threadsafe(start)
@@ -187,6 +198,40 @@ class AsyncVlmPredictor:
             except BaseException:
                 pass
             raise
+
+    async def _recognize_text(self, images: list[Image]) -> list[TextRecognitionResult]:
+        """逐请求隔离识别异常，跨文档共享并发额度，取消后排空所有切片。"""
+        async def recognize(image: Image) -> TextRecognitionResult:
+            """单片失败不会取消同批成功请求，程序错误和引擎故障仍向上传播。"""
+            try:
+                output = await self._predictor.aio_content_extract(image, type="text", semaphore=self._semaphore)
+            except Exception as error:
+                raise_unrecoverable_text_error(error)
+                return error
+            return validate_text_result(output)
+
+        tasks = [asyncio.create_task(recognize(image)) for image in images]
+        pending = set(tasks)
+        try:
+            # wait 不会把父任务取消隐式转发给子任务，避免二次 cancel 打断清理。
+            while pending:
+                done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+                for task in done:
+                    task.result()
+            return [task.result() for task in tasks]
+        except BaseException:
+            for task in pending:
+                task.cancel()
+            await drain_future(asyncio.gather(*tasks, return_exceptions=True))
+            raise
+
+    def batch_recognize_text(self, images: list[Image]) -> list[TextRecognitionResult]:
+        """同步调用方通过常驻循环复用原生异步切片识别。"""
+        return self._call(lambda: self._recognize_text(images))
+
+    async def aio_batch_recognize_text(self, images: list[Image]) -> list[TextRecognitionResult]:
+        """异步切片识别沿用运行时取消确认和关闭屏障。"""
+        return await self._acall(lambda: self._recognize_text(images))
 
     async def _extract_with_layout(
         self,
@@ -267,9 +312,10 @@ class AsyncVlmPredictor:
             submission.cancel()
         await asyncio.gather(*(asyncio.wrap_future(item.finished) for item in submissions))
         try:
-            await self._predictor.aclose()
+            await self._runtime_handle.aclose()
         finally:
-            self._dispose(self._predictor)
+            self._predictor = None
+            self._runtime_handle = None
 
     def shutdown(self) -> None:
         """幂等关闭运行时，等待线程退出后允许重新初始化。"""
@@ -297,4 +343,4 @@ class AsyncVlmPredictor:
         await run_sync(self.shutdown)
 
 
-__all__ = ["AsyncVlmPredictor", "RuntimeOwner", "runtime_owner"]
+__all__ = ["AsyncVlmPredictor"]

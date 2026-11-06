@@ -10,6 +10,10 @@
 
 ## 1. 定位
 
+ONNX 小模型新增 `model.onnx_device: auto | cpu | gpu`，环境变量为
+`MINERU_MODEL_ONNX_DEVICE`。首次实际使用时自动选择并保存，独显优先；
+集显测速、重新选择及 DirectML 厂商预设见 [ONNX 设备选择](onnx-device.md)。
+
 配置体系定义 MinerU 如何在不同启动阶段得到最终行为。
 
 MinerU 有两类配置：
@@ -24,7 +28,31 @@ MinerU 有两类配置：
 - 默认 DB、日志和 UDS socket 从 `MINERU_HOME` 派生；默认 `data_dir` 是 `$MINERU_HOME/doclib`，其下包含 `parsed/` 和 `temp/`。
 - `MINERU_CONFIG` 仍可显式指定配置文件路径；`MINERU_HOME` 只影响默认 home 和默认配置文件位置。
 
-### 远程 VLM
+Python 模块导入不装载启动配置。默认调用路径使用 `get_config()`：第一次访问时读取
+文件和环境并校验，之后复用进程默认配置；配置文件路径、存在状态和字段来源查询也使用
+同一份首次装载结果。环境和文件变更不会自动刷新这份配置。
+
+```python
+from mineru.config import get_config, load_config
+
+settings = get_config()  # 读取并缓存进程默认配置
+loaded = load_config()  # 按当前环境独立装载，不替换进程默认配置
+```
+
+原来的模块级 `config` 实例已移除，内部调用统一使用显式访问函数。`load_config()`
+返回配置对象及其来源信息；`Config()` 只构造模型默认值，不读取 YAML 或应用环境覆盖。
+依赖 `MINERU_HOME` 的默认路径在每次构造对象时解析。Doclib 的
+`create_app(cfg)` 会保存传入配置的独立副本，并使用其中的全局日志级别补全服务日志设置。
+
+### Doclib 本机凭证
+
+`doclib.auth.token` 是启动配置。标准服务首次启动时在配置锁内生成并写入实际配置文件，后续启动复用；
+`MINERU_DOCLIB_AUTH_TOKEN` 可以覆盖文件值且不回写。普通 `load_config()` / `get_config()` 不生成凭证。
+token 以 `SecretStr` 保存，repr/JSON 完全脱敏；不得放入运行时 `/configs` 或诊断输出。
+显式 `create_app(cfg)` 需要宿主提供 token。轮换前先停止服务，修改或删除该字段后再启动。
+文件权限、SDK 自动读取及直接 TCP 调用见 [Doclib SDK 本机认证](sdk/doclib-client.md#local-authentication)。
+
+### 远程 VLM {#remote-vlm}
 
 `model.vlm` 是所有本地解析入口的 VLM 默认配置，适用于 API server、Python
 `parse()` / `parse_async()` 和 `mineru-kit parse`。Standard/Advanced 将 VLM 推理交给
@@ -116,12 +144,14 @@ MinerU VLM 的跨页单元格检测保持关闭。任一功能启用时，`api_k
 配置必须服务两个产品原则：
 
 - 隐私优先：任何配置都不能导致静默上传文档。
-- 质量优先：PDF/image 主动阅读未指定 tier 时使用默认选择策略，不能静默降级到 `flash`；OFD/EPUB/Office/HTML/CSV/TSV 按实际能力归一为 `flash`；其它 text 直接读取。
+- 质量优先：PDF/image 主动阅读未指定 tier 时使用默认选择策略，不能静默降级到 `flash`；OFD/EPUB/Office/HTML/MHTML/CSV/TSV 按实际能力归一为 `flash`；其它 text 直接读取。
 
 全局日志级别由 `log.level` 控制，默认 `info`，可选 `trace`、`debug`、`info`、
 `warning`、`error`、`critical`。环境变量 `MINERU_LOG_LEVEL` 可覆盖 YAML；
 该配置作用于当前进程的 Loguru 默认 stderr sink，不会移除宿主程序显式添加的
-自定义 sink。`doclib.log.level` 与 api-server 启动参数 `--log-level` 是局部覆盖。
+自定义 sink。`doclib.log.level` 是 Doclib 进程日志级别的局部覆盖；api-server
+启动参数 `--log-level` 是服务侧（Uvicorn/HTTP 访问/服务自身 stdlib 日志）的局部
+覆盖，不影响 Loguru 默认 sink。
 
 ## 2. 两阶段配置模型
 
@@ -228,7 +258,7 @@ SDK client 显式参数属于当前调用方传入的请求上下文；当它最
 | key | 默认值 | 说明 |
 |-----|--------|------|
 | `parse_server.local.mode` | `disabled` | 本地 parse-server 模式 |
-| `parse_server.local.managed_tier` | `standard` | managed 模式启动能力上限，只接受 `basic` 或 `standard`；Standard 同时提供 Advanced 请求能力 |
+| `parse_server.local.managed_tier` | `standard` | managed 模式启动能力上限，接受 `basic`、`standard`、`advanced`，包含自身及较低档位；Advanced 复用 Standard 模型配置 |
 | `parse_server.remote.url` | `https://mineru.net/api` | 默认远端 API 地址 |
 
 ## 5. Parse-server 配置
@@ -279,7 +309,7 @@ API Key 读取优先级：
 |------|------|
 | `MINERU_API_KEY` | 默认远端 API Key |
 | `MINERU_BASE_URL` | SDK 或 CLI 的默认远端 URL，是否采用待定 |
-| `MINERU_TELEMETRY` | 遥测开关，是否采用待定 |
+| `MINERU_TELEMETRY_DISABLED` | Doclib 服务启动前的遥测禁用开关，优先于持久化偏好 |
 
 ## 7. CLI 参数与配置关系
 
@@ -296,9 +326,9 @@ API Key 读取优先级：
 `mineru config` 修改持久配置：
 
 ```bash
-mineru config parse-server local.mode managed
-mineru config parse-server local.managed-tier basic
-mineru config parse-server remote.api-key sk-...
+mineru config set parse_server.local.mode managed
+mineru config set parse_server.local.managed_tier basic
+mineru config set parse_server.remote.api_key sk-...
 ```
 
 当前已实现的 config 命令分组：
@@ -309,12 +339,12 @@ mineru config parse-server remote.api-key sk-...
 | `mineru watch add/list/remove/rescan` | 管理 watch 目录 |
 | `mineru config exclude add/list/rm` | 管理排除规则 |
 | `mineru config parsing-rules add/list/rm` | 管理解析规则 |
-| `mineru config parse-server local.mode` | 设置本地 parse-server 模式 |
-| `mineru config parse-server local.managed-tier` | 设置 managed tier |
-| `mineru config parse-server local.self-hosted-url` | 设置 self-hosted URL |
-| `mineru config parse-server local.self-hosted-api-key` | 设置 self-hosted API Key |
-| `mineru config parse-server remote.url` | 设置远端 URL |
-| `mineru config parse-server remote.api-key` | 设置远端 API Key |
+| `mineru config set parse_server.local.mode` | 设置本地 parse-server 模式 |
+| `mineru config set parse_server.local.managed_tier` | 设置 managed tier |
+| `mineru config set parse_server.local.self_hosted_url` | 设置 self-hosted URL |
+| `mineru config set parse_server.local.self_hosted_api_key` | 设置 self-hosted API Key |
+| `mineru config set parse_server.remote.url` | 设置远端 URL |
+| `mineru config set parse_server.remote.api_key` | 设置远端 API Key |
 
 ## 8. Watch 与 Rules
 
@@ -346,7 +376,7 @@ mineru config parsing-rules add "*/合同/*" --tier standard --remote
 - 对 PDF/image，规则必须显式指定 remote，才允许上传远端。
 - 对 PDF/image，规则命中的 tier 必须经过能力检查。
 - 对 PDF/image，规则未指定 tier 时按 `standard` -> `basic` -> `flash` 选择，并只记录实际使用的实体 tier。
-- 对 OFD/EPUB/Office/HTML/CSV/TSV，parsing-rule 的 tier、page_range 和 remote 不生效，实际按 `flash` 整本解析并记录；其它 text 只入库和索引，不创建 parse row。
+- 对 OFD/EPUB/Office/HTML/MHTML/CSV/TSV，parsing-rule 的 tier、page_range 和 remote 不生效，实际按 `flash` 整本解析并记录；其它 text 只入库和索引，不创建 parse row。
 - 完整归一规则见 [ADR-0024](decisions/0024-file-type-tier-normalization.md)。
 
 ### 8.3 Exclude
@@ -371,19 +401,14 @@ Exclude 使用 glob 模式排除路径。默认 exclude 规则由 DB 初始化�
 
 ## 9. SDK Client 配置
 
-SDK 配置应显式、可类型检查，并避免 `**kwargs: Any` 式透传。
+`MinerUApiParser` 的构造参数为 `api_url/api_key/tier/ocr_mode/include_images`。
+api_url 未传时依次读取 `MINERU_API_URL` 和内置默认地址；api_key 未传时读取 `MINERU_API_KEY`。
+显式空字符串会清空认证，不再继承环境变量。tier=None 与 ocr_mode=None 在 HTTP 请求中省略。
+它没有 `default_tier/allow_remote` 构造参数；目标地址由调用者选择，Doclib 的 remote 授权另行处理。
+详见 [API-backed SDK](sdk/api-parser.md)。
 
-建议字段：
-
-| 字段 | 说明 |
-|------|------|
-| `base_url` | API 地址 |
-| `api_key` | API Key |
-| `timeout` | 请求超时 |
-| `default_tier` | SDK client 自身默认 tier；未设置时使用默认选择策略 |
-| `allow_remote` | 是否允许上传远端，应显式设置 |
-
-SDK client 的配置不应在 import 时读取重依赖或启动服务。
+`DoclibClient` 使用独立的 endpoint_path/socket_path/base_url/timeout/api_prefix，见 [Doclib SDK](sdk/doclib-client.md)。
+这些构造参数不能互换，也不是 YAML 的同名配置段。
 
 ## 10. 隐私与遥测
 
@@ -399,23 +424,23 @@ SDK client 的配置不应在 import 时读取重依赖或启动服务。
 
 - 不包含文档内容、文件名和路径。
 - doclib server 是 P0 唯一 telemetry 上报主体。
-- 首次启动应要求用户选择，不预选开启或关闭，用户可关闭。
+- 初始设置为 enabled；disable 后保存关闭选择，升级和重启保持。启动环境中的 `MINERU_TELEMETRY_DISABLED=1` 优先禁用，不改写持久化偏好；具体行为见遥测说明。
 - parser SDK、`mineru-kit parse`、`mineru-kit api-server` 等纯工具无 telemetry 能力。
 - telemetry 配置存储在 SQLite 中，不使用启动前文件配置。
 - telemetry 聚合数据也存储在 SQLite 中，flush 成功后删除已确认上报的数据。
 
-P0 必须完成 telemetry 设计，明确字段、开关、默认值、隐私边界和上报时机。具体设计见 [Telemetry 设计](telemetry.md)。
+遥测字段、开关、默认值、隐私边界和上报时机以 [Telemetry 最小规范](telemetry-minimum.md) 为准；旧设计仅作历史背景。
 
 ## 与其他文档的关系
 
-- CLI 参数见 [CLI 规格](cli.md)。
+- CLI 参数见 [CLI 规格](cli/README.md)。
 - CLI 配置命令见 [mineru library](cli/mineru-library.md)。
 - 启动前 server 配置和 SQLite `config` 表见 [系统架构](architecture.md)。
-- API key、base_url、timeout 等 client 配置见 [SDK 设计](sdk.md)。
-- 隐私默认策略见 [产品路线图](roadmap.md)。
+- API key、base_url、timeout 等 client 配置见 [SDK 设计](sdk/README.md)。
+- 隐私默认策略见本页「隐私与遥测」，后续决策见 [当前待办](backlog.md)。
 - Tier 默认语义见 [解析 Tier](tiers.md)。
 - 配置相关错误见 [错误码体系](errors.md)。
 
 ## 未决问题
 
-项目级配置、用户级配置路径和正式环境变量等问题，集中维护在 [开放问题清单](open-questions.md)。
+项目级配置、用户级配置路径和正式环境变量等问题，集中维护在 [开放问题清单](backlog.md)。

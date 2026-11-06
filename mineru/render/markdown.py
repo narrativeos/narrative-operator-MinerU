@@ -23,7 +23,7 @@ def render_markdown(
     在每页内容前插入 ``<!-- page_type: ... -->`` 注释（与 3.x markdown 输出兼容）；
     DEFAULT 模式无可靠页边界，不插入注释。
     """
-    from ..config import config
+    from ..config import get_config
     from docvortex.render.markdown import render_markdown as _render_markdown
 
     markdown = _render_markdown(
@@ -31,7 +31,7 @@ def render_markdown(
         mode=mode,
         asset_base_url=asset_base_url,
         image_renderer=image_renderer,
-        latex_delimiters=config.render.latex_delimiters,
+        latex_delimiters=get_config().render.latex_delimiters,
     )
     if mode is RenderMode.FULL:
         markdown = _insert_page_type_comments(middle_json, markdown)

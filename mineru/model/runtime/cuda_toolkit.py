@@ -1,3 +1,4 @@
+# Copyright (c) Opendatalab. All rights reserved.
 """随 wheel 分发的 CUDA toolkit 定位与 JIT 兼容开关。
 
 flashinfer / torch 的扩展在运行时用 nvcc 做 JIT 编译。它们找 nvcc 的顺序是

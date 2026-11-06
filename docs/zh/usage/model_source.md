@@ -65,6 +65,8 @@ mineru-kit parse document.pdf -o document.md --tier standard
 
 `local` 模式只使用就绪的本地模型，缺失时报错，不自动下载。显式执行 `models download` 是下载操作，即使配置为 `local`，该命令也会临时采用自动远端模型源。
 
+本地 VLM 也支持显式选择 `mlx`；auto 不会选中它，也没有 MinerU MLX extra。独立依赖安装见 [扩展模块](../quick_start/extension_modules.md)。
+
 ## 远程 VLM 服务
 
 `model.vlm.server_url` 配置已有 VLM 服务时，优先使用该服务，不要求本地 VLM 权重；它是模型推理接口，不是 MinerU V1 文档解析 API。小模型依赖仍由所选档位决定。完整字段如下：

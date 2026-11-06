@@ -30,8 +30,26 @@ mineru-kit parse input.pdf --tier basic -o output.md
 ```
 
 `MINERU_MODEL_BASE_DIR` 可指定独立模型根目录。`--small-backend`、`--vlm-engine` 只覆盖当前模型管理命令；解析和服务运行时读取环境变量或配置文件。
-所有 ONNX 会话固定使用 CPU，最低版本为 ONNX Runtime 1.20.1，支持资源包所需的 ONNX IR 10。
-llama.cpp 的设备参数独立于 ONNX provider；Torch 和 VLM 仍沿用各自设备策略。
+Layout、OCR-det/rec、公式主批次和 UNet 通过 `model.onnx_device=auto/cpu/gpu` 共享 Windows DirectML／Linux WebGPU 设备选择。
+环境变量为 `MINERU_MODEL_ONNX_DEVICE`。自动模式复用六图 rec 校准与输出检查；Linux 还执行 Intel 架构策略。
+其他 ONNX 会话及规定的公式尾批次保持 CPU 路线，具体以日志中的实际 provider 为准。
+CPU 算子线程读取 `MINERU_INTRA_OP_NUM_THREADS` 和 `MINERU_INTER_OP_NUM_THREADS`，默认 4/1。
+llama.cpp 自动模式直接复用小模型后端的 CPU/GPU 结论：ONNX 使用现有 DirectML/WebGPU 选型与缓存，
+Torch 使用已验证的加速器可用性。兼容独显优先和集显 OCR 校准由 ONNX 统一处理；不增加 VLM 测速。
+MinerU 不再枚举 ggml、匹配跨后端身份、过滤显卡或重映射设备名；GPU 模式下由原生引擎选择具体显卡，
+不要求与 ONNX 同卡。显式后端、GPU 层数、server 设备和投影参数优先，支持主模型 CPU、投影 GPU 的组合。
+macOS 保持原生 Metal/CPU 路径。
+
+Engine 和 `mineru-kit vlm-server` 的 llama 入口共用这套决策。仅自动 ONNX 路径在 Linux 选择 WebGPU，
+且已有适配器信息明确属于 Intel legacy/Xe-LP/Xe-LPG 时，才补充 `GGML_VK_SERIALIZE_SUBMISSIONS=1`。
+该规避沿用已验证的架构范围，未重新探测 llama 实际设备；Windows、其他架构、Torch 和手动选卡不自动补充。
+手动使用受影响 Intel GPU 时须自行设置该变量。已有的显式环境值保持不变：原生开关检查变量是否存在，
+设为 `0` 同样会开启，撤销须 `unset`。进程内初始化结束后恢复临时环境；变更已缓存的 Vulkan 环境须使用新进程。
+
+server 的 `--offline` 同样约束 ONNX 校准模型读取，缺少本地模型时沿用 CPU 回退，不发起下载。
+`hardware info` 保留独立 llama 诊断；诊断失败不会降低推荐档位或改变运行设备。
+其他 VLM 引擎和远程 VLM 不使用 llama.cpp 的运行策略，也不会因自动档位推荐而触发 llama 探测。
+详细规则见 [ONNX 设备选择](onnx-device.md#llama-auto-mode)。
 
 ## 资源结构
 

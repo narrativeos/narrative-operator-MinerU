@@ -10,8 +10,9 @@ MESSAGES: dict[str, tuple[str, str]] = {
     "header_title": ("MinerU 4: Document Extraction", "MinerU 4：文档提取"),
     "header_subtitle": (
         "Open-source document extraction for PDF/JPG/PNG, DOC/DOCX, PPT/PPTX, XLS/XLSX, "
-        "RTF, ODT/ODS/ODP, EPUB, HTML, OFD, CSV and TSV.",
-        "开源文档提取工具，支持 PDF/JPG/PNG、DOC/DOCX、PPT/PPTX、XLS/XLSX、RTF、ODT/ODS/ODP、EPUB、HTML、OFD、CSV 和 TSV。",
+        "RTF, ODT/ODS/ODP, EPUB, HTML/MHTML, OFD, CSV and TSV.",
+        "开源文档提取工具，支持 PDF/JPG/PNG、DOC/DOCX、PPT/PPTX、XLS/XLSX、RTF、ODT/ODS/ODP、"
+        "EPUB、HTML/MHTML、OFD、CSV 和 TSV。",
     ),
     "header_support_text": (
         "If you found our project helpful, please give us a ⭐️ to support us!",
@@ -72,6 +73,23 @@ MESSAGES: dict[str, tuple[str, str]] = {
         "Could not preview this OFD file. You can still try converting it.",
         "OFD 预览生成失败，仍可尝试解析该文件。",
     ),
+    "html_preview_failed": (
+        "Could not preview this HTML file. You can still try converting it.",
+        "HTML 预览生成失败，仍可尝试解析该文件。",
+    ),
+    "mhtml_preview_failed": (
+        "Could not preview this MHTML file. You can still try converting it.",
+        "MHTML 预览生成失败，仍可尝试解析该文件。",
+    ),
+    "epub_loading": ("Loading EPUB…", "正在加载 EPUB…"),
+    "epub_previous": ("Previous section", "上一节"),
+    "epub_next": ("Next section", "下一节"),
+    "epub_spine": ("Section", "章节"),
+    "epub_contents": ("Contents", "目录"),
+    "epub_preview_failed": (
+        "Could not preview this EPUB file. You can still try converting it.",
+        "EPUB 预览生成失败，仍可尝试解析该文件。",
+    ),
     "unsupported_preview": ("No source preview for this format", "该格式暂无源文档预览"),
     "result_ready": ("Results are ready", "结果已生成"),
     "markdown": ("Markdown", "Markdown"),
@@ -105,6 +123,7 @@ MESSAGES: dict[str, tuple[str, str]] = {
     "status_step_failed": ("Failed", "失败"),
     "preparing_request": ("Preparing request...", "正在准备请求…"),
     "checking_server": ("Checking server status...", "正在检查服务状态…"),
+    "preparing_file": ("Preparing file...", "正在准备文件…"),
     "submitting_task": ("Submitting task...", "正在提交任务…"),
     "queued_locally": ("Queued locally", "本地排队中"),
     "queued_on_server": ("Queued on server", "服务端排队中"),

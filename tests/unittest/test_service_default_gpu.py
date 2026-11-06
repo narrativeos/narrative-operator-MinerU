@@ -71,7 +71,9 @@ def _run_router(monkeypatch: pytest.MonkeyPatch, *, local_gpus: str, seen: dict[
         worker_host="127.0.0.1",
         worker_tier="standard",
         worker_concurrency=1,
+        retention_seconds=None,
         preload_models=False,
+        admin_api_key=None,
     )
 
 

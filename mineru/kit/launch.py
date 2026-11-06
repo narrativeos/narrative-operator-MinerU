@@ -85,7 +85,7 @@ MODE_HELP: dict[str, str] = {
 }
 
 # VLM 推理引擎取值。inline 是 fork 特有取值：不拉独立 VLM 服务，由 api-server/webui
-# 内联运行 llama.cpp（Windows / 无 NVIDIA 环境，参见 ADR-0035 与 docs/zh/usage/windows_setup.md）。
+# 内联运行 llama.cpp（Windows / 无 NVIDIA 环境，参见 ADR-0038 与 docs/zh/usage/windows_setup.md）。
 VLM_ENGINES: tuple[str, ...] = ("auto", "vllm", "lmdeploy", "mlx", "inline")
 
 DEFAULT_MODE = "api"
@@ -147,7 +147,7 @@ def resolve_vlm_engine(explicit: str) -> str:
     if explicit:
         return explicit
     if sys.platform == "darwin" and platform.machine() == "arm64":
-        # ADR-0035：vllm-metal 无 Qwen2-VL 多模态适配，mlx 是该形态下唯一可用的独立服务引擎。
+        # ADR-0038：vllm-metal 无 Qwen2-VL 多模态适配，mlx 是该形态下唯一可用的独立服务引擎。
         return "mlx"
     if os.name == "nt" and shutil.which("nvidia-smi") is None:
         # Windows 无 NVIDIA 时没有可用的独立 VLM 服务，VLM 由 api-server 内联跑 llama.cpp。

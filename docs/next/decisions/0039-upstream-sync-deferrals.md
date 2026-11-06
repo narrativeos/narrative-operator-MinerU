@@ -1,0 +1,79 @@
+# ADR-0039: 上游同步的三处延后采用
+
+- 状态: 已接受
+- 日期: 2026-11-06
+- 关联: [ADR-0011](./0011-unified-job-queue.md)、[ADR-0018](./0018-vlm-server-boundary.md)、[ADR-0022](./0022-file-type-tier-availability.md)、[ADR-0024](./0024-no-flash-tier.md)、[ADR-0035](./0035-doclib-persistent-token.md)、[ADR-0036](./0036-monitor-shared-snapshot.md)
+
+## 背景
+
+本轮把上游 `opendatalab/MinerU` master（4.1.7，360 个提交）合入 fork。上游有三处结构与
+fork 现有语义直接冲突，全部接入会同时改掉作业面、队列归属和 WebUI 参数面，风险集中且
+不可验证。因此本轮采用“机械合入 + 显式延后”，fork 行为保持不变，延后项集中在本文件。
+
+DocVortex 依赖已顺带解决：fork 分支 `8d737559`（上游 `v0.6.15` + 重新 rebase 的
+`block_id` 填充补丁）。该补丁会进入 EPUB 内容指纹，因此渲染侧新增 `block_id` 剔除，
+详见 DocVortex 仓库 `src/docvortex/render/_internal/epub/renderer.py`。
+
+## 决策
+
+### D1 api-server 保留 fork 的 jobs 实现
+
+`mineru/parser/api_server.py` 取 fork 版本：`/v1/parse/jobs`、`/v1/uploads`、`/v1/files`、
+`/monitor` 全部保留。上游 `7f250e23 feat(api)!: make Tasks the only asynchronous parsing
+API` 引入的 `/v1/tasks`、Tasks 状态机、启动校准（startup calibration）、tier 协商与
+`_ExecutionRecord` 等内部符号本轮**不接入**。
+
+上游新增的 `mineru/parser/api_tasks.py`、`server_tiers.py`、`task_lifecycle.py`、
+`hardware_advice.py`、`startup_probe.py`、`ocr_lang.py` 留在树里但不接线，作为收口轮的输入。
+
+### D2 doclib 继续走 mineru/queue
+
+`mineru/doclib/` 整目录取 fork 版本，解析仍走 ADR-0011 的 `mineru/queue`。上游
+`680d56ee refactor: separate doclib parse queue and execution` 带来的
+`parse_queue_svc` / `parse_execution_svc` / `parse_policy` / `parse_errors` 留在树里但不接入。
+
+### D3 webui 保留 fork 的命令与托管参数结构
+
+`mineru/kit/commands/webui.py` 与 `mineru/kit/gradio/` 取 fork 版本。上游把 WebUI 入口迁到
+`mineru/cli/gradio_app.py` 并把托管参数并入 `launch_gradio` 的签名，本轮不接入；`gradio`
+依赖按上游升到 `>=6.21,<7`，平台标记的 `mlx-vlm` 条目（ADR-0038）保留。
+
+### D4 客户端跟随上游，jobs 轮询出现已知缺口
+
+`mineru/parser/api_client.py` 与 `mineru/parser/__init__.py` 取上游版本，因为 fork 版客户端
+缺少上游 `mineru.parser` 导出所需的 `ApiTaskStatus`，保留 fork 版会让包导入失败。代价是
+fork 的 `_parse_result_from_job` 随上游删除，远端解析客户端改为 Tasks 轮询；在 D1 未收口前，
+`mineru-kit parse --remote-url`（或 `MinerUApiParser`）指向 fork api-server 的可用性不属于
+本轮验证范围。该缺口由 Tasks 收口轮关闭。
+
+### D5 延后项的测试按模块声明跳过
+
+`tests/unittest/conftest.py` 新增两张表：
+
+- `SYNC_DEFERRED_SKIPS`：模块可导入但断言的是未接入的上游结构，按模块 `skip` 并写明所属
+  延后项。
+- `collect_ignore`：模块在导入期就依赖上游符号（`ApiTaskStatus`、`_ExecutionRecord` 等），
+  整文件忽略，等价于按模块跳过。
+
+两张表都必须逐模块对应 D1–D4，收口时删除对应条目并恢复该模块。禁止加入宽泛目录或
+`if True` 式跳过。
+
+## 后果
+
+- fork 的作业面、队列归属、监控页、档位语义与 ADR-0011/0018/0022/0024/0036/0037/0038 保持一致。
+- 上游新增文件在树里但未被引用，属于静态可见的待接线输入，不会被误认为已生效行为。
+- 延后项被集中记录且有可 grep 的测试标记，后续每轮收口只需删除对应条目。
+- 本轮合并同时修掉的真实问题：`aio_analyze_pdf` 丢失 `progress_callback`（页级进度在异步
+  路径失效）、`mineru-kit webui --preload-models/--disable-image-analysis` 的 Typer 斜杠式
+  短拼写把布尔取反、`ModelSingleton.unload_all` 与上游 shutdown barrier 的合并、
+  `mineru.cli.commands.translate` 残留的 `config` 直接引用。
+
+## 收口清单
+
+1. 采用上游 api_server（Tasks、tier 协商、启动校准），把 fork 的 jobs 面改为 Tasks 之上的
+   兼容层或删除；同时恢复 `api_client` 的 jobs/Tasks 轮询一致性（关闭 D4 缺口）。
+2. doclib 切到 `parse_queue_svc` + `parse_execution_svc`，`mineru/queue` 退化为可选后端。
+3. webui/gradio 采用上游结构，保留平台标记的 `mlx-vlm` 与 ADR-0038 的引擎选择。
+4. DocVortex `block_id` 补丁被上游接受后，`pyproject.toml` 的 git pin 改回
+   `docvortex>=0.6.15,<0.7`。
+5. 删除 `tests/unittest/conftest.py` 中对应的 skip/ignore 条目。

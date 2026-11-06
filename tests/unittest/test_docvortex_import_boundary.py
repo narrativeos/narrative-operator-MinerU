@@ -8,6 +8,8 @@ from pathlib import Path
 import pytest
 from docvortex.public_api import PUBLIC_API
 
+_DECLARED_API = dict(PUBLIC_API)
+
 
 def _dotted_name(node: ast.AST) -> str:
     """读取静态属性链，函数调用和下标表达式不冒充模块路径。"""
@@ -24,11 +26,11 @@ def _check_source(source: str, *, model_layer: bool = False) -> list[str]:
     tree = ast.parse(source)
     aliases: dict[str, str] = {}
     errors: list[str] = []
-    model_modules = {"docvortex.schema", "docvortex.options", "docvortex.geometry", "docvortex.assets"}
+    model_modules = {"docvortex.schema", "docvortex.options", "docvortex.geometry", "docvortex.assets", "docvortex.image"}
 
     def check_module(module: str, line: int) -> None:
         """按公开清单和宿主层级校验模块依赖。"""
-        if module not in PUBLIC_API:
+        if module not in _DECLARED_API:
             errors.append(f"{line}: undeclared module {module}")
         if model_layer and module not in model_modules:
             errors.append(f"{line}: model layer cannot import {module}")
@@ -38,10 +40,10 @@ def _check_source(source: str, *, model_layer: bool = False) -> list[str]:
             module = node.module or ""
             check_module(module, node.lineno)
             for alias in node.names:
-                if alias.name not in PUBLIC_API.get(module, ()):
+                if alias.name not in _DECLARED_API.get(module, ()):
                     errors.append(f"{node.lineno}: undeclared symbol {module}.{alias.name}")
                 target = f"{module}.{alias.name}"
-                if target in PUBLIC_API:
+                if target in _DECLARED_API:
                     aliases[alias.asname or alias.name] = target
         elif isinstance(node, ast.Import):
             for alias in node.names:
@@ -62,10 +64,10 @@ def _check_source(source: str, *, model_layer: bool = False) -> list[str]:
         if root not in aliases:
             continue
         qualified = f"{aliases[root]}.{suffix}"
-        if qualified in PUBLIC_API:
+        if qualified in _DECLARED_API:
             continue
         module, _, symbol = qualified.rpartition(".")
-        if module in PUBLIC_API and symbol not in PUBLIC_API[module]:
+        if module in _DECLARED_API and symbol not in _DECLARED_API[module]:
             errors.append(f"{node.lineno}: undeclared member {qualified}")
     return errors
 
@@ -77,7 +79,7 @@ def test_mineru_uses_declared_docvortex_api() -> None:
     for path in root.rglob("*.py"):
         errors.extend(
             f"{path.relative_to(root)}:{error}"
-            for error in _check_source(path.read_text(), model_layer=path.is_relative_to(root / "model"))
+            for error in _check_source(path.read_text(encoding="utf-8"), model_layer=path.is_relative_to(root / "model"))
         )
     assert not errors, "\n".join(errors)
 
@@ -92,6 +94,7 @@ def test_mineru_uses_declared_docvortex_api() -> None:
         "from docvortex.document import page_range as ranges\nranges.unknown()",
         "import docvortex\ndocvortex.foundation._geometry.normalize_to_int_bbox([])",
         "import importlib\nimportlib.import_module('docvortex.foundation._geometry')",
+        "from docvortex.document.mhtml import unknown",
     ],
 )
 def test_guard_rejects_unpublished_imports(source: str) -> None:

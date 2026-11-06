@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-from ..config import Config, config
+from ..config import Config, get_config
 
 logger = logging.getLogger("mineru.doclib.endpoint")
 
@@ -33,7 +33,7 @@ class EndpointInfo:
 
 
 DOCLIB_UDS_BASE_URL = "http://mineru"
-ENDPOINT_VERSION = 2
+ENDPOINT_VERSION = 3
 LEGACY_ENDPOINT_VERSION = 1
 
 
@@ -46,7 +46,7 @@ def uds_available() -> bool:
 
 
 def default_endpoint_path(cfg: Config | None = None) -> str:
-    cfg = config if cfg is None else cfg
+    cfg = get_config() if cfg is None else cfg
     return os.path.expanduser(cfg.doclib.endpoint_path)
 
 
@@ -96,7 +96,7 @@ def read_endpoint_file(path: str | os.PathLike[str]) -> EndpointInfo | None:
         if parsed_pid is None:
             return None
         parsed_server_id = None
-    elif version == ENDPOINT_VERSION:
+    elif version in (2, ENDPOINT_VERSION):
         if not isinstance(server_id, str) or not server_id:
             return None
         parsed_server_id = server_id

@@ -3,23 +3,29 @@
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
+    from docvortex.document.pdf import PDFRenderSession
     from PIL.Image import Image
     from ....model.vlm.contracts import VlmPredictor
+    from ....model.vlm.text_recognition import TextRecognitionResult
+    from .inline_recognition import InlineRecognitionBatch
 
 import numpy as np
 from docvortex.assets import image_size as _normalize_page_size
-from docvortex.document.pdf import PDFDocument, PDFPage, PDFPageTextGeometry
+from docvortex.document.pdf import PDFDocument, PDFPage, PDFPageTextGeometry, PDFPageVectorGeometry
 from docvortex.document.pdf.visuals import attach_visual_block_images as _attach_visual_block_images
 from docvortex.document.pdf.visuals import attach_visual_block_images_from_pdf
 from loguru import logger
 
+from ....utils.timing import stage_timer
+
 from ....model.runtime.execution import local_model_stage
-from ....utils.async_utils import run_sync
-from ....model.runtime.hybrid import HybridLocalModelContext
+from ....utils.async_utils import drain_future, run_sync
 from ....model.runtime.memory import trim_process_heap
 from ..contracts import AnalyzeEffort, PageProgressCallback, PageProgressStage
 from .constants import (
@@ -29,14 +35,12 @@ from .constants import (
     NOT_EXTRACT_TYPES,
     PIPELINE_DET_TYPE,
 )
-from .formulas import (
-    _apply_medium_display_formula_results,
-    _apply_medium_formula_number_ocr,
-    _build_formula_inputs,
-    _split_formula_results,
-    optimize_hybrid_formula_number_blocks,
+from .images import (
+    get_document_render_session,
+    get_load_images_threads,
+    get_load_images_timeout,
+    load_images_from_pdf_bytes_range,
 )
-from .images import get_load_images_threads, get_load_images_timeout, load_images_from_pdf_bytes_range
 from .layout import (
     _build_vl_style_layout_blocks,
     _collect_table_items,
@@ -44,26 +48,11 @@ from .layout import (
     _normalize_xhigh_vlm_blocks,
 )
 from .normalization import _apply_layout_title_split
-from .ocr import (
-    _apply_ocr_rec_results,
-    _apply_seal_ocr,
-    _build_ocr_det_type_and_mfr_enable,
-    _ocr_det,
-)
-from .tables import (
-    _apply_medium_table_recognition,
-    _apply_native_txt_table_priority,
-    _apply_table_orientations,
-    _build_table_external_mfr_inputs,
-    _fill_flash_ocr_table_contents,
-    _restore_native_high_table_blocks,
-    _split_native_high_table_blocks,
-)
-from .text.content import (
-    _fill_window_block_content_and_lines,
-    _validate_text_formula_window_inputs,
-)
+from .snapshots import PageSnapshotCache, clear_page_snapshot_cache, create_page_snapshot_cache
 from .visual_containers import supplement_missing_image_block_containers as _supplement_missing_image_block_containers
+
+if TYPE_CHECKING:
+    from ....model.runtime.hybrid import HybridLocalModelContext
 
 
 def _configured_window_size(default: int = 64) -> int:
@@ -159,8 +148,14 @@ def _process_flash_ocr(
     model_list: list[list[dict[str, Any]]],
     local_model_context: HybridLocalModelContext,
     images_layout_res: list[list[dict[str, Any]]],
+    *,
+    np_images: list[np.ndarray] | None = None,
 ) -> list[list[dict[str, Any]]]:
     """使用本地 OCR 为 Flash layout block 填充正文和表格内容。"""
+    from .ocr import _apply_ocr_rec_results, _ocr_det
+    from .tables import _fill_flash_ocr_table_contents
+    from .text.content import _fill_window_block_content_and_lines, _validate_text_formula_window_inputs
+
     _validate_text_formula_window_inputs(
         images_list,
         pdf_pages,
@@ -168,29 +163,32 @@ def _process_flash_ocr(
         images_layout_res,
     )
 
-    images_pil_list = [image_dict["img_pil"] for image_dict in images_list]
-    np_images = [np.asarray(pil_image).copy() for pil_image in images_pil_list]
+    if np_images is None:
+        np_images = [np.asarray(image_dict["img_pil"]).copy() for image_dict in images_list]
     empty_formula_list: list[list[dict[str, Any]]] = [[] for _ in model_list]
-    ocr_res_list = _ocr_det(
-        local_model_context,
-        np_images,
-        model_list,
-        empty_formula_list,
-        True,
-        PIPELINE_DET_TYPE,
-    )
-    _apply_ocr_rec_results(local_model_context, ocr_res_list)
-    model_list = _fill_window_block_content_and_lines(
-        images_list,
-        pdf_pages,
-        model_list,
-        empty_formula_list,
-        ocr_res_list,
-        "ocr",
-        "flash",
-        PIPELINE_DET_TYPE,
-        local_model_context,
-    )
+    with stage_timer("pdf.ocr_detection"):
+        ocr_res_list = _ocr_det(
+            local_model_context,
+            np_images,
+            model_list,
+            empty_formula_list,
+            True,
+            PIPELINE_DET_TYPE,
+        )
+    with stage_timer("pdf.ocr_recognition"):
+        _apply_ocr_rec_results(local_model_context, ocr_res_list)
+    with stage_timer("pdf.text_fill"):
+        model_list = _fill_window_block_content_and_lines(
+            images_list,
+            pdf_pages,
+            model_list,
+            empty_formula_list,
+            ocr_res_list,
+            "ocr",
+            "flash",
+            PIPELINE_DET_TYPE,
+            local_model_context,
+        )
     _fill_flash_ocr_table_contents(
         images_list,
         model_list,
@@ -208,8 +206,24 @@ def _process_text_and_formulas(
     local_model_context: HybridLocalModelContext,
     images_layout_res: list[list[dict[str, Any]]],
     page_text_geometries: list[PDFPageTextGeometry | None] | None = None,
+    *,
+    page_vector_geometries: list[PDFPageVectorGeometry | None] | None = None,
+    page_snapshots: PageSnapshotCache | None = None,
+    np_images: list[np.ndarray] | None = None,
+    recognized_inline_formulas: list[list[dict[str, Any]]] | None = None,
 ) -> list[list[dict[str, Any]]]:
     """在当前窗口内完成 OCR、公式、原生文本及 block 行信息回填。"""
+    from .formulas import (
+        _apply_medium_display_formula_results,
+        _apply_medium_formula_number_ocr,
+        _build_formula_inputs,
+        _split_formula_results,
+        optimize_hybrid_formula_number_blocks,
+    )
+    from .ocr import _apply_ocr_rec_results, _build_ocr_det_type_and_mfr_enable, _ocr_det
+    from .tables import _apply_medium_table_recognition
+    from .text.content import _fill_window_block_content_and_lines, _validate_text_formula_window_inputs
+
 
     _validate_text_formula_window_inputs(
         images_list,
@@ -226,39 +240,44 @@ def _process_text_and_formulas(
         effort=effort,
     )
 
-    # 将PIL图片转换为numpy数组
-    np_images = [np.asarray(pil_image).copy() for pil_image in images_pil_list]
+    # 窗口持有独立页图数组；只有直接调用本阶段且未提供数组时才构建。
+    if np_images is None:
+        np_images = [np.asarray(pil_image).copy() for pil_image in images_pil_list]
 
     mfd_res = _build_formula_inputs(images_layout_res)
     images_formula_list = mfd_res
     interline_enable = effort == "medium"
 
-    # medium 保留未被原生表格消费的公式；high/xhigh 只识别最终表格外的行内公式。
+    # high/xhigh TXT 的 VLM 与局部 MFR 回退已在窗口阶段完成，不能重新识别成功切片。
+    if effort in {"high", "xhigh"} and parse_mode == "txt":
+        if recognized_inline_formulas is None:
+            raise ValueError("High/Xhigh TXT requires window inline recognition results")
+        images_formula_list = recognized_inline_formulas
+
+    # 只有 medium 在此阶段运行完整 MFR；OCR 遮罩始终使用原始 mfd_res。
     if mfr_enable:
-        mfr_inputs = (
-            mfd_res
-            if effort == "medium"
-            else _build_table_external_mfr_inputs(mfd_res, model_list, [image.size for image in images_pil_list])
-        )
+        mfr_inputs = mfd_res
         # 全部被过滤时保持逐页空结果，不能让原始表内公式重新进入正文 sidecar。
         images_formula_list = [[] for _ in mfd_res]
         if any(mfr_inputs):
-            images_formula_list = local_model_context.mfr_model.batch_predict(
-                mfr_inputs,
-                np_images,
-                batch_size=BATCH_RATIO * MFR_BASE_BATCH_SIZE,
-                interline_enable=interline_enable,
-            )
+            with stage_timer("pdf.formulas"):
+                images_formula_list = local_model_context.mfr_model.batch_predict(
+                    mfr_inputs,
+                    np_images,
+                    batch_size=BATCH_RATIO * MFR_BASE_BATCH_SIZE,
+                    interline_enable=interline_enable,
+                )
 
     inline_formula_list, display_formula_list = _split_formula_results(images_formula_list)
     if effort == "medium":
         # 表格解析必须早于正文行填充，确保表内图片和行内公式只由表格模型消费一次。
-        _apply_medium_table_recognition(
-            local_model_context,
-            model_list,
-            inline_formula_list,
-            np_images,
-        )
+        with stage_timer("pdf.table_recognition"):
+            _apply_medium_table_recognition(
+                local_model_context,
+                model_list,
+                inline_formula_list,
+                np_images,
+            )
         # 将行间公式span回填入block
         _apply_medium_display_formula_results(
             model_list,
@@ -266,11 +285,12 @@ def _process_text_and_formulas(
             images_pil_list,
         )
         # 使用ocr识别行间公式标号
-        _apply_medium_formula_number_ocr(
-            local_model_context,
-            model_list,
-            np_images,
-        )
+        with stage_timer("pdf.formula_numbers"):
+            _apply_medium_formula_number_ocr(
+                local_model_context,
+                model_list,
+                np_images,
+            )
 
     # 行间公式标号回填到block
     for page_model_list in model_list:
@@ -278,31 +298,36 @@ def _process_text_and_formulas(
 
     need_rec_img = parse_mode == "ocr" and effort == "medium"
     # vlm没有执行ocr，需要ocr_det
-    ocr_res_list = _ocr_det(
-        local_model_context,
-        np_images,
-        model_list,
-        mfd_res,
-        need_rec_img,
-        ocr_det_type,
-    )
+    with stage_timer("pdf.ocr_detection"):
+        ocr_res_list = _ocr_det(
+            local_model_context,
+            np_images,
+            model_list,
+            mfd_res,
+            need_rec_img,
+            ocr_det_type,
+        )
 
     # 如果有rec_img则做ocr_rec
     if need_rec_img:
-        _apply_ocr_rec_results(local_model_context, ocr_res_list)
+        with stage_timer("pdf.ocr_recognition"):
+            _apply_ocr_rec_results(local_model_context, ocr_res_list)
 
-    return _fill_window_block_content_and_lines(
-        images_list,
-        pdf_pages,
-        model_list,
-        inline_formula_list,
-        ocr_res_list,
-        parse_mode,
-        effort,
-        ocr_det_type,
-        local_model_context,
-        page_text_geometries,
-    )
+    with stage_timer("pdf.text_fill"):
+        return _fill_window_block_content_and_lines(
+            images_list,
+            pdf_pages,
+            model_list,
+            inline_formula_list,
+            ocr_res_list,
+            parse_mode,
+            effort,
+            ocr_det_type,
+            local_model_context,
+            page_text_geometries,
+            page_vector_geometries=page_vector_geometries,
+            **({"page_snapshots": page_snapshots} if page_snapshots is not None else {}),
+        )
 
 
 @dataclass
@@ -319,16 +344,31 @@ class _WindowInputs:
     high_vlm_blocks: list[list[dict[str, Any]]]
     accepted_native_tables: list[list[dict[str, Any]]]
     page_text_geometries: list[PDFPageTextGeometry | None] | None
+    page_vector_geometries: list[PDFPageVectorGeometry | None] | None = None
+    page_snapshots: PageSnapshotCache | None = None
+    inline_recognition: InlineRecognitionBatch | None = None
+    inline_outputs: list[TextRecognitionResult] | None = None
 
     def close(self) -> None:
         """推理及回填真正退出后关闭图片，仅清除本层拥有的容器。"""
         try:
-            _close_images(self.images_list)
+            try:
+                if self.inline_recognition is not None:
+                    self.inline_recognition.close()
+            finally:
+                _close_images(self.images_list)
         finally:
+            self.inline_outputs = None
+            self.inline_recognition = None
             self.images_list.clear()
             self.images_pil_list.clear()
             self.np_images.clear()
             self.window_pages.clear()
+            if self.page_text_geometries is not None:
+                self.page_text_geometries.clear()
+            if self.page_vector_geometries is not None:
+                self.page_vector_geometries.clear()
+            clear_page_snapshot_cache(self.page_snapshots)
 
 
 def _prepare_pdf_window(
@@ -342,57 +382,73 @@ def _prepare_pdf_window(
     hybrid_model: HybridLocalModelContext,
 ) -> _WindowInputs:
     """渲染并准备布局、原生表格和 VLM 输入；失败时由本阶段关闭图片。"""
+    from .tables import _apply_native_txt_table_priority, _apply_table_orientations, _split_native_high_table_blocks
+
     images_list: list[dict[str, Any]] = []
     images_pil_list = []
     np_images = []
     table_items = []
+    page_text_geometries: list[PDFPageTextGeometry | None] | None = None
+    page_vector_geometries: list[PDFPageVectorGeometry | None] | None = None
+    page_snapshots: PageSnapshotCache | None = None
     try:
         window_pages = _get_window_pdf_pages(document, window)
-        images_list = load_images_from_pdf_bytes_range(
-            pdf_bytes=file_bytes,
-            start_page_id=window.start,
-            end_page_id=window.end,
-            image_type="pil_img",
-        )
+        with stage_timer("pdf.render"):
+            images_list = load_images_from_pdf_bytes_range(
+                pdf_bytes=file_bytes,
+                document=document,
+                start_page_id=window.start,
+                end_page_id=window.end,
+                image_type="pil_img",
+            )
         if len(window_pages) != len(images_list):
             raise ValueError("Hybrid processing window PDF page count does not match image count")
         images_pil_list = [image_dict["img_pil"] for image_dict in images_list]
         _log_processing_window(window, page_count, len(images_pil_list))
-        page_text_geometries: list[PDFPageTextGeometry | None] | None = (
+        page_text_geometries = (
             [None] * len(window_pages) if parse_mode == "txt" and effort in {"medium", "high", "xhigh"} else None
         )
+        page_vector_geometries = [None] * len(window_pages) if page_text_geometries is not None else None
+        page_snapshots = create_page_snapshot_cache(window_pages, enabled=page_text_geometries is not None)
 
         local_model_context = hybrid_model
         if local_model_context is None:
             raise ValueError("Hybrid local model context is required outside Flash TXT mode")
         np_images = [np.asarray(pil_image).copy() for pil_image in images_pil_list]
-        images_layout_res = local_model_context.layout_model.batch_predict(
-            images_pil_list, batch_size=min(8, BATCH_RATIO * LAYOUT_BASE_BATCH_SIZE)
-        )
+        with stage_timer("pdf.layout"):
+            images_layout_res = local_model_context.layout_model.batch_predict(
+                images_pil_list, batch_size=min(8, BATCH_RATIO * LAYOUT_BASE_BATCH_SIZE)
+            )
 
         # 使用小模型layout时对layout的表格做旋转检测
         if effort in ["flash", "medium", "high"]:
             table_items = _collect_table_items(images_layout_res, np_images)
             if table_items:
-                _apply_table_orientations(
-                    table_items,
-                    parse_mode,
-                    window_pages,
-                    images_list,
-                    local_model_context,
-                )
+                with stage_timer("pdf.table_orientation"):
+                    _apply_table_orientations(
+                        table_items,
+                        parse_mode,
+                        window_pages,
+                        images_list,
+                        local_model_context,
+                        page_text_geometries,
+                        **({"page_snapshots": page_snapshots} if page_snapshots is not None else {}),
+                    )
 
         vl_style_layout_blocks = _build_vl_style_layout_blocks(images_layout_res, images_pil_list)
 
         if parse_mode == "txt" and effort in {"medium", "high"}:
-            native_table_summary = _apply_native_txt_table_priority(
-                vl_style_layout_blocks,
-                images_layout_res,
-                window_pages,
-                images_list,
-                effort=effort,
-                page_text_geometries=page_text_geometries,
-            )
+            with stage_timer("pdf.native_tables"):
+                native_table_summary = _apply_native_txt_table_priority(
+                    vl_style_layout_blocks,
+                    images_layout_res,
+                    window_pages,
+                    images_list,
+                    effort=effort,
+                    page_text_geometries=page_text_geometries,
+                    page_vector_geometries=page_vector_geometries,
+                    **({"page_snapshots": page_snapshots} if page_snapshots is not None else {}),
+                )
             if native_table_summary.total:
                 native_table_stats = {
                     "effort": effort,
@@ -405,7 +461,7 @@ def _prepare_pdf_window(
                     "removed_formula_blocks": native_table_summary.removed_formula_blocks,
                     "removed_formula_layout_items": native_table_summary.removed_formula_layout_items,
                 }
-                logger.bind(native_table_priority=native_table_stats).info(
+                logger.bind(native_table_priority=native_table_stats).debug(
                     "Hybrid native table priority. "
                     f"effort={native_table_stats['effort']}, total={native_table_stats['total']}, "
                     f"accepted={native_table_stats['accepted']}, "
@@ -432,6 +488,8 @@ def _prepare_pdf_window(
             high_vlm_blocks,
             accepted_native_tables,
             page_text_geometries,
+            page_vector_geometries,
+            page_snapshots=page_snapshots,
         )
     except BaseException:
         try:
@@ -440,29 +498,27 @@ def _prepare_pdf_window(
             images_list.clear()
             images_pil_list.clear()
             np_images.clear()
+            if page_text_geometries is not None:
+                page_text_geometries.clear()
+            if page_vector_geometries is not None:
+                page_vector_geometries.clear()
+            clear_page_snapshot_cache(page_snapshots)
         raise
     finally:
         table_items.clear()
 
 
-def _finish_pdf_window(
+def _prepare_window_result(
     state: _WindowInputs,
     window_model_list: list[Any],
     *,
     effort: AnalyzeEffort,
     parse_mode: Literal["txt", "ocr"],
-    hybrid_model: HybridLocalModelContext,
 ) -> list[list[dict[str, Any]]]:
-    """按原有顺序回填推理结果、文本公式与视觉素材。"""
-    images_list = state.images_list
-    window_pages = state.window_pages
-    images_pil_list = state.images_pil_list
-    np_images = state.np_images
-    images_layout_res = state.images_layout_res
-    vl_style_layout_blocks = state.vl_style_layout_blocks
-    page_text_geometries = state.page_text_geometries
-    window = state.window
-    local_model_context = hybrid_model
+    """先确定最终版面与原生表格归属，再准备表外行内切片。"""
+    from .inline_recognition import prepare_inline_recognition
+    from .tables import _restore_native_high_table_blocks
+
     if parse_mode == "txt" and effort == "high":
         window_model_list = _restore_native_high_table_blocks(window_model_list, state.accepted_native_tables)
     if effort in {"high", "xhigh"}:
@@ -471,8 +527,44 @@ def _finish_pdf_window(
         _normalize_xhigh_vlm_blocks(window_model_list)
         _apply_layout_title_split(
             window_model_list,
-            images_layout_res,
-            [_normalize_page_size(image) for image in images_pil_list],
+            state.images_layout_res,
+            [_normalize_page_size(image) for image in state.images_pil_list],
+        )
+    if parse_mode == "txt" and effort in {"high", "xhigh"}:
+        state.inline_recognition = prepare_inline_recognition(
+            state.images_layout_res, window_model_list, state.images_pil_list
+        )
+        state.inline_outputs = []
+    return window_model_list
+
+
+def _finish_pdf_window(
+    state: _WindowInputs,
+    window_model_list: list[list[dict[str, Any]]],
+    *,
+    effort: AnalyzeEffort,
+    parse_mode: Literal["txt", "ocr"],
+    hybrid_model: HybridLocalModelContext,
+) -> list[list[dict[str, Any]]]:
+    """在本地模型锁内完成失败片段回退、正文回填与视觉素材。"""
+    from .formulas import optimize_hybrid_formula_number_blocks
+    from .inline_recognition import finish_inline_recognition
+    from .ocr import _apply_seal_ocr
+
+    images_list = state.images_list
+    window_pages = state.window_pages
+    np_images = state.np_images
+    images_layout_res = state.images_layout_res
+    vl_style_layout_blocks = state.vl_style_layout_blocks
+    page_text_geometries = state.page_text_geometries
+    window = state.window
+    local_model_context = hybrid_model
+    inline_options: dict[str, list[list[dict[str, Any]]]] = {}
+    if state.inline_recognition is not None:
+        if state.inline_outputs is None:
+            raise ValueError("Missing window inline recognition outputs")
+        inline_options["recognized_inline_formulas"] = finish_inline_recognition(
+            state.inline_recognition, state.inline_outputs, hybrid_model, np_images, page_offset=window.start
         )
 
     if effort == "flash":
@@ -482,6 +574,7 @@ def _finish_pdf_window(
             window_model_list,
             local_model_context,
             images_layout_res,
+            np_images=np_images,
         )
         # Flash OCR 在表内对象清理后复用统一公式编号合并，确保视觉裁图包含编号区域。
         for page_model_list in window_model_list:
@@ -496,21 +589,27 @@ def _finish_pdf_window(
             local_model_context,
             images_layout_res,
             page_text_geometries,
+            page_vector_geometries=state.page_vector_geometries,
+            **({"page_snapshots": state.page_snapshots} if state.page_snapshots is not None else {}),
+            np_images=np_images,
+            **inline_options,
         )
 
     if effort in {"medium", "high"}:
-        _apply_seal_ocr(local_model_context, window_model_list, np_images)
+        with stage_timer("pdf.seals"):
+            _apply_seal_ocr(local_model_context, window_model_list, np_images)
     elif effort == "xhigh":
         _supplement_missing_image_block_containers(
             window_model_list,
             vl_style_layout_blocks,
         )
 
-    _attach_visual_block_images(
-        window_model_list,
-        images_list,
-        page_start_index=window.start,
-    )
+    with stage_timer("pdf.image_assets"):
+        _attach_visual_block_images(
+            window_model_list,
+            images_list,
+            page_start_index=window.start,
+        )
     return window_model_list
 
 
@@ -568,6 +667,10 @@ def _process_pdf_window(
             else:
                 result = vlm_predictor.batch_two_step_extract(**options)
         _emit_progress(progress_callback, window.start, page_count, "postprocess")
+        result = _prepare_window_result(state, result, effort=effort, parse_mode=parse_mode)
+        if state.inline_recognition is not None and state.inline_recognition.crops:
+            with stage_timer("pdf.inline_vlm"):
+                state.inline_outputs = vlm_predictor.batch_recognize_text(state.inline_recognition.images)
         with local_model_stage(hybrid_model.device):
             return _finish_pdf_window(state, result, effort=effort, parse_mode=parse_mode, hybrid_model=hybrid_model)
     finally:
@@ -610,6 +713,25 @@ def _finish_locked_window(
         return _finish_pdf_window(state, result, effort=effort, parse_mode=parse_mode, hybrid_model=hybrid_model)
 
 
+async def _run_window_prepare(prepare: Callable[[], None], render_session: PDFRenderSession | None) -> None:
+    """取消时先中止会话渲染，再等待准备线程退出，避免文档提前关闭。"""
+    if render_session is None:
+        return await run_sync(prepare)
+    work = asyncio.create_task(asyncio.to_thread(prepare))
+    try:
+        return await asyncio.shield(work)
+    except asyncio.CancelledError:
+        cleanup = asyncio.create_task(asyncio.to_thread(render_session.cancel))
+        try:
+            await drain_future(cleanup)
+        finally:
+            try:
+                await drain_future(work)
+            except BaseException:
+                pass
+        raise
+
+
 async def aio_process_pdf_windows(
     file_bytes: bytes,
     document: PDFDocument,
@@ -627,6 +749,7 @@ async def aio_process_pdf_windows(
     windows = _build_processing_windows(page_count, window_size)
     _log_processing_window_plan(page_count, window_size, len(windows))
     model_list = []
+    render_session = get_document_render_session(document) if windows else None
     for window in windows:
         state = None
         try:
@@ -649,7 +772,7 @@ async def aio_process_pdf_windows(
 
             _emit_progress(progress_callback, window.start, page_count, "prepare")
             try:
-                await run_sync(prepare)
+                await _run_window_prepare(prepare, render_session)
             finally:
                 state = holder[0] if holder else None
             _emit_progress(progress_callback, window.start, page_count, "inference")
@@ -659,6 +782,10 @@ async def aio_process_pdf_windows(
             else:
                 result = await vlm_predictor.aio_batch_two_step_extract(**options)
             _emit_progress(progress_callback, window.start, page_count, "postprocess")
+            result = await run_sync(_prepare_window_result, state, result, effort=effort, parse_mode=parse_mode)
+            if state.inline_recognition is not None and state.inline_recognition.crops:
+                with stage_timer("pdf.inline_vlm"):
+                    state.inline_outputs = await vlm_predictor.aio_batch_recognize_text(state.inline_recognition.images)
             model_list.extend(
                 await run_sync(
                     _finish_locked_window,
@@ -669,6 +796,11 @@ async def aio_process_pdf_windows(
                     hybrid_model=hybrid_model,
                 )
             )
+        except asyncio.CancelledError:
+            if render_session is not None:
+                cleanup = asyncio.create_task(asyncio.to_thread(render_session.cancel))
+                await drain_future(cleanup)
+            raise
         finally:
             if state is not None:
                 await run_sync(state.close)
@@ -695,15 +827,24 @@ def process_pdf_windows(
     if flash_txt_mode:
         # Flash 原生结果只按视觉块需求补图，不再进入供推理使用的全页渲染窗口。
         from docvortex.analyzers.native import PdfModel
+        from docvortex.document.pdf.constants import MODEL_JSON_VISUAL_BLOCK_TYPES
 
         _emit_progress(progress_callback, 0, page_count, "inference")
         model_list = PdfModel().predict(document)
+        # 纯文本不创建会话输入文件；视觉容器会在引擎补图前折叠为 image。
+        needs_images = any(
+            block.get("type") in MODEL_JSON_VISUAL_BLOCK_TYPES or block.get("type") == "image_block"
+            for page in model_list
+            for block in page
+        )
+        render_session = get_document_render_session(document) if needs_images else None
         attach_visual_block_images_from_pdf(
             document,
             model_list,
             window_size=_configured_window_size(default=64),
             timeout=get_load_images_timeout(),
             threads=get_load_images_threads(),
+            **({"session": render_session} if render_session is not None else {}),
         )
         _emit_progress(progress_callback, page_count, page_count, "done")
         return model_list

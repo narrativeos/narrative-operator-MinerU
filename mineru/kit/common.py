@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import zipfile
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Literal, TypeAlias
 
 from ..filetypes import PARSEABLE_EXTENSIONS
@@ -66,24 +67,19 @@ def resolve_single_output_path(source: Path, output: Path, format: KitFormat) ->
 def resolve_batch_output_paths(paths: list[Path], output: Path, format: KitFormat) -> dict[Path, Path]:
     if any(path.parent == path for path in paths):
         raise ValueError(t("Invalid input path."))
-    multi_input = len(paths) > 1
-    has_directory_input = False
-    if multi_input or has_directory_input:
-        if is_output_path_file_like(output):
-            raise ValueError(t("When input is multiple files or directories, --output must be a directory path."))
-
-    output_dir = output
-    if output.exists() and output.is_file():
+    if len(paths) > 1 and is_output_path_file_like(output):
         raise ValueError(t("When input is multiple files or directories, --output must be a directory path."))
 
     destinations: dict[Path, Path] = {}
     seen: dict[Path, Path] = {}
     for source in paths:
         dest = (
-            resolve_single_output_path(source, output_dir, format)
+            resolve_single_output_path(source, output, format)
             if len(paths) == 1
-            else output_dir / f"{source.stem}{OUTPUT_FILE_SUFFIXES[format]}"
+            else output / f"{source.stem}{OUTPUT_FILE_SUFFIXES[format]}"
         )
+        if dest.resolve() == source.resolve():
+            raise ValueError(t("Output path must not be the same as the input file: {path}", path=source))
         existing = seen.get(dest)
         if existing is not None:
             raise ValueError(
@@ -110,6 +106,7 @@ def build_remote_api_url(remote: bool, remote_url: str | None) -> str | None:
 
 
 def save_parse_result(result: ParseResult, dest: Path, format: KitFormat) -> None:
+    """保存解析结果，ZIP 使用独立临时目录并在成功或异常退出时清理。"""
     dest.parent.mkdir(parents=True, exist_ok=True)
     if format == "markdown":
         _write_utf8_text(dest, result.markdown())
@@ -118,20 +115,15 @@ def save_parse_result(result: ParseResult, dest: Path, format: KitFormat) -> Non
         _write_utf8_text(dest, result.to_json())
         return
     if format == "zip":
-        tmp_dir = dest.parent / f".{dest.stem}"
-        writer = FileBasedDataWriter(str(tmp_dir))
-        result.save(writer)
-        with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED) as zf:
-            for child in sorted(tmp_dir.rglob("*")):
-                if child.is_file():
-                    zf.write(child, arcname=child.relative_to(tmp_dir).as_posix())
-        for child in sorted(tmp_dir.rglob("*"), reverse=True):
-            if child.is_file():
-                child.unlink()
-            else:
-                child.rmdir()
-        if tmp_dir.exists():
-            tmp_dir.rmdir()
+        # 临时素材沿用输出盘，避免大文档占满系统临时盘；只清理本次导出创建的独立目录。
+        with TemporaryDirectory(prefix=".mineru-kit-", dir=dest.parent) as tmp_dir_name:
+            tmp_dir = Path(tmp_dir_name)
+            writer = FileBasedDataWriter(tmp_dir_name)
+            result.save(writer)
+            with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED) as zf:
+                for child in sorted(tmp_dir.rglob("*")):
+                    if child.is_file():
+                        zf.write(child, arcname=child.relative_to(tmp_dir).as_posix())
         return
     raise ValueError(t("Unsupported format: {format}", format=format))
 

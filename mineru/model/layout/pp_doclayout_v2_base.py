@@ -1,7 +1,7 @@
 # Copyright (c) Opendatalab. All rights reserved.
 """PP-DocLayoutV2 的后处理与可视化逻辑（与推理引擎无关）。
 
-本模块只依赖 numpy / cv2 / PIL，不依赖 torch / transformers，
+本模块使用 numpy / PIL 和 DocVortex 公共几何接口，不依赖 torch / transformers，
 供 transformers 版（`pp_doclayoutv2.py`）和 ONNX 版（`pp_doclayout_v2_onnx.py`）
 共同复用，保证两个后端的输出后处理完全一致。
 """
@@ -52,33 +52,34 @@ PP_DOCLAYOUT_V2_LABELS = [
 
 PP_DOCLAYOUT_V2_LABEL_TO_ID = {label: index for index, label in enumerate(PP_DOCLAYOUT_V2_LABELS)}
 
-# Per-class confidence threshold used before reading-order decoding.
+# MinerU 输出准入阈值：默认 0.45，摘要使用 0.5，正文、标题和行间公式使用 0.4。
+# 该表独立于模型内部阅读顺序模块的分类配置。
 DEFAULT_CLASS_THRESHOLDS = [
     0.5,  # 0  abstract
-    0.5,  # 1  algorithm
-    0.5,  # 2  aside_text
-    0.5,  # 3  chart
-    0.5,  # 4  content
+    0.45,  # 1  algorithm
+    0.45,  # 2  aside_text
+    0.45,  # 3  chart
+    0.45,  # 4  content
     0.4,  # 5  display_formula
     0.4,  # 6  doc_title
-    0.5,  # 7  figure_title
-    0.5,  # 8  footer
-    0.5,  # 9  footer_image
-    0.5,  # 10 footnote
-    0.5,  # 11 formula_number
-    0.5,  # 12 header
-    0.5,  # 13 header_image
-    0.5,  # 14 image
-    0.4,  # 15 inline_formula
-    0.5,  # 16 number
+    0.45,  # 7  figure_title
+    0.45,  # 8  footer
+    0.45,  # 9  footer_image
+    0.45,  # 10 footnote
+    0.45,  # 11 formula_number
+    0.45,  # 12 header
+    0.45,  # 13 header_image
+    0.45,  # 14 image
+    0.45,  # 15 inline_formula
+    0.45,  # 16 number
     0.4,  # 17 paragraph_title
-    0.5,  # 18 reference
-    0.5,  # 19 reference_content
+    0.45,  # 18 reference
+    0.45,  # 19 reference_content
     0.45,  # 20 seal
-    0.5,  # 21 table
+    0.45,  # 21 table
     0.4,  # 22 text
     0.4,  # 23 vertical_text
-    0.5,  # 24 vision_footnote
+    0.45,  # 24 vision_footnote
 ]
 
 # Reading-order head class remap used by the original upstream model.
@@ -132,7 +133,7 @@ class PPDocLayoutV2PostProcessor:
     """PP-DocLayoutV2 检测结果的后处理逻辑。
 
     所有方法都是纯 numpy/Python 实现，不依赖 torch/transformers。
-    子类只需提供 ``conf`` / ``use_paddlex_filter_boxes`` 等实例属性，
+    子类只需提供 ``use_paddlex_filter_boxes`` 等实例属性，
     并实现 ``predict`` / ``batch_predict`` 即可。
     """
 
@@ -147,6 +148,23 @@ class PPDocLayoutV2PostProcessor:
         "number",
         "aside_text",
     }
+    # 仅平铺文本块允许按同类完整包含去重，公式与视觉/列表容器保留各自层级。
+    NESTED_TEXT_LABELS = frozenset(
+        {
+            "text",
+            "vertical_text",
+            "abstract",
+            "doc_title",
+            "paragraph_title",
+            "reference_content",
+            "header",
+            "footer",
+            "footnote",
+            "aside_text",
+            "figure_title",
+            "vision_footnote",
+        }
+    )
 
     # ------------------------------------------------------------------
     # bbox 几何计算
@@ -266,14 +284,21 @@ class PPDocLayoutV2PostProcessor:
     def _is_header_footer_boundary_candidate(cls, box: Dict, anchor_labels: set[str]) -> bool:
         """判断普通块是否可被页眉/页脚/页码边界规则改标。"""
         label = box.get("label")
+        # 未被明确页眉页脚父框覆盖的公式仍保留公式身份，避免仅按页边位置误改标。
+        if cls._is_formula_box(box):
+            return False
         if label in cls.HEADER_FOOTER_BOUNDARY_EXEMPT_LABELS:
             return False
         return label not in anchor_labels
 
     @classmethod
     def _is_footnote_relabel_candidate(cls, box: Dict) -> bool:
-        """排除页眉、页脚、页码、页边注等非正文区域块，保留正文内容块。"""
-        return box.get("label") not in cls.PAGE_REGION_LABELS
+        """保留公式及编号身份，避免脚注内公式被改成独立脚注并抢占原生文本。"""
+        return (
+            box.get("label") not in cls.PAGE_REGION_LABELS
+            and not cls._is_formula_box(box)
+            and not cls._is_formula_number_box(box)
+        )
 
     @staticmethod
     def _is_reference_box(box: Dict) -> bool:
@@ -462,6 +487,37 @@ class PPDocLayoutV2PostProcessor:
         return [boxes[index] for index in kept_indexes]
 
     @classmethod
+    def _filter_nested_text_boxes(cls, boxes: List[Dict]) -> List[Dict]:
+        """过滤改标后同类且完全包含的文本框，保留大框并维持其原始阅读顺序。"""
+        candidates = sorted(
+            (
+                (index, box)
+                for index, box in enumerate(boxes)
+                if box.get("label") in cls.NESTED_TEXT_LABELS
+                and not cls._is_formula_box(box)
+                and not cls._is_formula_number_box(box)
+            ),
+            key=lambda item: (
+                -cls._calculate_bbox_area(item[1]["bbox"]),
+                -float(item[1].get("score", 0.0)),
+                item[0],
+            ),
+        )
+        kept_by_label: dict[str, list[Dict]] = {}
+        dropped_indexes: set[int] = set()
+        for index, box in candidates:
+            parents = kept_by_label.setdefault(box["label"], [])
+            x0, y0, x1, y1 = box["bbox"]
+            if any(
+                parent["bbox"][0] <= x0 and parent["bbox"][1] <= y0 and parent["bbox"][2] >= x1 and parent["bbox"][3] >= y1
+                for parent in parents
+            ):
+                dropped_indexes.add(index)
+            else:
+                parents.append(box)
+        return [box for index, box in enumerate(boxes) if index not in dropped_indexes]
+
+    @classmethod
     def _merge_nested_formula_boxes(
         cls,
         boxes: List[Dict],
@@ -532,6 +588,30 @@ class PPDocLayoutV2PostProcessor:
             cls._set_formula_label(box, target_label)
 
         return boxes
+
+    @classmethod
+    def _filter_formula_boxes_inside_page_marginals(
+        cls,
+        boxes: List[Dict],
+        cover_threshold: float = 0.8,
+    ) -> List[Dict]:
+        """删除被明确页眉页脚父框覆盖的公式框，避免页边小公式生成重叠文本 span。"""
+
+        marginal_labels = {"header", "header_image", "footer", "footer_image"}
+        marginal_parents = [box for box in boxes if box.get("label") in marginal_labels]
+        if not marginal_parents:
+            return boxes
+
+        filtered_boxes = []
+        for box in boxes:
+            if not cls._is_formula_box(box):
+                filtered_boxes.append(box)
+                continue
+            # 仅按公式自身被明确父框覆盖的比例过滤，不使用页面上下坐标带猜测归属。
+            if any(cls._calculate_cover_ratio(box["bbox"], parent["bbox"]) >= cover_threshold for parent in marginal_parents):
+                continue
+            filtered_boxes.append(box)
+        return filtered_boxes
 
     @classmethod
     def _relabel_header_footer_boundary_blocks(
@@ -648,10 +728,15 @@ class PPDocLayoutV2PostProcessor:
         boxes: List[Dict],
         image_size: Optional[Tuple[int, int]] = None,
     ) -> List[Dict]:
+        """统一两种后端的公式保护、边界改标与最终文本框去重。"""
         processed_boxes = [{**box, "bbox": list(box["bbox"])} for box in boxes]
         processed_boxes = cls._deduplicate_boxes_by_iou(processed_boxes, iou_threshold=0.9)
         processed_boxes = cls._merge_nested_formula_boxes(processed_boxes, overlap_threshold=0.7)
         processed_boxes = cls._relabel_formula_boxes(processed_boxes, overlap_threshold=0.7)
+        processed_boxes = cls._filter_formula_boxes_inside_page_marginals(
+            processed_boxes,
+            cover_threshold=0.8,
+        )
         processed_boxes = cls._relabel_header_footer_boundary_blocks(
             processed_boxes,
             image_size=image_size,
@@ -660,6 +745,7 @@ class PPDocLayoutV2PostProcessor:
             processed_boxes,
             cover_threshold=0.8,
         )
+        processed_boxes = cls._filter_nested_text_boxes(processed_boxes)
         return cls._renumber_indices(processed_boxes)
 
     @classmethod
@@ -668,8 +754,10 @@ class PPDocLayoutV2PostProcessor:
         boxes: List[Dict],
         drop_inline_formula: bool = True,
     ) -> List[Dict]:
+        """沿用既有过滤判定，仅让吞并子图的 image 大框继承最早子图位置。"""
         filtered_boxes = [dict(box) for box in boxes if not cls._is_reference_box(box)]
         dropped_indexes = set()
+        image_positions: dict[int, int] = {}
 
         for i in range(len(filtered_boxes)):
             if i in dropped_indexes:
@@ -712,11 +800,21 @@ class PPDocLayoutV2PostProcessor:
                         if "table" not in labels or labels <= {"table", "image", "seal", "chart"}:
                             continue
                     if box_area_i >= box_area_j:
-                        dropped_indexes.add(j)
+                        keep_index, drop_index = i, j
                     else:
-                        dropped_indexes.add(i)
+                        keep_index, drop_index = j, i
+                    dropped_indexes.add(drop_index)
+                    if labels == {"image"} and box_area_i != box_area_j:
+                        # 不计大图原位置；子图此前吞并过其他图时，继续传递其已继承的位置。
+                        child_position = image_positions.get(drop_index, drop_index)
+                        image_positions[keep_index] = min(image_positions.get(keep_index, child_position), child_position)
 
-        kept_boxes = [box for index, box in enumerate(filtered_boxes) if index not in dropped_indexes]
+        # 判定全部完成后才重排，避免位置调整改变后续配对、吞并及保留框选择。
+        kept_indexes = sorted(
+            (index for index in range(len(filtered_boxes)) if index not in dropped_indexes),
+            key=lambda index: image_positions.get(index, index),
+        )
+        kept_boxes = [filtered_boxes[index] for index in kept_indexes]
         return cls._renumber_indices(kept_boxes)
 
     # ------------------------------------------------------------------

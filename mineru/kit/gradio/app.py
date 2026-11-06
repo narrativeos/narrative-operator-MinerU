@@ -6,39 +6,50 @@ import asyncio
 import html
 import json
 import os
-import time
-from contextlib import aclosing
-from pathlib import Path
+import uuid
 from collections.abc import Callable
-from typing import Any, Literal
+from contextlib import suppress
+from pathlib import Path
+from typing import Any
 from urllib.parse import quote
 
-from ...errors import MineruError
-from ...filetypes import FLASH_ONLY_PARSE_EXTENSIONS, IMAGE_EXTENSIONS, OFFICE_EXTENSIONS, PARSEABLE_EXTENSIONS, PDF_EXTENSIONS
-from ...types import TIERS, Tier
+from ...filetypes import (
+    FLASH_ONLY_PARSE_EXTENSIONS,
+    HTML_EXTENSIONS,
+    IMAGE_EXTENSIONS,
+    MHTML_EXTENSIONS,
+    OFFICE_EXTENSIONS,
+    PARSEABLE_EXTENSIONS,
+    PDF_EXTENSIONS,
+)
+from ...types import TIERS, ServerStartupTier, Tier, select_default_task_tier
 from ...utils.logger import configure_global_log_level
 from ...utils.stdio import configure_standard_streams
-from .artifacts import RunArtifacts, persist_parse_result, render_download, render_html_preview
+from .artifacts import RunArtifacts, render_download
 from .client import (
     GradioArtifactClient,
     ManagedLocalApiServer,
     V1ArtifactClient,
     V1ServerCapabilities,
 )
+from .conversion import ConversionInput, SessionConversions, await_task_completion
+from .conversion_service import ConversionService, ParseClient
+from .conversion_ui import build_conversion_receipt, conversion_updates, download_updates
+from .document_io import GradioDocumentIO, LocalGradioDocumentIO
+from .epub_preview import register_epub_preview_resources
 from .i18n import MESSAGES, localized_text, preview_placeholder, translations
-from .ofd_preview import prepare_ofd_preview
-from .page_range import effective_page_range as _effective_page_range
-from .page_range import pdf_page_metadata, validate_max_pages
+from .lifecycle import with_setup_loop
+from .page_range import validate_max_pages
 from .pdf_preview import pdf_preview_js, register_pdf_preview_resources
+from .source_preview import prepare_source_preview
 from .status import (
     DEFAULT_STATUS as _DEFAULT_STATUS,
-    STATUS_COMPLETED,
+)
+from .status import (
     STATUS_PREPARING_REQUEST,
-    STATUS_PROCESSING_OUTPUT,
-    STATUS_QUEUED_LOCALLY,
-    StatusPanelState,
+)
+from .status import (
     status_html as _status_html,
-    stream_status_updates,
 )
 
 _DOWNLOAD_FORMATS: tuple[tuple[str, str], ...] = (
@@ -61,15 +72,6 @@ _DOWNLOAD_ICON_PATHS: dict[str, str] = {
     "epub": "M12 6c-3-2-6-2-10-2v15c4 0 7 0 10 2 3-2 6-2 10-2V4c-4 0-7 0-10 2v15",
     "pdf": "M14 3H5v18h14V8l-5-5v5h5M8 17c3-4 5-8 4-8-2 0-1 7 4 7 3 0-5-3-8 1-1 2 1 1 2 0",
 }
-_DEFAULT_TIER = "standard"
-_LATEX_DELIMITERS_A = [
-    {"left": "$$", "right": "$$", "display": True},
-    {"left": "$", "right": "$", "display": False},
-]
-_LATEX_DELIMITERS_B = [
-    {"left": "\\(", "right": "\\)", "display": False},
-    {"left": "\\[", "right": "\\]", "display": True},
-]
 _DOWNLOAD_ICON_HTML = f"""
 <button type="button" class="mineru-kit-download-icon" title="Download results" aria-label="Download results"
         data-mineru-i18n-key="download_results" data-mineru-i18n-attr="title aria-label"
@@ -164,31 +166,89 @@ _KIT_MENU_CSS = """
 }
 #mineru-kit-download-options :is(button, a):hover { background: var(--background-fill-secondary, #f3f4f6); }
 .mineru-kit-empty-preview { min-height: 160px; display: grid; place-items: center; opacity: .65; }
-/* Gradio 6.8 会按逗号拆分并重写选择器，PDF/OFD 使用独立选择器避免破坏 :has。 */
-/* PDF/OFD 直接贴合面板边框，独立预览不再沿用旧组件的标签留白与额外高度。 */
-.mineru-kit-preview:has(.mineru-pdf-frame), .mineru-kit-preview:has(.mineru-ofd-frame) { padding: 0; gap: 0; overflow: hidden; }
+/* Gradio 6.x 仍按逗号拆分并重写选择器，PDF/源文档预览使用独立选择器避免破坏 :has。 */
+/* PDF/源文档预览直接贴合面板边框，独立预览不再沿用旧组件的标签留白与额外高度。 */
+.mineru-kit-preview:has(.mineru-pdf-frame),
+.mineru-kit-preview:has(.mineru-source-frame),
+.mineru-kit-preview:has(.mineru-epub-frame) {
+    padding: 0; gap: 0; overflow: hidden;
+    min-height: var(--mineru-preview-content-height, 775px) !important;
+}
 .mineru-kit-preview > .block.mineru-kit-pdf-preview,
-.mineru-kit-preview > .block.mineru-kit-ofd-preview {
+.mineru-kit-preview > .block.mineru-kit-source-preview {
     height: var(--mineru-preview-content-height, 775px) !important;
     min-height: 0 !important; max-height: none !important;
 }
-.mineru-kit-pdf-preview, .mineru-kit-ofd-preview { height: 100%; padding: 0 !important; }
+.mineru-kit-pdf-preview, .mineru-kit-source-preview { height: 100%; padding: 0 !important; }
+.mineru-kit-source-preview:has(.mineru-epub-frame) {
+    height: var(--mineru-preview-content-height, 775px) !important;
+    min-height: var(--mineru-preview-content-height, 775px) !important;
+}
 .mineru-kit-pdf-preview .html-container, .mineru-kit-pdf-preview .prose,
-.mineru-kit-ofd-preview .html-container, .mineru-kit-ofd-preview .prose { height: 100%; padding: 0 !important; }
+.mineru-kit-source-preview .html-container, .mineru-kit-source-preview .prose { height: 100%; padding: 0 !important; }
 .mineru-kit-pdf-preview:not(:has(.mineru-pdf-frame, [role="alert"])) { display: none !important; }
-.mineru-pdf-frame, .mineru-ofd-frame { display: block; width: 100%; height: 100%; border: 0; }
-.mineru-kit-ofd-preview:not(:has(iframe)):not(:has([data-mineru-i18n-key])) { display: none !important; }
+/* HTML 源预览用固定 viewport 裁剪逻辑舞台。缩放舞台而不是 iframe 本体，
+   避免 Safari/WebKit 在 transform iframe 时把子文档绘制层裁成局部区域。 */
+.mineru-source-viewport {
+    position: relative; display: block; width: 100%; height: 100%; min-height: 0; overflow: hidden;
+}
+.mineru-source-stage {
+    display: block; width: 100%; height: 100%; min-height: 0; transform-origin: 0 0;
+}
+.mineru-pdf-frame, .mineru-source-frame, .mineru-epub-frame {
+    display: block; width: 100%; height: 100%; min-height: 0; border: 0;
+}
+.mineru-kit-source-preview:not(:has(iframe)):not(:has([data-mineru-i18n-key])) { display: none !important; }
 .mineru-kit-image-preview img { max-height: var(--mineru-pdf-page-height, 720px); object-fit: contain; }
-/* 桌面两栏共用行高，PDF/OFD 填满伸展后的面板；窄屏仍采用独立预览高度。 */
+/* 桌面两栏共用行高，PDF/源文档预览填满伸展后的面板；窄屏仍采用独立预览高度。 */
 @media (min-width: 901px) {
   .mineru-kit-results, .mineru-kit-preview:has(.mineru-pdf-frame),
-  .mineru-kit-preview:has(.mineru-ofd-frame) { align-self: stretch !important; height: auto; }
+  .mineru-kit-preview:has(.mineru-source-frame),
+  .mineru-kit-preview:has(.mineru-epub-frame) {
+    align-self: stretch !important;
+    height: auto;
+  }
   .mineru-kit-preview > .block.mineru-kit-pdf-preview,
-  .mineru-kit-preview > .block.mineru-kit-ofd-preview { flex: 1 1 0; height: auto !important; }
+  .mineru-kit-preview > .block.mineru-kit-source-preview {
+    flex: 1 1 0;
+    height: auto !important;
+  }
+  /* 结果栏变高时，EPUB iframe 也必须沿着完整的 Gradio 高度链拉伸，
+     否则固定的默认预览高度下方会露出父容器背景。 */
+  .mineru-kit-workspace:has(.mineru-epub-frame) {
+    align-items: stretch !important;
+  }
+  .mineru-kit-preview:has(.mineru-epub-frame) {
+    height: auto !important;
+    min-height: var(--mineru-preview-content-height, 775px) !important;
+    background: #fff !important;
+  }
+  .mineru-kit-preview:has(.mineru-epub-frame) > .block.mineru-kit-source-preview,
+  .mineru-kit-preview:has(.mineru-epub-frame) .mineru-kit-source-preview,
+  .mineru-kit-preview:has(.mineru-epub-frame) .html-container,
+  .mineru-kit-preview:has(.mineru-epub-frame) .prose,
+  .mineru-kit-preview:has(.mineru-epub-frame) .mineru-epub-frame {
+    height: 100% !important;
+    min-height: 0 !important;
+  }
 }
 @media (max-width: 900px) {
   .mineru-kit-workspace { flex-direction: column !important; }
   .mineru-kit-control, .mineru-kit-preview, .mineru-kit-results { min-width: 0 !important; width: 100% !important; }
+  /* 窄屏改用固定高度、整栏按内容收口：不依赖上面的 flex 拉伸链（移动端引擎
+     可能不把拉伸所得高度视为定值，height:100% 断链时 iframe 会塌到默认
+     ~150px），也避免拉伸模式下 885px min-height 与 775px 正文之间在卡片
+     底部留下死区。与 PDF/源文档预览的窄屏策略一致。 */
+  .mineru-kit-results { min-height: 0; flex: 0 0 auto !important; }
+  .mineru-kit-results > .mineru-markdown-tabs,
+  .mineru-kit-results [role="tabpanel"],
+  .mineru-kit-results [role="tabpanel"] > .column { flex: 0 0 auto; }
+  .mineru-kit-results .mineru-markdown-output,
+  .mineru-kit-results .mineru-structured-json {
+    flex: 0 0 auto !important;
+    height: var(--mineru-preview-content-height, 775px) !important;
+    min-height: var(--mineru-preview-content-height, 775px) !important;
+  }
 }
 """
 
@@ -251,21 +311,12 @@ def _supported_file_types() -> list[str]:
     return [f".{extension}" for extension in sorted(PARSEABLE_EXTENSIONS)]
 
 
-def _default_tier(capabilities: V1ServerCapabilities) -> str:
-    """按服务能力选择默认 tier，优先保持 Standard 语义。"""
-    if _DEFAULT_TIER in capabilities.tiers:
-        return _DEFAULT_TIER
-    for tier in ("advanced", "standard", "basic", "flash"):
-        if tier in capabilities.tiers:
-            return tier
-    return capabilities.tiers[0]
-
-
-def _tier_for_position(position: int | float, tier_choices: list[Tier]) -> Tier:
-    """把离散滑块位置映射为服务支持的 tier，并拒绝越界或非整数位置。"""
-    if isinstance(position, bool) or position not in range(len(tier_choices)):
-        raise ValueError("Invalid tier slider position")
-    return tier_choices[int(position)]
+def _default_tier(capabilities: V1ServerCapabilities) -> Tier:
+    """根据服务能力复用 Tasks 默认选档，空能力集合无法构建解析界面。"""
+    tier = select_default_task_tier(capabilities.tiers)
+    if tier is None:
+        raise ValueError("V1 API server did not advertise any parsing tier")
+    return tier
 
 
 def _file_suffix(path_value: str | Path | None) -> str:
@@ -296,35 +347,24 @@ def _pdf_preview_update(gr: Any, value: str | None) -> Any:
     return gr.update(value=value, visible=False)
 
 
-def _download_updates(gr: Any, *, interactive: bool, run_id: str = "") -> tuple[Any, ...]:
-    """同步当前结果标识，并恢复全部下载按钮的标签与交互状态。"""
-    return (run_id, *(gr.update(value=label, interactive=interactive) for _format_name, label in _DOWNLOAD_FORMATS))
-
-
-def _latex_delimiters(delimiters_type: Literal["a", "b", "all"]) -> list[dict[str, Any]]:
-    """按 CLI 选择返回 Gradio Markdown 组件使用的公式分隔符。"""
-    if delimiters_type == "a":
-        return list(_LATEX_DELIMITERS_A)
-    if delimiters_type == "b":
-        return list(_LATEX_DELIMITERS_B)
-    return [*(_LATEX_DELIMITERS_A), *(_LATEX_DELIMITERS_B)]
-
-
+@with_setup_loop
 def build_gradio_app(
-    client: V1ArtifactClient | GradioArtifactClient,
+    client: ParseClient,
     capabilities: V1ServerCapabilities,
     *,
     output_root: Path,
     enable_example: bool = True,
     enable_api: bool = True,
-    latex_delimiters_type: Literal["a", "b", "all"] = "all",
     max_pages: int | None = None,
+    document_io: GradioDocumentIO | None = None,
 ) -> Any:
     """构建不启动监听端口的 Gradio Blocks 应用，便于单元测试和外部托管。"""
     import gradio as gr
 
     viewer_entry = register_pdf_preview_resources()
+    epub_viewer_entry = register_epub_preview_resources()
     validate_max_pages(max_pages)
+    document_io = document_io if document_io is not None else LocalGradioDocumentIO()
     tier_choices = [tier for tier in TIERS if tier in capabilities.tiers]
     if not tier_choices:
         raise ValueError("V1 API server did not advertise any parsing tier")
@@ -333,13 +373,27 @@ def build_gradio_app(
     examples = _example_files(file_types) if enable_example else []
     app_css = _resource_text("gradio_app.css") + _KIT_MENU_CSS + _download_icon_css()
     i18n = gr.I18n(**translations())
-    app_js = _resource_text("gradio_app.js").replace(
-        "__MINERU_I18N__",
-        f"({_resource_text('gradio_i18n.js')})({json.dumps(MESSAGES, ensure_ascii=False)})",
+    app_js = (
+        _resource_text("gradio_app.js")
+        .replace(
+            "__MINERU_I18N__",
+            f"({_resource_text('gradio_i18n.js')})({json.dumps(MESSAGES, ensure_ascii=False)})",
+        )
+        .replace(
+            "__MINERU_STATUS_TIMER__",
+            _resource_text("gradio_status_timer.js"),
+        )
     )
     # 等待限制放在生成器内部，使其他会话也能立即显示本地排队状态。
-    conversion_slot = asyncio.Semaphore(1)
-    session_tasks: dict[str, set[asyncio.Task[tuple[Any, ...]]]] = {}
+    conversions = SessionConversions()
+    conversion_service = ConversionService(
+        client,
+        tier_choices=tier_choices,
+        output_root=output_root,
+        max_pages=max_pages,
+        slot=conversions.slot,
+        document_io=document_io,
+    )
 
     with gr.Blocks() as demo:
         gr.HTML(
@@ -369,6 +423,7 @@ def build_gradio_app(
                         step=1,
                         precision=0,
                         interactive=len(tier_choices) > 1,
+                        visible=len(tier_choices) > 1,
                         label=i18n("mineru.tier"),
                         show_label=False,
                         elem_classes=["mineru-tier-slider"],
@@ -421,7 +476,12 @@ def build_gradio_app(
                 page_notice = gr.HTML(value="", visible=False, elem_classes=["mineru-page-notice"])
                 with gr.Row(elem_classes=["mineru-actions"]):
                     convert_button = gr.Button(
-                        i18n("mineru.convert"), variant="primary", scale=1, min_width=0, interactive=False
+                        i18n("mineru.convert"),
+                        variant="primary",
+                        scale=1,
+                        min_width=0,
+                        interactive=False,
+                        elem_classes=["mineru-convert-button"],
                     )
                     clear_button = gr.ClearButton(value=i18n("mineru.clear"), scale=1, min_width=1)
                 status_panel = gr.HTML(_status_html(), elem_classes=["mineru-status-panel"])
@@ -438,6 +498,7 @@ def build_gradio_app(
             with gr.Column(scale=4, min_width=340, elem_classes=["mineru-kit-preview", "mineru-preview-pane"]):
                 pdf_preview = gr.File(visible=False, interactive=False, label="PDF", type="filepath")
                 pdf_viewer_entry = gr.File(value=str(viewer_entry), visible=False, interactive=False)
+                epub_viewer_entry_component = gr.File(value=str(epub_viewer_entry), visible=False, interactive=False)
                 pdf_viewer = gr.HTML(
                     value="",
                     apply_default_css=False,
@@ -459,13 +520,13 @@ def build_gradio_app(
                     min_height=320,
                     elem_classes=["mineru-kit-office-preview", "mineru-office-preview-html"],
                 )
-                ofd_preview = gr.HTML(
+                source_preview = gr.HTML(
                     value="",
                     apply_default_css=False,
-                    elem_classes=["mineru-kit-ofd-preview"],
+                    elem_classes=["mineru-kit-source-preview"],
                 )
-                ofd_ticket = gr.Textbox(value="", visible=False)
-                ofd_receipt = gr.Textbox(value="", visible=False)
+                source_ticket = gr.Textbox(value="", visible=False)
+                source_receipt = gr.Textbox(value="", visible=False)
                 generic_preview = gr.HTML(
                     value=preview_placeholder("empty_preview"),
                     visible=True,
@@ -512,6 +573,12 @@ def build_gradio_app(
 
         artifact_state = gr.State(value=None)
         active_run_id = gr.Textbox(value="", visible=False)
+        conversion_ticket = gr.Textbox(value="", visible=False)
+        conversion_receipt = gr.Textbox(value="", visible=False)
+        conversion_cancel = gr.Textbox(value="", visible=False)
+        status_snapshot = gr.Textbox(value="", visible=False)
+        status_poll = gr.Timer(value=1.0, active=False)
+        api_conversion_button = gr.Button(visible=False)
         download_files = {name: gr.File(visible=False, interactive=False) for name, _label in _DOWNLOAD_FORMATS}
         download_requests = {name: gr.Textbox(value="", visible=False) for name, _label in _DOWNLOAD_FORMATS}
         download_receipts = {name: gr.Textbox(value="", visible=False) for name, _label in _DOWNLOAD_FORMATS}
@@ -532,7 +599,13 @@ def build_gradio_app(
 
         def update_file_preview(file_path: str | None, request: object | None = None) -> tuple[Any, ...]:
             """切换源文件预览，并清除上一份文档的结果与下载状态。"""
-            reset_result = (_status_html(_DEFAULT_STATUS), "", None, *_download_updates(gr, interactive=False), "")
+            reset_result = (
+                _status_html(_DEFAULT_STATUS),
+                "",
+                None,
+                *download_updates(_DOWNLOAD_FORMATS, interactive=False),
+                "",
+            )
             if not file_path:
                 return (
                     _pdf_preview_update(gr, None),
@@ -558,7 +631,8 @@ def build_gradio_app(
                     _preview_update(gr, preview_placeholder("source_preview"), visible=False),
                     *reset_result,
                 )
-            if suffix == "ofd":
+            if suffix in {"ofd", "epub"} or suffix in HTML_EXTENSIONS | MHTML_EXTENSIONS:
+                # OFD/EPUB/HTML 源预览由独立异步事件挂载，此处只隐藏占位组件。
                 return (
                     _pdf_preview_update(gr, None),
                     _preview_update(gr, None, visible=False),
@@ -594,35 +668,35 @@ def build_gradio_app(
         input_file.change(fn=None, inputs=input_file, outputs=pdf_viewer, js=pdf_preview_js("reset"), **private_event_kwargs)
         clear_button.click(fn=None, inputs=[], outputs=pdf_viewer, js=pdf_preview_js("clear"), **private_event_kwargs)
 
-        ofd_script = _resource_text("gradio_ofd_preview.js")
-        input_file.change(
+        source_script = _resource_text("gradio_source_preview.js")
+        begin_source_preview = input_file.change(
             fn=None,
             inputs=input_file,
-            outputs=[ofd_ticket, ofd_preview],
-            js=f"(...args) => ({ofd_script})('begin', ...args)",
+            outputs=[source_ticket, source_preview],
+            js=f"(...args) => ({source_script})('begin', ...args)",
             **private_event_kwargs,
         )
-        # Gradio 6.8 的纯前端事件不可靠地触发 then；通过请求值变化启动后台转换。
-        render_ofd = ofd_ticket.change(
-            fn=prepare_ofd_preview,
-            inputs=[input_file, ofd_ticket],
-            outputs=ofd_receipt,
+        # 前端先失效旧预览并生成票据，再串联后端；票据仍用于丢弃迟到回执。
+        render_source_preview = begin_source_preview.then(
+            fn=prepare_source_preview,
+            inputs=[input_file, source_ticket],
+            outputs=source_receipt,
             concurrency_limit=None,
             trigger_mode="multiple",
             **private_event_kwargs,
         )
-        render_ofd.then(
+        render_source_preview.then(
             fn=None,
-            inputs=ofd_receipt,
-            outputs=ofd_preview,
-            js=f"(...args) => ({ofd_script})('apply', ...args)",
+            inputs=[source_receipt, epub_viewer_entry_component],
+            outputs=source_preview,
+            js=f"(...args) => ({source_script})('apply', ...args)",
             **private_event_kwargs,
         )
         clear_button.click(
             fn=None,
             inputs=[],
-            outputs=[ofd_ticket, ofd_preview],
-            js=f"(...args) => ({ofd_script})('clear', ...args)",
+            outputs=[source_ticket, source_preview],
+            js=f"(...args) => ({source_script})('clear', ...args)",
             **private_event_kwargs,
         )
 
@@ -633,11 +707,6 @@ def build_gradio_app(
             arguments = ", ".join(json.dumps(value) for value in (action, _DOWNLOAD_FORMATS, format_name, label))
             return f"(...args) => ({download_script})({arguments}, ...args)"
 
-        def reset_download_ui() -> tuple[Any, ...]:
-            """返回下载组件的初始状态，为转换提供可可靠串联的完成事件。"""
-            count = len(_DOWNLOAD_FORMATS)
-            return ("", *((None,) * count), *(("",) * count * 2), *_download_updates(gr, interactive=False)[1:], "")
-
         download_reset_outputs = [
             active_run_id,
             *download_files.values(),
@@ -646,6 +715,8 @@ def build_gradio_app(
             *download_buttons.values(),
             download_notice,
         ]
+        # 文件切换只重置下载控件；转换点击另加状态卡片，避免重置结果错位清空卡片。
+        begin_conversion_outputs = [status_panel, *download_reset_outputs]
 
         # 先在前端失效旧请求，再等待上传/清除/转换的 Python 回调，防止迟到的下载被触发。
         gr.on(
@@ -671,15 +742,14 @@ def build_gradio_app(
         )
 
         async def cancel_session_conversion(request: object | None = None) -> None:
-            """主动回收当前会话任务，确保关闭异步生成器时也能完成资源清理。"""
-            session_hash = getattr(request, "session_hash", None)
-            tasks = session_tasks.pop(session_hash, set())
-            for task in tasks:
-                task.cancel()
-            if tasks:
-                await asyncio.gather(*tasks, return_exceptions=True)
+            """取消会话任务，并等待同步输出退出后回收后台工作。"""
+            task = conversions.cancel(getattr(request, "session_hash", "") or "")
+            if task is not None:
+                with suppress(asyncio.CancelledError, Exception):
+                    await await_task_completion(task)
 
         cancel_session_conversion.__annotations__["request"] = gr.Request
+
         # 显式注册幂等加载事件，初始化前端状态和自定义文案。
         demo.load(fn=None, js=app_js, **private_event_kwargs)
         preview_outputs = [
@@ -725,8 +795,8 @@ def build_gradio_app(
         )
 
         def read_page_metadata(file_path: str | None) -> str:
-            """把页数元数据编码为稳定的 JSON 文本，供两个 Gradio 主版本共用。"""
-            return json.dumps(pdf_page_metadata(file_path), ensure_ascii=False)
+            """把页数元数据编码为 JSON 文本，保持前端状态输入契约稳定。"""
+            return json.dumps(document_io.pdf_page_metadata(file_path), ensure_ascii=False)
 
         input_file.change(
             fn=read_page_metadata,
@@ -743,138 +813,20 @@ def build_gradio_app(
             raw_page_range: str,
             force_ocr: bool = False,
             request: object | None = None,
-        ) -> Any:
-            """执行单文件 V1 解析并流式更新状态、HTML 和 Structured Content JSON。"""
-            # 开始或失败只重置结果与下载；预览内容、显隐和浏览位置保持不变。
-            reset_result = (
-                _status_html(_DEFAULT_STATUS),
-                "",
-                *(gr.skip() for _ in range(4)),
-                None,
-                *_download_updates(gr, interactive=False),
-                "",
-            )
-            if not file_path:
-                yield reset_result
-                return
-            source_path = Path(file_path).resolve()
-            if not source_path.is_file():
-                yield (_status_html("Failed: input file does not exist"), *reset_result[1:])
-                return
-            suffix = _file_suffix(source_path)
-            if suffix not in PARSEABLE_EXTENSIONS:
-                yield (_status_html(f"Failed: unsupported file type '.{suffix}'"), *reset_result[1:])
-                return
+        ) -> tuple[object, ...]:
+            """保留公开转换 API 的四个输入和原生组件输出，普通响应一次返回结果。"""
+            session = getattr(request, "session_hash", None) or uuid.uuid4().hex
+            run = conversions.start(session, uuid.uuid4().hex)
+            assert run is not None
             try:
-                selected_tier = _tier_for_position(tier_position, tier_choices)
-            except ValueError as exc:
-                yield (_status_html(f"Failed: {exc}"), *reset_result[1:])
-                return
-            if suffix in FLASH_ONLY_PARSE_EXTENSIONS:
-                # 提交端独立约束有效档位，避免事件 API 或前端残留值绕过 Flash 锁定。
-                if "flash" not in tier_choices:
-                    message = "Failed: tier_unavailable: 该格式仅支持 Flash，当前服务不可用"
-                    yield (_status_html(message), *reset_result[1:])
-                    return
-                selected_tier = "flash"
-            try:
-                page_text = await asyncio.to_thread(
-                    _effective_page_range, source_path, raw_page_range, tier=selected_tier, max_pages=max_pages
+                outcome = await conversion_service.execute(
+                    run,
+                    ConversionInput(file_path, tier_position, raw_page_range, force_ocr),
+                    public_base_url=_gradio_public_base_url(request),
                 )
-            except MineruError as exc:
-                yield (_status_html(f"Failed: {exc.code}: {exc}"), *reset_result[1:])
-                return
-            state = StatusPanelState()
-            state.append(STATUS_PREPARING_REQUEST)
-            yield (state.render(), *reset_result[1:])
-            status_queue: asyncio.Queue[tuple[str, float]] = asyncio.Queue()
-            loop = asyncio.get_running_loop()
-
-            def emit(message: str) -> None:
-                """记录通知时刻，避免队列消费延迟被误算为服务端解析耗时。"""
-                loop.call_soon_threadsafe(status_queue.put_nowait, (message, time.monotonic()))
-
-            async def run_conversion() -> tuple[Any, ...]:
-                """在单任务槽内解析和整理结果；取消或失败均自动释放等待位置。"""
-                if conversion_slot.locked():
-                    emit(STATUS_QUEUED_LOCALLY)
-                async with conversion_slot:
-                    result = await client.parse_file(
-                        source_path,
-                        tier=selected_tier,
-                        page_range=page_text,
-                        # 再次检查源文件类型，避免事件 API 或隐藏控件残留值强制处理非 PDF。
-                        ocr_mode="ocr" if suffix in PDF_EXTENSIONS and force_ocr else "auto",
-                        status_callback=emit,
-                    )
-                    emit(STATUS_PROCESSING_OUTPUT)
-                    artifacts = await asyncio.to_thread(
-                        persist_parse_result,
-                        result,
-                        source_path,
-                        output_root=output_root,
-                        page_range=page_text,
-                    )
-                    rendered_html = await asyncio.to_thread(
-                        render_html_preview,
-                        artifacts,
-                        public_base_url=_gradio_public_base_url(request),
-                    )
-                    # 直接复用下载所用的 Structured Content 文件，避免展示成 Middle JSON 或重复渲染。
-                    structured_json = await asyncio.to_thread(artifacts.structured_content_path.read_text, encoding="utf-8")
-                    preview_path = artifacts.layout_pdf_path or artifacts.origin_pdf_path
-                    generic_html = "" if preview_path else preview_placeholder("result_ready")
-                    show_image_preview = suffix in IMAGE_EXTENSIONS and preview_path is None
-                    result_preview_updates = (
-                        _pdf_preview_update(gr, str(preview_path) if preview_path else None),
-                        gr.update(value=str(source_path) if show_image_preview else None, visible=show_image_preview),
-                        gr.update(value="", visible=False),
-                        gr.update(value=generic_html, visible=bool(generic_html)),
-                    )
-                    if _is_office(source_path) or suffix == "ofd":
-                        # Office/OFD 源预览已在上传时挂载，成功后保留原内容和浏览位置。
-                        result_preview_updates = tuple(gr.skip() for _ in range(4))
-                    return (
-                        rendered_html,
-                        *result_preview_updates,
-                        artifacts.as_state(),
-                        *_download_updates(gr, interactive=True, run_id=artifacts.root.name),
-                        structured_json,
-                    )
-
-            task = asyncio.create_task(run_conversion())
-            session_hash = getattr(request, "session_hash", None)
-            if session_hash:
-                session_tasks.setdefault(session_hash, set()).add(task)
-
-                def forget_task(done_task: asyncio.Task[tuple[Any, ...]]) -> None:
-                    """任务结束即释放会话索引，即使前端已丢弃生成器也不保留任务引用。"""
-                    tasks = session_tasks.get(session_hash)
-                    if tasks is not None:
-                        tasks.discard(done_task)
-                        if not tasks:
-                            session_tasks.pop(session_hash, None)
-
-                task.add_done_callback(forget_task)
-            try:
-                async with aclosing(stream_status_updates(task, status_queue, state)) as updates:
-                    async for status in updates:
-                        # 动画只更新状态卡片，避免反复重建预览和清空结果组件。
-                        yield (status, *(gr.skip() for _ in reset_result[1:]))
-                result_outputs = await task
-                state.append(STATUS_COMPLETED)
-                yield (state.render(), *result_outputs)
-            except asyncio.CancelledError:
-                # 会话重置后静默结束旧流，避免把取消异常或旧状态写回新界面。
-                return
-            except Exception as exc:
-                state.append(f"Failed: {exc}")
-                yield (state.render(), *reset_result[1:])
+                return conversion_updates(outcome, status_html=run.state.render(), download_formats=_DOWNLOAD_FORMATS)
             finally:
-                # 清除、换文件或断开流时仅取消本地等待，不发送远端取消请求。
-                if not task.done():
-                    task.cancel()
-                await asyncio.gather(task, return_exceptions=True)
+                conversions.cancel(session, run.run_id)
 
         convert_outputs = [
             status_panel,
@@ -896,25 +848,168 @@ def build_gradio_app(
             "concurrency_limit": None,
             "api_visibility": "public" if enable_api else "private",
         }
-        # 重置与转换必须显式串联；独立 click 监听可能在转换完成后才执行重置。
-        begin_conversion = convert_button.click(
-            fn=reset_download_ui,
-            inputs=[],
-            outputs=download_reset_outputs,
-            js=f"() => {{ ({pdf_preview_js('begin')})(); ({download_js('reset')})(); return []; }}",
-            **private_event_kwargs,
-        )
-        convert_event = begin_conversion.then(
+        # 公开 API 仍由 Gradio 原生组件序列化，浏览器通过私有回执校验后才应用结果。
+        convert_event = api_conversion_button.click(
             fn=convert_handler,
             inputs=[input_file, tier, page_range, force_ocr],
             outputs=convert_outputs,
             **event_kwargs,
         )
+        conversion_script = _resource_text("gradio_conversion.js")
+
+        def conversion_js(action: str) -> str:
+            """绑定自有任务协调脚本，不访问 Gradio 的内部状态或差分缓存。"""
+            return f"(...args) => ({conversion_script})({json.dumps(action)}, ...args)"
+
+        def read_conversion_status(ticket: str, request: object | None = None) -> str:
+            """普通请求返回完整快照；没有有效任务时不创建新的轮询状态。"""
+            try:
+                run_id = json.loads(ticket)["run_id"]
+            except (ValueError, TypeError, KeyError):
+                return ""
+            run = conversions.current(getattr(request, "session_hash", "") or "", run_id)
+            return run.snapshot if run is not None else ""
+
+        async def cancel_ui_conversion(ticket: str, request: object | None = None) -> None:
+            """只取消浏览器刚刚撤销的那次任务，避免晚到请求误伤新任务。"""
+            try:
+                identity = json.loads(ticket)
+                run_id = uuid.UUID(identity["run_id"]).hex
+                revision = identity["revision"]
+                if type(revision) is not int or revision <= 0:
+                    return
+            except (ValueError, TypeError, KeyError, AttributeError):
+                return
+            session = getattr(request, "session_hash", "") or ""
+            # 取消可能先于队列中的提交到达，记住修订号以拒绝尚未开始的旧请求。
+            conversions.revisions[session] = max(conversions.revisions.get(session, 0), revision)
+            task = conversions.cancel(session, run_id)
+            if task is not None:
+                with suppress(asyncio.CancelledError, Exception):
+                    await await_task_completion(task)
+
+        async def unload_session(request: object | None = None) -> None:
+            """标签页关闭后释放会话快照，并等待剩余同步任务退出。"""
+            await cancel_session_conversion(request)
+            conversions.revisions.pop(getattr(request, "session_hash", "") or "", None)
+
+        async def convert_ui(
+            file_path: str | None,
+            tier_position: int | float,
+            raw_page_range: str,
+            force_ocr: bool,
+            ticket: str,
+            request: object | None = None,
+        ) -> str:
+            """用完整回执传递浏览器结果，使迟到响应无法直接覆盖可见组件。"""
+            try:
+                identity = json.loads(ticket)
+                run_id = uuid.UUID(identity["run_id"]).hex
+                revision = identity["revision"]
+                if type(revision) is not int or revision <= 0:
+                    return ""
+            except (ValueError, TypeError, KeyError, AttributeError):
+                return ""
+            session = getattr(request, "session_hash", "") or ""
+            run = conversions.start(session, run_id, revision=revision)
+            if run is None:
+                return ""
+            public_base_url = _gradio_public_base_url(request)
+            outcome = await conversion_service.execute(
+                run,
+                ConversionInput(file_path, tier_position, raw_page_range, force_ocr),
+                public_base_url=public_base_url,
+            )
+            if conversions.current(session, run_id) is not run:
+                return ""
+            return build_conversion_receipt(
+                outcome,
+                status_html=run.state.render(),
+                run_id=run_id,
+                sequence=run.state.sequence,
+                output_root=output_root,
+                public_base_url=public_base_url,
+                download_formats=_DOWNLOAD_FORMATS,
+            )
+
+        for callback in (read_conversion_status, cancel_ui_conversion, unload_session, convert_ui):
+            callback.__annotations__["request"] = gr.Request
+        # 前端先建立任务身份并重置界面，再串联后端提交。
+        begin_conversion = convert_button.click(
+            fn=None,
+            inputs=[],
+            outputs=[*begin_conversion_outputs, conversion_ticket, status_poll, html_output, json_output],
+            js=(
+                f"() => {{ ({pdf_preview_js('begin')})(); "
+                f"const ticket = ({conversion_js('begin')})(); "
+                f"return [{json.dumps(_status_html(STATUS_PREPARING_REQUEST))}, "
+                f"...({download_js('reset')})(), ...ticket, '', '']; }}"
+            ),
+            **private_event_kwargs,
+        )
+        ui_convert_event = begin_conversion.then(
+            fn=convert_ui,
+            inputs=[input_file, tier, page_range, force_ocr, conversion_ticket],
+            outputs=conversion_receipt,
+            queue=True,
+            concurrency_limit=None,
+            trigger_mode="multiple",
+            show_progress="hidden",
+            api_visibility="private",
+        )
+        status_poll.tick(
+            fn=read_conversion_status,
+            inputs=conversion_ticket,
+            outputs=status_snapshot,
+            trigger_mode="always_last",
+            show_progress="hidden",
+            **private_event_kwargs,
+        )
+        status_snapshot.change(
+            fn=None,
+            inputs=status_snapshot,
+            outputs=[status_panel, status_poll],
+            js=conversion_js("status"),
+            **private_event_kwargs,
+        )
+        ui_result_outputs = [*convert_outputs[:6], *convert_outputs[7:], status_poll]
+        conversion_receipt.change(
+            fn=None,
+            inputs=[conversion_receipt, input_file, pdf_viewer_entry],
+            outputs=[*ui_result_outputs, pdf_viewer],
+            js=(
+                "(receipt, source, viewer) => { "
+                f"const values = ({conversion_js('result')})(receipt); "
+                "const pdf = values[2]; "
+                f"const preview = pdf?.__type__ === 'update' && 'value' in pdf ? ({pdf_preview_js('result')})("
+                "pdf.value, source, viewer, values[6]) : {__type__: 'update'}; "
+                "return [...values, preview]; }"
+            ),
+            **private_event_kwargs,
+        )
+        gr.on(
+            triggers=[input_file.change, clear_button.click],
+            fn=None,
+            inputs=[],
+            outputs=[conversion_ticket, conversion_cancel, status_poll],
+            js=conversion_js("cancel"),
+            **private_event_kwargs,
+        )
+        conversion_cancel.change(
+            fn=cancel_ui_conversion,
+            inputs=conversion_cancel,
+            outputs=[],
+            trigger_mode="multiple",
+            **private_event_kwargs,
+        )
+        demo.unload(unload_session)
         source_preview_event = input_file.change(
             fn=update_file_preview,
             inputs=input_file,
             outputs=preview_outputs,
-            cancels=[convert_event],
+            cancels=[convert_event, ui_convert_event],
+            # 示例切换也会触发文件变更，预览准备期间保持状态卡片可见。
+            show_progress="hidden",
             **private_event_kwargs,
         )
         # 成功事件接收已经序列化的原生 FileData，避免首次挂载时丢失 URL。
@@ -932,7 +1027,6 @@ def build_gradio_app(
             js=pdf_preview_js("result"),
             **private_event_kwargs,
         )
-        input_file.change(fn=cancel_session_conversion, inputs=[], outputs=[], **private_event_kwargs)
 
         reset_outputs = [
             status_panel,
@@ -957,30 +1051,36 @@ def build_gradio_app(
                 gr.update(value="", visible=False),
                 gr.update(value=preview_placeholder("empty_preview"), visible=True),
                 None,
-                *_download_updates(gr, interactive=False),
+                *download_updates(_DOWNLOAD_FORMATS, interactive=False),
                 "",
             )
 
-        clear_button.click(fn=reset_ui, inputs=[], outputs=reset_outputs, cancels=[convert_event], **private_event_kwargs)
-        clear_button.click(fn=cancel_session_conversion, inputs=[], outputs=[], **private_event_kwargs)
+        clear_button.click(
+            fn=reset_ui, inputs=[], outputs=reset_outputs, cancels=[convert_event, ui_convert_event], **private_event_kwargs
+        )
+
+        def session_download_handler(format_name: str) -> Callable[..., tuple[Any, str]]:
+            """下载时读取当前会话的素材路径，公开 API 的 State 仍可单独使用。"""
+            renderer = _download_handler(format_name, output_root)
+
+            def handler(state: dict[str, Any] | None, token: str, request: object | None = None) -> tuple[Any, str]:
+                """使用服务端当前任务核对下载标识，拒绝过期下载请求。"""
+                run = conversions.runs.get(getattr(request, "session_hash", "") or "")
+                if run is not None:
+                    state = run.artifacts if not run.cancelled else None
+                return renderer(state, token, request)
+
+            return handler
 
         for format_name, label in _DOWNLOAD_FORMATS:
             begin_download = download_buttons[format_name].click(
-                fn=_download_request_handler,
-                inputs=active_run_id,
-                outputs=download_requests[format_name],
-                js=f"(...args) => [({download_js('begin', format_name, label)})(...args)[0]]",
-                **private_event_kwargs,
-            )
-            # 开始回执也必须经过前端令牌校验，避免慢请求在清除后重新显示旧的“准备中”。
-            begin_download.success(
                 fn=None,
-                inputs=[download_requests[format_name], active_run_id],
-                outputs=[download_buttons[format_name], download_notice],
-                js=download_js("busy", format_name, label),
+                inputs=active_run_id,
+                outputs=[download_requests[format_name], download_buttons[format_name], download_notice],
+                js=download_js("begin", format_name, label),
                 **private_event_kwargs,
             )
-            download_handler = _download_handler(format_name, output_root)
+            download_handler = session_download_handler(format_name)
             download_handler.__annotations__["request"] = gr.Request
             prepare_download = begin_download.then(
                 fn=download_handler,
@@ -1005,6 +1105,17 @@ def build_gradio_app(
     return demo
 
 
+@with_setup_loop
+def _launch_gradio_app(demo: Any, *, server_name: str, server_port: int | None, output_root: Path) -> None:
+    """在受管理的组装循环中启动服务，覆盖 launch 再次创建 Gradio App 的路径。"""
+    demo.launch(
+        server_name=server_name,
+        server_port=server_port,
+        allowed_paths=[str(output_root)],
+        **demo._mineru_kit_launch_kwargs,
+    )
+
+
 def launch_gradio(
     *,
     api_url: str | None,
@@ -1014,15 +1125,13 @@ def launch_gradio(
     output_dir: str,
     enable_example: bool,
     enable_api: bool,
-    latex_delimiters_type: Literal["a", "b", "all"],
-    api_server_tier: str,
+    tier: ServerStartupTier = "auto",
     api_server_concurrency: int,
-    api_server_language: str,
     api_server_disable_image_analysis: bool,
     api_server_preload_models: bool,
     max_pages: int | None = None,
 ) -> None:
-    """启动 Gradio，并在外部服务缺少 Flash 时托管本地 Flash V1 服务。"""
+    """连接外部服务或托管一个本地服务，原生文档始终由同一服务解析。"""
     configure_standard_streams()
     configure_global_log_level()
     validate_max_pages(max_pages)
@@ -1034,43 +1143,29 @@ def launch_gradio(
     try:
         if resolved_api_url is None:
             managed_server = ManagedLocalApiServer(
-                tier=api_server_tier,  # type: ignore[arg-type]
+                tier=tier,
                 concurrency=api_server_concurrency,
-                language=api_server_language,
                 disable_image_analysis=api_server_disable_image_analysis,
                 preload_models=api_server_preload_models,
                 api_key=resolved_api_key,
             )
             resolved_api_url = managed_server.start()
         client = V1ArtifactClient(api_url=resolved_api_url, api_key=resolved_api_key)
-        capabilities = asyncio.run(client.discover())
-        local_flash: V1ArtifactClient | None = None
-        if api_url is not None and "flash" not in capabilities.tiers:
-            managed_server = ManagedLocalApiServer(
-                tier="flash",
-                concurrency=api_server_concurrency,
-                language=api_server_language,
-                disable_image_analysis=api_server_disable_image_analysis,
-                preload_models=api_server_preload_models,
-                api_key="",
-            )
-            local_flash = V1ArtifactClient(api_url=managed_server.start(), api_key="")
-            asyncio.run(local_flash.discover())
-        routed_client = GradioArtifactClient(client, local_flash=local_flash)
+        asyncio.run(client.discover())
+        routed_client = GradioArtifactClient(client)
         demo = build_gradio_app(
             routed_client,
             routed_client.capabilities,
             output_root=output_root,
             enable_example=enable_example,
             enable_api=enable_api,
-            latex_delimiters_type=latex_delimiters_type,
             max_pages=max_pages,
         )
-        demo.launch(
+        _launch_gradio_app(
+            demo,
             server_name=server_name,
             server_port=server_port,
-            allowed_paths=[str(output_root)],
-            **demo._mineru_kit_launch_kwargs,
+            output_root=output_root,
         )
     finally:
         if managed_server is not None:
@@ -1134,11 +1229,6 @@ def _build_office_preview_html(file_path: str | Path, request: object | None = N
         f'<iframe class="office-preview-frame" src="{html.escape(viewer_url, quote=True)}" frameborder="0"></iframe>'
         "</div>"
     )
-
-
-def _download_request_handler(request_token: str) -> str:
-    """传回前端下载令牌以可靠触发后续事件，不直接修改可能已属于新文档的按钮。"""
-    return request_token if isinstance(request_token, str) else ""
 
 
 def _download_handler(format_name: str, output_root: Path) -> Callable[..., tuple[str | None, str]]:

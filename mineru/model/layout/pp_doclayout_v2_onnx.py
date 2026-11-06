@@ -13,15 +13,16 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple, Union
 
-import cv2
 import numpy as np
 import yaml
+from docvortex.image import resize_image
 from loguru import logger
 from PIL import Image
 from tqdm import tqdm
 
+from ..ocr.image import rgb_to_bgr
 from ..runtime.onnx import ort_session
-from .pp_doclayout_v2_base import PP_DOCLAYOUT_V2_LABELS, PPDocLayoutV2PostProcessor
+from .pp_doclayout_v2_base import DEFAULT_CLASS_THRESHOLDS, PP_DOCLAYOUT_V2_LABELS, PPDocLayoutV2PostProcessor
 
 __all__ = ["PPDocLayoutV2LayoutModelONNX"]
 
@@ -37,7 +38,7 @@ class PPDocLayoutV2LayoutModelONNX(PPDocLayoutV2PostProcessor):
 
     差异：
     - 构造函数接收 onnx 文件路径（单个 ``.onnx``），而非 HF 模型目录
-    - 不依赖 transformers / torch，仅用 onnxruntime + numpy + cv2
+    - 不依赖 transformers / torch，使用 onnxruntime、numpy 及 DocVortex 公共图像接口
     - 预处理固定为 800x800 BICUBIC + /255（与 PaddlePaddle 官方 inference.yml 一致）
     - 阅读顺序直接来自 ONNX 输出的第 6/7 列（lexsort），无需 reading_order head
     """
@@ -47,18 +48,16 @@ class PPDocLayoutV2LayoutModelONNX(PPDocLayoutV2PostProcessor):
         weight: str,
         device: Optional[str] = None,
         imgsz: Tuple[int, int] = _INPUT_SIZE,
-        conf: float = 0.45,
         use_paddlex_filter_boxes: bool = True,
         intra_op_num_threads: int = 0,
         config_path: str | None = None,
     ) -> None:
-        """加载 CPU 检测图及官方预处理配置。"""
+        """加载 CPU 检测图及官方预处理配置，输出筛选独立使用共享准入阈值。"""
         self.device = "cpu"
-        self.conf = conf
         self.use_paddlex_filter_boxes = use_paddlex_filter_boxes
         self.model_path = str(weight)
         self.imgsz = imgsz
-        self.interpolation = cv2.INTER_CUBIC
+        self.interpolation = 2  # OpenCV INTER_CUBIC，与官方预处理配置的整数编码一致。
         configuration_path = Path(config_path) if config_path else Path(weight).with_suffix(".yml")
         if config_path or configuration_path.is_file():
             with configuration_path.open(encoding="utf-8") as handle:
@@ -67,7 +66,7 @@ class PPDocLayoutV2LayoutModelONNX(PPDocLayoutV2PostProcessor):
             self.imgsz = tuple(resize["target_size"])
             self.interpolation = int(resize["interp"])
         self.rescale_factor = 1.0 / 255.0
-        self.session = ort_session(self.model_path, device, intra_op_num_threads)
+        self.session = ort_session(self.model_path, device, intra_op_num_threads, model_kind="layout")
         self._input_names = [i.name for i in self.session.get_inputs()]
         self._output_name = self.session.get_outputs()[0].name
         logger.debug(
@@ -79,6 +78,7 @@ class PPDocLayoutV2LayoutModelONNX(PPDocLayoutV2PostProcessor):
 
     def _preprocess_single_image(self, image: Union[np.ndarray, Image.Image]) -> Tuple[np.ndarray, Tuple[int, int]]:
         """Resize 到 800x800 (BICUBIC) + /255，返回 CHW float32 ndarray。"""
+
         if isinstance(image, Image.Image):
             pil_image = image.convert("RGB")
             target_size = pil_image.size[1], pil_image.size[0]
@@ -86,15 +86,30 @@ class PPDocLayoutV2LayoutModelONNX(PPDocLayoutV2PostProcessor):
         elif isinstance(image, np.ndarray):
             arr = image
             if arr.ndim == 3 and arr.shape[2] == 3:
-                arr = cv2.cvtColor(arr, cv2.COLOR_BGR2RGB)
+                arr = rgb_to_bgr(arr)
             target_size = arr.shape[0], arr.shape[1]
         else:
             raise TypeError(f"Unsupported image type for PP-DocLayoutV2 ONNX: {type(image)}")
 
-        resized = cv2.resize(arr, (self.imgsz[1], self.imgsz[0]), interpolation=self.interpolation)
+        resized = resize_image(
+            arr,
+            (self.imgsz[1], self.imgsz[0]),
+            interpolation={0: "nearest", 1: "linear", 2: "cubic", 3: "area", 4: "lanczos4"}[self.interpolation],
+        )
         norm = resized.astype(np.float32) * self.rescale_factor
         chw = norm.transpose(2, 0, 1)
         return chw, target_size
+
+    @staticmethod
+    def _filter_by_class_thresholds(sample: np.ndarray) -> np.ndarray:
+        """按每行标签的准入阈值独立筛选，保留模型原始坐标及排序键。"""
+        if len(sample) == 0:
+            return sample
+
+        labels = sample[:, 0].astype(np.int64)
+        scores = sample[:, 1]
+        thresholds = np.asarray(DEFAULT_CLASS_THRESHOLDS, dtype=scores.dtype)[labels]
+        return sample[scores >= thresholds]
 
     def _run_session(self, pixel_values: np.ndarray, target_sizes: Sequence[Tuple[int, int]]) -> List[Dict[str, np.ndarray]]:
         """跑一次 ONNX 推理，解析输出为内部 prediction dict。
@@ -137,9 +152,7 @@ class PPDocLayoutV2LayoutModelONNX(PPDocLayoutV2PostProcessor):
             end = offset + int(count)
             sample = preds[offset:end]
             offset = end
-            scores = sample[:, 1]
-            keep = scores >= self.conf
-            sample = sample[keep]
+            sample = self._filter_by_class_thresholds(sample)
 
             if sample.shape[1] >= 8:
                 order_idx = np.lexsort((-sample[:, 7], sample[:, 6]))
