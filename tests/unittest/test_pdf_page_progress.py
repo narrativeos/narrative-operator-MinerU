@@ -164,3 +164,33 @@ def test_aio_doc_analyze_forwards_progress_callback(monkeypatch: pytest.MonkeyPa
     )
 
     assert captured["progress_callback"] is callback
+
+
+def test_parser_facade_forwards_progress_callback(monkeypatch: pytest.MonkeyPatch) -> None:
+    """api-server 的作业路径靠门面透传 progress_callback，合并时最容易在这一层丢掉。"""
+    import mineru.parser as parser_package
+
+    captured: dict[str, object] = {}
+
+    class _FakeParser:
+        def __init__(self, **_kwargs: object) -> None:
+            return None
+
+        def parse(self, _path: object, **kwargs: object) -> str:
+            captured.update(kwargs)
+            return "sync"
+
+        async def parse_async(self, _path: object, **kwargs: object) -> str:
+            captured.update(kwargs)
+            return "async"
+
+    monkeypatch.setattr(parser_package, "MinerUParser", _FakeParser)
+
+    def callback(_current_page: int, _total_pages: int, _stage: str) -> None:
+        return None
+
+    assert parser_package.parse("demo.pdf", progress_callback=callback) == "sync"
+    assert captured["progress_callback"] is callback
+    captured.clear()
+    assert asyncio.run(parser_package.parse_async("demo.pdf", progress_callback=callback)) == "async"
+    assert captured["progress_callback"] is callback
