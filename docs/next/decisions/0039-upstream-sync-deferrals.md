@@ -62,6 +62,25 @@ fork 的 `_parse_result_from_job` 随上游删除，远端解析客户端改为 
 两张表都必须逐模块对应 D1–D4，收口时删除对应条目并恢复该模块。禁止加入宽泛目录或
 `if True` 式跳过。
 
+### D6 DocVortex 补丁由 fork 长期维护，不提上游 PR
+
+`block_id` 填充（Block 上的生产者记账字段）与 EPUB 内容指纹剔除由 `narrativeos/DocVortex` 的
+`sync/v0.6.15-block-id` 分支维护：单提交 `8d737559`，基线是上游 `v0.6.15`（`6549982`）。
+本轮明确**不向 `myhloli/DocVortex` 提 PR**：该字段语义属于 MinerU 侧的生产者记账，上游没有
+对应的契约需求，提上去反而把 MinerU 的取舍压给 DocVortex。
+
+维护流程（跟 DocVortex 发版走）：
+
+1. 把补丁分支 rebase 到新 tag，保持单提交。
+2. 复核两处必须跟随的点：`postprocess/visual.py::regroup_visual_blocks` 的 `block_id` 填充位置，
+   以及 `render/_internal/epub/renderer.py` 里对指纹输入的 `block_id` 剔除（漏掉会让每个 epub
+   的 `urn:uuid` 随 schema 字段变化而变）。
+3. 跑 DocVortex 自己的套件（基线：7801 passed / 14 skipped）。
+4. 抬 `pyproject.toml` 的 git pin 到新提交，再跑 MinerU 套件。
+
+因此 git pin 是长期状态，不再计划改回 `docvortex>=0.6.15,<0.7`；MinerU 侧仍只消费公开接口，
+除 `block_id` 外不依赖 fork 私有行为。
+
 ## 后果
 
 - fork 的作业面、队列归属、监控页、档位语义与 ADR-0011/0018/0022/0024/0036/0037/0038 保持一致。
@@ -78,6 +97,5 @@ fork 的 `_parse_result_from_job` 随上游删除，远端解析客户端改为 
    兼容层或删除；同一轮恢复 `api_client` 的 jobs/Tasks 轮询一致性，关闭 D4 缺口。
 2. doclib 切到 `parse_queue_svc` + `parse_execution_svc`，`mineru/queue` 退化为可选后端。
 3. webui/gradio 采用上游结构，保留平台标记的 `mlx-vlm` 与 ADR-0038 的引擎选择。
-4. DocVortex `block_id` 补丁被上游接受后，`pyproject.toml` 的 git pin 改回
-   `docvortex>=0.6.15,<0.7`。
+4. DocVortex：无收口动作，按 D6 由 fork 长期维护；只在 DocVortex 发版时 rebase 补丁并抬 git pin。
 5. 删除 `tests/unittest/conftest.py` 中对应的 skip/ignore 条目。
