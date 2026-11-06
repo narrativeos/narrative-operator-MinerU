@@ -116,12 +116,26 @@ Router 契约清单（upstream 必须暴露什么）：`GET /v1/health`（200 �
 
 切片（同一分支内提交，整块作为一个 PR 发布；中间提交不可发布，因为会出现两个状态机）：
 
-1. **内核落地**：从上游 `mineru/parser/api_server.py` 搬执行内核（`ExecutionStore` 788–1047、
-   `_ExecutionRecord` 760、`_ExecutionRequest`/`_StoredSource`/`_UrlSource` 266–305、
-   `_prepare_execution_input` 1099、`submit_execution` 1514），并给 FileStore 补
-   `reserve_file_id` / `discard_file_id` / `forget_file_id`（fork 这边叫
-   `create_upload`/`complete_upload`，命名不同需对齐）。完事后
-   `mineru/parser/task_backend.py` 可导入，`create_app` 挂 `TaskStore` +
+1. **内核落地**：从上游 `mineru/parser/api_server.py` 搬执行内核。规模已实测（AST 抽取 +
+   pyflakes 静态检查，不是估的）：**682 行**、20 个顶层符号。
+   - 可直接复用 fork 现有的 5 个：`_validate_source_policy`、`_page_range_from_result_pages`、
+     `_ExtractedSource`、`_extract_bytes`、`_suffix_type` —— 搬过来只会造成重定义，必须复用。
+   - 需要新搬入的 15 个：`_StoredSource`、`_UrlSource`、`_ExecutionRequest`、`_ExecutionSource`、
+     `ExecutionStore`、`_ExecutionRecord`、`_discard_unfinished_output`、`_get_execution_store`、
+     `_validate_execution_source_policy`、`_execution_can_default_to_flash`、
+     `_execution_requires_flash`、`_PreparedInput`、`_validate_url_input`、
+     `_prepare_execution_input`、`_run_execution`、`submit_execution`。
+   - 待接符号只有 13 种（30 处），绝大多数是加 import：`raise_api_error` ← `mineru.tasks.errors`
+     （fork 侧另有 `_raise_api_error` 包装，两者并存）、`TaskExecution`/`TaskInputMetadata`/
+     `execution_timestamp`/`new_execution_id` ← `mineru.tasks.execution`、`TaskFileState`/
+     `TaskOutputFormat` ← `mineru.task_types`、`MinerUMetadata` ← `mineru.integrations.docvortex`；
+     真正要新写的是 `is_fatal_engine_error`（`mineru.model.vlm.errors` 目前没有）与
+     `_MAX_URL_BYTES_DEFAULT`。
+   - FileStore 要补 `reserve_file_id` / `discard_file_id` / `forget_file_id` 和
+     `_allocate_file_id`（fork 现在只有 `create_upload`/`complete_upload` 那一套命名）。
+   - `_run_execution` 里的 fork 差异要重接：translate 阶段、`collect_outputs`、页级进度回调。
+     切片 3 前置已经把后两项搬出 api_server，所以这里只剩调用点，不是重写。
+   完事后 `mineru/parser/task_backend.py` 可导入，`create_app` 挂 `TaskStore` +
    `build_task_router`，`/v1/tasks` 端到端可用。
 2. **jobs 只读投影**：`/v1/parse/jobs*`、`/v1/uploads*`、`/v1/files*` 改为 `TaskStore` 上的
    投影，字段映射照 P0 差异表；`DELETE` → cancel；`markdown→default` 映射；
