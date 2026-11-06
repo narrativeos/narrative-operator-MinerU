@@ -23,11 +23,13 @@ D1-c（fork 独有表面独立且移出冲突热点文件，已实现）。整�
 已实测的两处缺口：
 
 1. `mineru-kit parse --remote-url http://127.0.0.1:8401/v1` → `HTTP 404`（客户端走 Tasks）。
-2. `mineru-kit router --upstream-url http://127.0.0.1:8401 --local-gpus none` →
-   `503 upstream_unavailable`「No healthy MinerU V1 upstream is available」。三个探测请求
-   （`/v1/health`、`/v1/tiers`、`/v1/models`）单独打都返回 200 且
-   `_read_tier_metadata` 能解析，Router 日志里看不到这些探测请求，说明健康判定在到达 HTTP
-   探测之前就被挡住。**这条契约需要在 P0 钉死**，不能靠猜。
+2. `mineru-kit router --upstream-url http://127.0.0.1:8401/v1 --local-gpus none` →
+   `503 upstream_unavailable`。**P0 已定位，原因不是能力缺口**：`--upstream-url` 要传 origin
+   （`normalize_base_url` 后再拼 `/v1/health`），传 `.../8401/v1` 会把探测打到
+   `/v1/v1/health` → 404 → worker 永不 healthy，所以日志里看不到对 origin 的探测。
+   传 origin 后 Router `/v1/health` 返回 `ok` 并把作业正常路由到 fork api-server 的 jobs 面。
+   真正的缺口是 Router 挂载了 `build_task_router`，其 Tasks 表面（JSON-only）向下游
+   `POST /v1/tasks` 转发，而 fork api-server 没有该端点 —— 这是 P2 的契约工作，不是 P0 的阻断。
 
 fork api-server 的公开面：`/v1/health`、`/v1/models`、`/v1/models/{model}`、`/v1/tiers`、
 `/v1/usage`、`/v1/files*`、`/v1/uploads*`、`/v1/parse/jobs*`，加上 `/monitor` 与
@@ -50,7 +52,7 @@ fork api-server 的公开面：`/v1/health`、`/v1/models`、`/v1/models/{model}
 
 ## 阶段
 
-### P0 契约基线（约 1 天，不改行为）
+### P0 契约基线（约 1 天，不改行为）✅ 已完成
 
 1. 用快照测试固定 fork 现有 jobs 面的真实响应：创建、查询、取消、上传三段式、`files` 与
    `output_files` 形状、错误分类、`/v1/usage` 与 `/monitor/state` 的队列字段。
@@ -59,6 +61,35 @@ fork api-server 的公开面：`/v1/health`、`/v1/models`、`/v1/models/{model}
 3. 复现并定位 Router 的健康判定阻断点，产出「Router 需要 upstream 暴露什么」的契约清单。
 
 出口：差异表 + 快照测试进树（现在是绿色），Router 契约有结论。
+
+#### P0 产出
+
+快照测试：`tests/unittest/test_api_jobs_contract_snapshot.py`（12 个用例，不加载模型，替换
+`mineru.parser.api_server.parse_async` 作为解析边界）。它只断言公开响应：字段名集合、状态词表、
+错误信封、分页形状、上传三段式、页级进度，以及 `/v1/usage`、`/v1/health`、`/v1/tiers`、
+`/monitor/state`。P1 每个阶段的退出条件就是它继续全绿。
+
+实测差异表（左：fork jobs 面；右：上游 Tasks 面）：
+
+| 项目 | fork jobs | 上游 Tasks | 投影处理 |
+| --- | --- | --- | --- |
+| 端点 | `POST/GET /v1/parse/jobs`、`GET /v1/parse/jobs/{id}`、`DELETE /v1/parse/jobs/{id}` | `POST /v1/tasks`、`GET /v1/tasks/{id}`、`PUT /v1/tasks/{id}/uploads/{file_id}`、`POST /v1/tasks/{id}/cancel` | 取消动词不同：jobs 是 DELETE，Tasks 是 POST cancel |
+| 任务状态 | `queued running completed partial failed canceled` | 多一个 `waiting-file`，且 `pending` 而非 `queued` | `waiting-file`/`pending` → `queued`，其余 1:1 |
+| 文件状态 | `queued running completed failed`（**无 canceled**） | `waiting-file pending running completed failed canceled` | 文件级 canceled 需要 jobs 投影补词，或维持只由 job 级表达 |
+| 上传用词 | `pending/completed/cancelled`（双 l） | 文件条目用 `waiting-file` + `TaskUploadLink` | 保持双 l，不在投影层改名 |
+| 列表 | `{object,data,first_id,last_id,has_more}`，项为 `{job_id,status,created_at,file_count}`；`/v1/tiers` 退化为 `{object,data}` | 没有任务列表端点 | jobs 列表继续由 `TaskStore` 聚合 |
+| 进度 | `JobProgress{completed,failed,total}` + 文件级 `FileProgress{current_page,total_pages,stage}`（仅 running） | `TaskProgress{completed,failed,total}` | 已定 D1-a：`TaskProgress` 增可选 `pages` |
+| 输入 | `files[].source` 判别联合 `file_id/url/inline/local`，`page_range` 在文件级 | `files[].file_name` + `file_part/inline_text/url`，`extra="forbid"`，`page_range` 在任务级 | Router 侧强制单文件；jobs 保留文件级 page_range |
+| 解析信息 | 声明 `{model_used,duration_ms,parser_version}`；真实解析会多带 `started_at/finished_at/middle_json_size/model_version/mineru_version`（详情路由 `response_model=None` 透传） | `FileParseInfo` 为固定字段 | 投影层按声明字段裁剪，额外键不承诺 |
+| 产物 | `output_files` 11 个命名槽，引用为 `{file_id,bytes}` | `output_formats` 只有 `default/docx/html/latex`，每文件一个 `result_url` | 需要 `markdown→default` 映射表，zip/quality 等归 jobs 专属 |
+| 文件对象 | `{id,object,bytes,created_at,expires_at,filename,purpose,sha256sum}`；匿名读输入文件 403（ADR-0035） | 上传回执内嵌同名 file 对象 | 一致，无需映射 |
+| 错误 | `{type,code,message,param}` | 同一信封 | 直接复用 |
+| 能力广告 | `/v1/health` 只有 `{webhook,output_formats,sources}`，`/v1/tiers` 项只有 `{id,description,current_model}` | tier 语义写在字段描述里（缺省按 `standard,basic,flash,advanced` 取第一个可用；原生格式恒为 flash） | P3 要补 per-tier 能力字段，否则协商只能靠猜 |
+| 可见性字段 | `access_level`、`queued_ahead`、`model_status` | 任务详情没有这些字段 | 由 jobs 投影补充，值来自 `TaskStore` 与队列 |
+
+Router 契约清单（upstream 必须暴露什么）：`GET /v1/health`（200 且带 `features`）、
+`GET /v1/tiers`、`GET /v1/models`，以及作业面走 `POST /v1/parse/jobs` 时由 Router 翻译成
+`POST /v1/tasks`。当前 jobs 路由已通，Tasks 路由待 P2。
 
 ### P1 Tasks 内核接入（约 2–3 天，改动最大）
 
