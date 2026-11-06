@@ -19,7 +19,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from ..tasks.contracts import ErrorDetail, OutputFiles, TaskProgress
+from ..tasks.contracts import ErrorDetail, OutputFiles, TaskProgress, UploadTaskOptions
 from ..tasks.execution import TaskExecution
 from ..tasks.service import TaskRecord
 
@@ -100,17 +100,22 @@ def project_output_files(execution: TaskExecution | None) -> dict[str, Any] | No
     return execution.output_files.model_dump()
 
 
-def output_slots_for(record: TaskRecord) -> list[str]:
-    """把执行侧的输出格式声明翻译回 jobs 词汇。"""
+def output_slots_from_options(options: UploadTaskOptions) -> list[str]:
+    """把任务级输出声明翻译回 jobs 词汇。"""
     slots: list[str] = []
-    for fmt in record.options.output_formats:
+    for fmt in options.output_formats:
         for slot in TASK_FORMAT_TO_OUTPUT_SLOTS.get(fmt, ()):
             if slot not in slots:
                 slots.append(slot)
-    for slot in record.options.artifact_formats:
+    for slot in options.artifact_formats:
         if slot not in slots:
             slots.append(slot)
     return slots
+
+
+def output_slots_for(record: TaskRecord) -> list[str]:
+    """把执行侧的输出格式声明翻译回 jobs 词汇。"""
+    return output_slots_from_options(record.options)
 
 
 def output_formats_for_jobs(record: TaskRecord) -> list[str]:
@@ -207,6 +212,7 @@ __all__ = [
     "TASK_TO_JOB_STATUS",
     "empty_output_files",
     "output_slots_for",
+    "output_slots_from_options",
     "project_error",
     "project_file_entries",
     "project_file_progress",
