@@ -62,7 +62,12 @@ def test_backend_all_tiers_receive_same_source_metadata(
         """替代模型推理，只保留真实统一分析门面的元数据行为。"""
         return AnalysisResult(model_list=[[]], effort=effort, parse_mode="txt", elapsed=0.0)
 
+    async def aio_analyze(data: bytes, **kwargs: object) -> AnalysisResult:
+        """异步门面已改走原生异步通道，因此单独替掉异步入口。"""
+        return analyze(data, **kwargs)
+
     monkeypatch.setattr(pipeline, "analyze_pdf", analyze)
+    monkeypatch.setattr(pipeline, "aio_analyze_pdf", aio_analyze)
     result = (
         asyncio.run(aio_doc_analyze(source_pdf(), effort=effort)) if asynchronous else doc_analyze(source_pdf(), effort=effort)
     )

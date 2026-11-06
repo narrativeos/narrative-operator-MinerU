@@ -326,10 +326,14 @@ class ModelSingleton:
             # 未指定可见设备时只暴露第一张卡，其余显卡留给其他服务。
             prefer_first_cuda_device()
 
-            if backend == "vllm-engine":
+            if backend in {"vllm-engine", "vllm-async-engine"}:
                 # flashinfer 的 JIT 需要与 torch 同代的 nvcc；sampler 那条编译路径关掉最稳。
+                # 公开入口会把 vllm-engine 归一成 vllm-async-engine，两个后端都要走这里，
+                # 否则 EngineCore 子进程会在 determine_available_memory 里现场 JIT 并因缺 ninja 失败。
                 ensure_jit_cuda_home()
                 prefer_stable_vllm_sampler()
+
+            if backend == "vllm-engine":
                 try:
                     import vllm
                 except ImportError:

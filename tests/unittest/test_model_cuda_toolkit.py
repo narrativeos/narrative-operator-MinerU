@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import ast
 import os
 import sys
 import types
@@ -122,3 +123,21 @@ def test_sampler_switch_defaults_off_and_keeps_override() -> None:
     assert environ == {cuda_toolkit.FLASHINFER_SAMPLER_ENV: "0"}
     # 用户显式开了就尊重。
     assert cuda_toolkit.prefer_stable_vllm_sampler({cuda_toolkit.FLASHINFER_SAMPLER_ENV: "1"}) == "1"
+
+
+def test_inline_runtime_guards_both_vllm_backends() -> None:
+    """内联入口的 JIT 守卫必须同时覆盖两个 vllm 后端。
+
+    公开入口会把 vllm-engine 归一成 vllm-async-engine，只挂在 "vllm-engine" 上的
+    守卫等于没有：EngineCore 会在 determine_available_memory 里现场 JIT，缺 ninja 就起不来。
+    """
+    source = Path(__file__).resolve().parents[2] / "mineru" / "model" / "vlm" / "runtime.py"
+    tree = ast.parse(source.read_text(encoding="utf-8"))
+    guarded: list[set[str]] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.If):
+            continue
+        calls = [c for c in node.body if isinstance(c, ast.Expr) and isinstance(c.value, ast.Call)]
+        if any(getattr(c.value.func, "id", "") == "prefer_stable_vllm_sampler" for c in calls):
+            guarded.append({c.value for c in ast.walk(node.test) if isinstance(c, ast.Constant) and isinstance(c.value, str)})
+    assert any({"vllm-engine", "vllm-async-engine"} <= names for names in guarded), guarded
