@@ -15,6 +15,7 @@ import hashlib
 import logging
 import os
 import pathlib
+import re
 import secrets
 import shutil
 import tempfile
@@ -668,19 +669,26 @@ class _FileRecord:
     sha256sum: str | None = None
     expires_at: int | None = None
     upload_id: str | None = None
+    # Tasks 内核用它记录产物归属的执行，做结果租约；jobs 路径不填。
+    job_id: str | None = None
 
 
 class FileStore:
     """Content-addressed blob storage with in-memory metadata."""
 
-    def __init__(self, root: pathlib.Path) -> None:
+    def __init__(self, root: pathlib.Path, retention_seconds: int = 86400) -> None:
         self._root = root
         self._blobs = root / "blobs"
         self._blobs.mkdir(parents=True, exist_ok=True)
         self._uploads: dict[str, _UploadRecord] = {}
         self._files: dict[str, _FileRecord] = {}
-        # Tasks 内核的产物 ID 预留索引；jobs 路径不使用，只参与查重。
-        self._id_lock = threading.RLock()
+        # Tasks 内核的输入租约与产物索引；jobs 路径不使用。_lock 必须是 RLock：
+        # reserve_file_id 持锁期间会调 _allocate_file_id 再取同一把锁。
+        self._lock = threading.RLock()
+        self._id_lock = self._lock
+        self.retention_seconds = retention_seconds
+        self._pins: dict[str, int] = {}
+        self._job_output_pins: dict[str, set[str]] = {}
         self._allocated_file_ids: set[str] = set()
         self._reserved_output_ids: set[str] = set()
         self._task_file_ids: set[str] = set()
@@ -1051,6 +1059,193 @@ class FileStore:
 
     def install(self, app_state: State) -> None:
         app_state.file_store = self
+
+    # ── Tasks 内核的输入租约与产物 finalize（ADR-0041 P1 切片 1a，来源上游 FileStore）
+
+    def acquire_inputs(self, file_ids: list[str]) -> dict[str, str]:
+        """提交时一次性校验输入并取得 blob 租约，文件视图到期不影响排队任务。"""
+        with self._lock:
+            records = {file_id: self.get_file(file_id) for file_id in file_ids}
+            values = {file_id: rec.sha256sum for file_id, rec in records.items() if rec.sha256sum is not None}
+            for sha in values.values():
+                self._pins[sha] = self._pins.get(sha, 0) + 1
+            return values
+
+
+    def release_inputs(self, values: dict[str, str]) -> None:
+        """最后一个排队或运行任务退出后才释放共享输入引用。"""
+        with self._lock:
+            for sha in values.values():
+                self._pins[sha] -= 1
+                if not self._pins[sha]:
+                    self._pins.pop(sha)
+            values.clear()
+
+
+    def pin_cached_blob(self, sha: str) -> pathlib.Path | None:
+        """哈希复用检查和取得传输引用保持原子性，过期视图不能被新请求复用。"""
+        with self._lock:
+            now = time.time()
+            if not any(
+                rec.sha256sum == sha and (rec.expires_at is None or rec.expires_at > now) for rec in self._files.values()
+            ):
+                return None
+            path = self._blob_abs(sha)
+            if not path.is_file():
+                return None
+            self._pins[sha] = self._pins.get(sha, 0) + 1
+            return path
+
+
+    def unpin_cached_blob(self, sha: str) -> None:
+        """请求提交或校验失败后释放哈希预检的引用。"""
+        with self._lock:
+            self._pins[sha] -= 1
+            if not self._pins[sha]:
+                self._pins.pop(sha)
+
+
+    def finalize_outputs(self, job_id: str, finished: float) -> None:
+        """产物从任务清理完成时计时，保留亚秒精度，避免短保留期被向下取整。"""
+        with self._lock:
+            for rec in self._files.values():
+                if rec.job_id == job_id:
+                    rec.expires_at = finished + self.retention_seconds if self.retention_seconds else None
+            for sha in self._job_output_pins.pop(job_id, set()):
+                self._pins[sha] -= 1
+                if not self._pins[sha]:
+                    self._pins.pop(sha)
+
+
+    def collect_expired(self) -> None:
+        """回收过期视图和无引用受管 blob，启动时也可清理上次遗留的旧文件。"""
+        if not self.retention_seconds:
+            return
+        with self._lock:
+            now = time.time()
+            for file_id, rec in tuple(self._files.items()):
+                if rec.expires_at is not None and rec.expires_at <= now:
+                    self._files.pop(file_id)
+                    if file_id not in self._task_file_ids:
+                        self._allocated_file_ids.discard(file_id)
+            referenced = {rec.sha256sum for rec in self._files.values()} | set(self._pins)
+            for prefix in self._blobs.iterdir():
+                if prefix.is_symlink() or not prefix.is_dir() or not re.fullmatch(r"[0-9a-f]{2}", prefix.name):
+                    continue
+                for blob in prefix.iterdir():
+                    sha = prefix.name + blob.name
+                    if (
+                        blob.is_symlink()
+                        or not blob.is_file()
+                        or not re.fullmatch(r"[0-9a-f]{62}(?:\.[0-9a-f]{16})?", blob.name)
+                    ):
+                        continue
+                    if sha in referenced:
+                        continue
+                    # 刚写入但尚未注册的文件及当前扫描期间的写入受锁和年龄门槛保护。
+                    if blob.stat().st_mtime + self.retention_seconds <= now:
+                        blob.unlink(missing_ok=True)
+
+
+    def _store_path(self, path: pathlib.Path, sha256sum: str) -> pathlib.Path:
+        """在持有存储锁时物化共享字节，源文件和产物复用相同的原子写入。"""
+        target = self._blob_abs(sha256sum)
+        if not target.is_file():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            temporary = target.with_name(target.name + "." + secrets.token_hex(8))
+            try:
+                shutil.copyfile(path, temporary)
+                os.replace(temporary, target)
+            finally:
+                temporary.unlink(missing_ok=True)
+        return target
+
+
+    def register_source_file(
+        self, filename: str, path: pathlib.Path, sha256sum: str, file_id: str | None = None, *, keep_alive: bool = False
+    ) -> str:
+        """从已校验的暂存文件原子注册源字节及独立的文件名视图。"""
+        with self._lock:
+            file_id = file_id or self._allocate_file_id()
+            existing = self._files.get(file_id)
+            if (
+                file_id in self._task_file_ids
+                or file_id in self._reserved_output_ids
+                or (
+                    existing is not None
+                    and (existing.purpose != "parse" or existing.filename != filename or existing.sha256sum != sha256sum)
+                )
+            ):
+                raise ValueError("File ID already belongs to another resource")
+            self._allocated_file_ids.add(file_id)
+            target = self._store_path(path, sha256sum)
+            now = int(time.time())
+            self._files[file_id] = _FileRecord(
+                id=file_id,
+                filename=filename,
+                bytes=target.stat().st_size,
+                created_at=now,
+                purpose="parse",
+                sha256sum=sha256sum,
+                expires_at=now + self.retention_seconds if self.retention_seconds and not keep_alive else None,
+            )
+            return file_id
+
+
+    def finalize_source_views(self, file_ids: list[str]) -> None:
+        """准备完成后恢复源文件视图的正常保留期，执行所需字节另由 Job 租约保护。"""
+        with self._lock:
+            expires_at = int(time.time()) + self.retention_seconds if self.retention_seconds else None
+            for file_id in file_ids:
+                record = self._files.get(file_id)
+                if record is not None:
+                    record.expires_at = expires_at
+
+
+    def create_file_for_output_path(self, filename: str, path: pathlib.Path, *, job_id: str, file_id: str | None = None) -> str:
+        """把完整产物原子登记到预分配 ID，已取消或已消费的预留不能再次写入。"""
+        hasher = hashlib.sha256()
+        with path.open("rb") as source:
+            while chunk := source.read(1024 * 1024):
+                hasher.update(chunk)
+        sha = hasher.hexdigest()
+        with self._lock:
+            file_id = file_id or self.reserve_file_id(task_owned=False)
+            if file_id not in self._reserved_output_ids or file_id in self._files:
+                raise ValueError("Output file ID is not reserved or has already been published")
+            target = self._store_path(path, sha)
+            self._files[file_id] = _FileRecord(
+                id=file_id,
+                filename=filename,
+                bytes=target.stat().st_size,
+                created_at=int(time.time()),
+                purpose="parse_output",
+                sha256sum=sha,
+                job_id=job_id,
+            )
+            self._reserved_output_ids.remove(file_id)
+            pins = self._job_output_pins.setdefault(job_id, set())
+            if sha not in pins:
+                pins.add(sha)
+                self._pins[sha] = self._pins.get(sha, 0) + 1
+            return file_id
+
+
+    def pin_output_file(self, file_id: str) -> tuple[pathlib.Path, str, str]:
+        """检查产物权限并取得下载租约，防止传输途中被保留策略删除。"""
+        with self._lock:
+            rec = self.get_file(file_id)
+            if rec.purpose != "parse_output":
+                raise_api_error(
+                    403,
+                    code="feature_requires_api_key",
+                    message="Source files cannot be downloaded",
+                )
+            if rec.sha256sum is None or not self._blob_abs(rec.sha256sum).is_file():
+                raise_api_error(404, code="file_not_found", message="Output expired")
+            self._pins[rec.sha256sum] = self._pins.get(rec.sha256sum, 0) + 1
+            return self._blob_abs(rec.sha256sum), rec.filename, rec.sha256sum
+
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -3157,6 +3352,7 @@ def _validate_execution_source_policy(req: _ExecutionRequest, *, allow_http_sour
         raise_api_error(400, code=code, message=message, param="files.0.source")
 
 
+@dataclass
 class _ExecutionRecord:
     """保存一次单文件执行的状态和资源租约，批次进度只由父 Task 聚合。"""
 
@@ -3214,7 +3410,7 @@ class ExecutionStore:
             if task.done() or rec.status == "canceled":
                 continue
             rec.status = "failed"
-            rec.error = ErrorDetail(code="engine_dead", message=message)
+            rec.error = ErrorDetail(type="engine_error", code="engine_dead", message=message)
             _discard_unfinished_output(rec)
             if task is not current and not task.cancelling():
                 task.cancel()
@@ -3453,6 +3649,7 @@ def _execution_requires_flash(req: _ExecutionRequest) -> bool:
     return is_flash_only_parse_extension(req.file_name)
 
 
+@dataclass(frozen=True, slots=True)
 class _PreparedInput:
     """暂存已校验的 URL 输入及准备耗时，等待解析队列不计入文件执行耗时。"""
 
@@ -3472,6 +3669,58 @@ def _validate_url_input(rec: _ExecutionRecord, extracted: _ExtractedSource) -> N
     rec.input_metadata = TaskInputMetadata(bytes=len(data))
 
 
+def _validate_kernel_source_policy(source: _ExecutionSource, *, allow_http_source: bool) -> None:
+    """执行层仅接受已校验的源文件引用或遵守服务策略的 URL。"""
+    if isinstance(source, _StoredSource):
+        return
+    scheme = urlparse(source.url).scheme.lower()
+    if scheme == "https" or (scheme == "http" and allow_http_source):
+        return
+    raise ValueError("url source must use https unless --allow-http-source is enabled")
+
+
+async def _extract_execution_bytes(
+    source: _ExecutionSource,
+    file_store: FileStore,
+    *,
+    url_timeout: int = 60,
+    allow_http_source: bool = False,
+    max_url_bytes: int = _MAX_URL_BYTES_DEFAULT,
+    input_blobs: dict[str, str] | None = None,
+) -> _ExtractedSource:
+    """按既有来源策略读取字节，并保留不会由临时文件替代的来源上下文。"""
+    _validate_kernel_source_policy(
+        source,
+        allow_http_source=allow_http_source,
+    )
+    if isinstance(source, _StoredSource):
+        sha = (input_blobs or {}).get(source.file_id)
+        if sha is None:
+            sha = file_store.get_file(source.file_id).sha256sum
+        if sha is None:
+            raise ValueError("File has no content")
+        return _ExtractedSource(file_store.read_blob(sha))
+    if isinstance(source, _UrlSource):
+        async with httpx.AsyncClient(timeout=url_timeout) as cli:
+            # 流式读取并在超过 max_url_bytes 时中止，避免无上限响应被整包缓冲进内存。
+            async with cli.stream("GET", source.url) as r:
+                r.raise_for_status()
+                chunks: list[bytes] = []
+                received = 0
+                async for chunk in r.aiter_bytes():
+                    received += len(chunk)
+                    if received > max_url_bytes:
+                        raise ValueError(f"url source exceeds max_url_bytes ({max_url_bytes})")
+                    chunks.append(chunk)
+                return _ExtractedSource(
+                    b"".join(chunks),
+                    source_uri=str(r.url),
+                    transport_encoding=r.charset_encoding,
+                    media_type=(r.headers.get("content-type") or "").partition(";")[0].strip().casefold() or None,
+                )
+    raise ValueError(f"Unknown source type: {type(source)}")
+
+
 async def _prepare_execution_input(
     rec: _ExecutionRecord,
     file_store: FileStore,
@@ -3487,7 +3736,7 @@ async def _prepare_execution_input(
     rec.started_at = rec.started_at or execution_timestamp()
     started = time.monotonic()
     try:
-        extracted = await _extract_bytes(
+        extracted = await _extract_execution_bytes(
             rec.request.source,
             file_store,
             url_timeout=url_timeout,
@@ -3503,11 +3752,19 @@ async def _prepare_execution_input(
         if rec.status in {"canceled", "failed"}:
             return
         rec.status = "failed"
-        rec.error = (
-            ErrorDetail(code=exc.code, message=str(exc), param=exc.param)
-            if isinstance(exc, MineruError)
-            else ErrorDetail(code="parse_failed", message=str(exc))
-        )
+        rec.error = _kernel_error_detail(exc)
+
+
+def _kernel_error_detail(exc: Exception) -> ErrorDetail:
+    """内核失败的错误信封。
+
+    fork 的 jobs 契约要求 ``type``（ADR-0041 P0 快照已钉住），上游 Tasks 的 ErrorDetail
+    没有这个字段，所以内核构造错误时按 fork 规则补齐：MineruError 透传自身 type，
+    其余按引擎失败处理。
+    """
+    if isinstance(exc, MineruError):
+        return ErrorDetail(type=exc.type, code=exc.code, message=str(exc), param=exc.param)
+    return ErrorDetail(type="engine_error", code="parse_failed", message=str(exc))
 
 
 async def _run_execution(
@@ -3536,7 +3793,7 @@ async def _run_execution(
             extracted = (
                 prepared.source
                 if prepared is not None
-                else await _extract_bytes(
+                else await _extract_execution_bytes(
                     req.source,
                     file_store,
                     url_timeout=url_timeout,
@@ -3601,8 +3858,10 @@ async def _run_execution(
                 raise MineruError("result_packaging_failed", str(exc)) from exc
 
             rec.page_range = _page_range_from_result_pages(result.pages)
+            # 上游把实际 tier 放进 FileParseInfo；fork 的 jobs 契约里 parse 对象没有 tier
+            # 字段（ADR-0041 P0 快照钉住键集）。是否对外公开该字段属 1b 的契约决定，
+            # 这里先不透传，避免分支实验改动 jobs 响应形状。
             rec.parse = FileParseInfo(
-                tier=actual_metadata.tier,
                 duration_ms=int((time.monotonic() - file_started) * 1000),
                 parser_version=__version__,
             )
@@ -3621,11 +3880,7 @@ async def _run_execution(
                 rec.page_range,
             )
             rec.status = "failed"
-            rec.error = (
-                ErrorDetail(code=exc.code, message=str(exc), param=exc.param)
-                if isinstance(exc, MineruError)
-                else ErrorDetail(code="parse_failed", message=str(exc))
-            )
+            rec.error = _kernel_error_detail(exc)
         finally:
             rec.finished_at = execution_timestamp()
 
