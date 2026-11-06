@@ -3102,9 +3102,10 @@ def _build_server_log_config(log_level: str) -> dict[str, Any]:
 @click.option(
     "--tier",
     default=None,
-    type=click.Choice(list(SERVER_TIERS)),
+    # auto = 只按宿主能力公告可用档位，供 launcher / router 使用；其余取值为固定上限。
+    type=click.Choice(("auto", *SERVER_TIERS)),
     help=(
-        "Server capability tier: flash, basic, or standard. "
+        "Server capability tier ceiling: auto, flash, basic, standard, advanced. "
         "Defaults to standard, which accepts flash, basic, standard, and advanced requests."
     ),
 )

@@ -126,7 +126,8 @@ SERVER_STARTUP_TIERS: tuple[ServerStartupTier, ...] = ("auto", *SERVER_TIERS)
 TIERS_BY_SERVER_TIER: dict[ServerTier, tuple[Tier, ...]] = {
     "flash": ("flash",),
     "basic": ("flash", "basic"),
-    "standard": ("flash", "basic", "standard"),
+    # standard 是产品默认上限，仍接受 advanced 请求（ADR-0024）；advanced 作为显式上限等价于不封顶。
+    "standard": ("flash", "basic", "standard", "advanced"),
     "advanced": ("flash", "basic", "standard", "advanced"),
 }
 
