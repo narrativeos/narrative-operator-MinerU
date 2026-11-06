@@ -21,7 +21,8 @@ from ...doclib.types import (
     TelemetryObservationsRequest,
 )
 from ...errors import MineruError, error_response
-from ...parser.page_range import normalize_page_range_input
+from ...filetypes import is_page_range_parse_extension
+from ...parser.page_range import format_page_range, normalize_page_range_input, parse_page_range_set
 from ...types import Tier
 from ...utils.i18n import t
 from ..contracts import CliContext, CliResult
@@ -82,12 +83,17 @@ def parse_cmd(
         "--tier",
         help=t("Parse tier: flash, basic, standard, advanced (default: server decides)"),
     ),
-    pages: str = typer.Option(None, "-p", "--pages", help=t("PDF pages: '1-5,8,r3-r1' or 'all'; default: first 10 pages")),
-    after: str = typer.Option(None, "--after", help=t("Continue reading after a content cursor")),
-    limit: int | None = typer.Option(None, "--limit", help=t("Soft character limit for STDOUT content")),
+    pages: str = typer.Option(
+        None,
+        "-p",
+        "--pages",
+        help=t("PDF pages: '1-5,8', 'r3-r1' (counted from the end), or 'all'; default: first 10 pages"),
+    ),
+    after: str = typer.Option(None, "--after", help=t("Continue reading after a content cursor from earlier output")),
+    limit: int | None = typer.Option(None, "--limit", help=t("Soft character limit for printed content")),
     format: Literal["markdown"] = typer.Option("markdown", "-f", "--format", help=t("Output format: markdown")),
     force: bool = typer.Option(False, "--force", help=t("Force re-parse, ignore cache")),
-    remote: bool = typer.Option(False, "--remote", help=t("Use remote parse-server")),
+    remote: bool = typer.Option(False, "--remote", help=t("Use the mineru.net official remote parse service")),
     wait: int = typer.Option(60, "--wait", help=t("Max seconds to wait for parse to complete")),
     no_wait: bool = typer.Option(False, "--no-wait", help=t("Don't wait — return immediately")),
     output: str = typer.Option(None, "-o", "--output", help=t("Output path; creates parent directories")),
@@ -231,6 +237,11 @@ def _parse(
         if st == "done":
             _record_parse_wait(client, wait_parse_ids, "succeeded", wait_started_at)
             done_result = result.model_copy(update={"status": "done"})
+            if not is_page_range_parse_extension(file_path):
+                # 非 PDF 的初始页数只是估计，完成后以整本任务的实际逻辑页范围为准。
+                done_result.page_range = format_page_range(
+                    page_no for row in parse_rows for page_no in parse_page_range_set(row.page_range)
+                )
             return _prepare_parse_result(
                 client,
                 done_result,
@@ -308,7 +319,8 @@ def _prepare_parse_result(
     """Fetch and prepare parsed content for CLI output."""
     sha256 = parse_result.sha256
     tier = parse_result.tier
-    page_range = parse_result.page_range
+    # 非 PDF 始终读取整本，避免把调度时的预估页数当成输出过滤条件。
+    page_range = parse_result.page_range if source_path is None or is_page_range_parse_extension(source_path) else None
     output_path = _ensure_output_parent(output)
     if output_path and output_path != "-":
         exported = client.export_doc_content(

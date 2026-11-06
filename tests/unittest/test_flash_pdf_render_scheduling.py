@@ -15,9 +15,11 @@ from reportlab.pdfgen.canvas import Canvas
 from docvortex.analyzers.native.models import PdfModel
 from docvortex.document.pdf import PDFDocument, images
 from mineru.backend.analysis.pdf import window
+from mineru.backend.postprocess import document as postprocess_document
 from mineru.backend.postprocess import llm_aided
-from mineru.config import LLMAidedConfig, LLMAidedFeaturesConfig, config
+from mineru.config import LLMAidedConfig, LLMAidedFeaturesConfig, get_config
 from mineru.parser import parse, parse_async
+from mineru.types import MiddleJson, ModelJson
 
 
 def _source(path: Path) -> Path:
@@ -76,12 +78,28 @@ def test_flash_sparse_render_keeps_page_mapping_and_title_gate(
             result.append({"img_pil": image})
         return result
 
+    def raster_crops(
+        data: bytes,
+        prepared_pages: list[list[tuple[int, dict[str, Any]]]],
+        **options: Any,
+    ) -> list[list[tuple[int, str | None]]]:
+        """在当前裁图服务边界替换跨进程传输，保留真实裁剪编码与图片释放。"""
+        from docvortex.document.pdf.visuals import _attach_prepared_visual_block_images
+
+        page_images = raster(data, **options)
+        try:
+            assert len(prepared_pages) == len(page_images)
+            _attach_prepared_visual_block_images(prepared_pages, page_images, options["start_page_id"])
+            return [[(index, block.get("image_base64")) for index, block in page] for page in prepared_pages]
+        finally:
+            images._close_image_dicts(page_images)
+
     monkeypatch.setenv("MINERU_PROCESSING_WINDOW_SIZE", "2")
     monkeypatch.setenv("MINERU_PDF_RENDER_TIMEOUT", "19")
     monkeypatch.setenv("MINERU_PDF_RENDER_THREADS", "2")
     monkeypatch.setenv("DOCVORTEX_PDF_RENDER_TIMEOUT", "31")
     monkeypatch.setattr(PdfModel, "predict", predict)
-    monkeypatch.setattr(images, "load_images_from_pdf_bytes_range", raster)
+    monkeypatch.setattr(images, "_load_visual_crops_from_pdf_bytes_range", raster_crops)
     forbidden = MagicMock(side_effect=AssertionError("Flash TXT must skip inference windows"))
     monkeypatch.setattr(window, "_get_window_pdf_pages", forbidden)
     title = AsyncMock()
@@ -89,30 +107,41 @@ def test_flash_sparse_render_keeps_page_mapping_and_title_gate(
     monkeypatch.setattr(llm_aided, "LLMAidedClient", MagicMock(return_value=client))
     monkeypatch.setattr(llm_aided, "apply_llm_title_leveling", title)
     monkeypatch.setattr(
-        config,
+        get_config(),
         "llm_aided",
         LLMAidedConfig(
             api_key="isolated-test",
             features=LLMAidedFeaturesConfig(title_leveling=True),
         ),
     )
+    models: list[ModelJson] = []
+    original_postprocess = postprocess_document.model_json_to_middle_json
+
+    def capture_internal_model(model: ModelJson, *, llm_aided_config: LLMAidedConfig) -> MiddleJson:
+        """在内部后处理边界检查页映射和素材，不通过公开结果暴露模型对象。"""
+        models.append(model)
+        return original_postprocess(model, llm_aided_config=llm_aided_config)
+
+    monkeypatch.setattr(postprocess_document, "model_json_to_middle_json", capture_internal_model)
     source = _source(tmp_path / "pages.pdf")
     options = {"tier": "flash", "ocr_mode": "txt", "image_analysis": False, "page_range": page_range}
     result = asyncio.run(parse_async(source, **options)) if asynchronous else parse(source, **options)
 
+    assert len(models) == 1 and not hasattr(result, "_model_output")
+    model = models[0]
     full = page_range == "all"
     assert document_sizes == [len(indices)]
     assert rendered == list(range(1, len(indices), 2))
     assert [page.page_idx for page in result.pages] == indices
-    assert result._model_output.page_index_map == ([] if full else indices)
+    assert model.page_index_map == ([] if full else indices)
     assert result.middle_json.is_full_document is full
-    assert result._model_output.metadata.producer.name == "mineru"
-    assert result.middle_json.extensions == result._model_output.extensions
+    assert model.metadata.producer.name == "mineru"
+    assert result.middle_json.extensions == model.extensions
     assert title.await_count == int(full)
     if full:
         assert title.await_args.args[0] is result.pages
     for index in rendered:
-        assert result._model_output.pages[index][1]["image_base64"].startswith("data:image/jpeg;base64,")
+        assert model.pages[index][1]["image_base64"].startswith("data:image/jpeg;base64,")
     for image in created:
         with pytest.raises(ValueError):
             image.getpixel((0, 0))
@@ -126,6 +155,7 @@ def test_flash_text_only_does_not_render(monkeypatch: pytest.MonkeyPatch, tmp_pa
     monkeypatch.setattr(PDFDocument, "classify", classify)
     forbidden = MagicMock(side_effect=AssertionError("Text-only PDF must not rasterize"))
     monkeypatch.setattr(images, "load_images_from_pdf_bytes_range", forbidden)
+    monkeypatch.setattr(images, "_load_visual_crops_from_pdf_bytes_range", forbidden)
     result = parse(_source(tmp_path / "text.pdf"), tier="flash", ocr_mode=parse_mode, image_analysis=False)
     assert len(result.pages) == 5
     assert classify.call_count == int(parse_mode == "auto")

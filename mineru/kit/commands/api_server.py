@@ -1,60 +1,33 @@
 from __future__ import annotations
 
-from typing import cast
-
 import click
 import typer
 
 from ...parser import api_server as parser_api_server
 from ...queue import default_queue_db_path
-from ...types import SERVER_TIERS, ServerTier
-from ...model.ocr.language import PUBLIC_OCR_LANGUAGES, validate_public_ocr_lang
 from ...utils.i18n import t
 from ...utils.logger import configure_global_log_level
 from ...utils.stdio import configure_standard_streams
 from ..errors import exit_with_message
-
-API_SERVER_LANGUAGES = PUBLIC_OCR_LANGUAGES
-
-
-def _normalize_tier_option(tier: str | None) -> ServerTier | None:
-    """规范化 mineru-kit 传入的单个 server tier。"""
-    if tier is None:
-        return None
-    if tier not in SERVER_TIERS:
-        exit_with_message(
-            "invalid_request",
-            t(
-                "Unsupported server tier '{tier}'. Supported server tiers: {tiers}",
-                tier=tier,
-                tiers=", ".join(SERVER_TIERS),
-            ),
-            "tier",
-        )
-    return cast(ServerTier, tier)
 
 
 def api_server_cmd(
     host: str = typer.Option("127.0.0.1", "--host", help=t("Server host")),
     port: int = typer.Option(8000, "--port", help=t("Server port")),
     upload_dir: str = typer.Option("", "--upload-dir", help=t("Upload directory")),
-    tier: str | None = typer.Option(
-        None,
-        "--tier",
-        help=t("Server capability tier: flash, basic, or standard"),
+    tier: str = typer.Option(
+        "auto", "--tier", help=t("PDF/image tier ceiling: flash, basic, standard, advanced; or auto")
     ),
-    no_flash: bool = typer.Option(False, "--no-flash", help=t("Disable Flash tier advertisement and execution")),
-    no_advanced: bool = typer.Option(False, "--no-advanced", help=t("Disable Advanced tier advertisement and execution")),
+    retention_seconds: int | None = typer.Option(
+        None,
+        "--retention-seconds",
+        min=0,
+        envvar="MINERU_API_RETENTION_SECONDS",
+        help=t("Terminal retention seconds (default 86400; 0 disables collection)"),
+    ),
     concurrency: int = typer.Option(1, "--concurrency", help=t("Maximum concurrent parse jobs")),
     url_timeout: int = typer.Option(60, "--url-timeout", help=t("Timeout for URL source downloads")),
-    allow_local_source: bool = typer.Option(False, "--allow-local-source", help=t("Allow local source paths")),
-    max_inline_bytes: int = typer.Option(1024 * 1024, "--max-inline-bytes", help=t("Maximum decoded bytes for inline sources")),
     allow_http_source: bool = typer.Option(False, "--allow-http-source", help=t("Allow URL sources to use plain HTTP")),
-    language: str = typer.Option(
-        "ch",
-        "--language",
-        help=t("Hybrid medium OCR language hint; accepted by other efforts for compatibility"),
-    ),
     disable_image_analysis: bool = typer.Option(False, "--disable-image-analysis", help=t("Disable image analysis")),
     preload_models: bool = typer.Option(
         False, "--preload-models", help=t("Initialize VLM client and local Hybrid models at startup")
@@ -86,17 +59,12 @@ def api_server_cmd(
         "--log-level",
         help=t(
             "API service log level: critical, error, warning, info, debug, trace; default: global log.level. "
-            "Also filters the Loguru default model-log sink"
+            "Server-scope only (Uvicorn startup, HTTP access, ASGI, and service logs); "
+            "the Loguru default sink always follows global log.level"
         ),
     ),
 ) -> None:
     """转发显式启动参数，启动 self-hosted MinerU 解析 API 服务。"""
-    try:
-        normalized_language = validate_public_ocr_lang(language)
-    except ValueError as exc:
-        exit_with_message("invalid_request", str(exc), "language")
-    tier_value = _normalize_tier_option(tier)
-    tier_args = ["--tier", tier_value] if tier_value is not None else []
     vlm_args: list[str] = []
     for option, value in (
         ("--vlm-server-url", vlm_server_url),
@@ -115,19 +83,14 @@ def api_server_cmd(
                 "--port",
                 str(port),
                 *(["--log-level", log_level] if log_level is not None else []),
+                *(["--retention-seconds", str(retention_seconds)] if retention_seconds is not None else []),
                 "--concurrency",
                 str(concurrency),
                 "--url-timeout",
                 str(url_timeout),
-                "--max-inline-bytes",
-                str(max_inline_bytes),
-                "--language",
-                normalized_language,
-                *tier_args,
+                "--tier",
+                tier,
                 *vlm_args,
-                *(["--no-flash"] if no_flash else []),
-                *(["--no-advanced"] if no_advanced else []),
-                *(["--allow-local-source"] if allow_local_source else []),
                 *(["--allow-http-source"] if allow_http_source else []),
                 *(["--upload-dir", upload_dir] if upload_dir else []),
                 *(["--disable-image-analysis"] if disable_image_analysis else []),
@@ -152,10 +115,8 @@ def main() -> None:
     configure_standard_streams()
     configure_global_log_level()
     app = typer.Typer(add_completion=False)
-    app.command(help=t("Forward explicit startup options and launch the self-hosted MinerU parsing API service."))(
-        api_server_cmd
-    )
+    app.command(help=t("Start the self-hosted MinerU parsing API service."))(api_server_cmd)
     app()
 
 
-__all__ = ["API_SERVER_LANGUAGES", "api_server_cmd", "main"]
+__all__ = ["api_server_cmd", "main"]

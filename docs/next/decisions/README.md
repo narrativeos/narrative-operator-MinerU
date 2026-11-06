@@ -62,9 +62,11 @@
 | [ADR-0032](0032-ofd-native-fixed-layout-parsing.md) | Accepted | OFD 原生固定版式 Flash 解析 |
 | [ADR-0033](0033-middle-json-inline-spans.md) | Accepted | Middle JSON 2.0 结构化行内 Span |
 | [ADR-0034](0034-tsv-independent-file-suffix.md) | Accepted | TSV 独立文件后缀 |
-| [ADR-0038](0038-macos-vlm-engine-mlx.md) | Accepted | macOS 本地部署 VLM 引擎选择（mlx 独立服务） |
+| [ADR-0035](0035-doclib-persistent-token.md) | Accepted | Doclib 持久本机凭证（替代 ADR-0021 的无认证策略） |
 | [ADR-0036](0036-monitor-shared-snapshot.md) | Accepted | 监控页共享同一份快照（CLI 与 api-server 内置页同源） |
 | [ADR-0037](0037-default-first-gpu.md) | Accepted | 本地服务默认只使用第一张可见设备 |
+| [ADR-0038](0038-macos-vlm-engine-mlx.md) | Accepted | macOS 本地部署 VLM 引擎选择（mlx 独立服务） |
+| [ADR-0039](0039-upstream-sync-deferrals.md) | Accepted | 上游同步的三处延后采用（api-server jobs / doclib 队列 / webui 结构） |
 
 ## 模板
 

@@ -5,21 +5,27 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 from docvortex.document.pdf import PDFDocument
 from loguru import logger
 
+from ....utils.timing import stage_timer
+
 from ....config import VlmConfig
 from ....model.runtime.execution import acquire_document, release_document
+from ....model.runtime.ownership import runtime_document_scope
 from ....utils.async_utils import run_sync
 from ....model.vlm.contracts import VlmPredictor
-from ....model.runtime.hybrid import HybridLocalModelContext, HybridLocalModelContextSingleton
 from ....model.runtime.memory import clean_memory, trim_process_heap
 from ....model.vlm.client import get_vlm_predictor
 from ..contracts import AnalysisResult, AnalyzeEffort, PageProgressCallback, ParseMode, ResolvedParseMode
 from .normalization import _normalize_pdf_model_list
 from .window import aio_process_pdf_windows, process_pdf_windows
+
+if TYPE_CHECKING:
+    from ....model.runtime.hybrid import HybridLocalModelContext
+
 
 _SUPPORTED_PDF_EFFORTS = {"flash", "medium", "high", "xhigh"}
 
@@ -56,6 +62,8 @@ def _prepare_analysis(
     state.parse_mode = cast(ResolvedParseMode, parse_mode)
     state.flash_txt_mode = effort == "flash" and state.parse_mode == "txt"
     if not state.flash_txt_mode:
+        from ....model.runtime.hybrid import HybridLocalModelContextSingleton
+
         state.hybrid_model = HybridLocalModelContextSingleton().get_model()
         acquire_document(state.hybrid_model.device)
         if effort in {"high", "xhigh"}:
@@ -84,25 +92,28 @@ def analyze_pdf(
     progress_callback: PageProgressCallback | None = None,
 ) -> AnalysisResult:
     """使用共享资源生命周期与同步窗口编排生产 PDF 模型结果。"""
-    state = _PDFAnalysis()
-    try:
-        _prepare_analysis(state, file_bytes, effort, parse_mode, vlm_config)
-        infer_started_at = time.perf_counter()
-        model_list = process_pdf_windows(
-            file_bytes,
-            state.document,
-            effort=effort,
-            parse_mode=state.parse_mode,
-            image_analysis=image_analysis,
-            flash_txt_mode=state.flash_txt_mode,
-            hybrid_model=state.hybrid_model,
-            vlm_predictor=state.predictor,
-            progress_callback=progress_callback,
-        )
-        result = _build_pdf_analysis_result(state, model_list, effort, infer_started_at)
-    finally:
-        _close_analysis(state)
-    return result
+    with runtime_document_scope():
+        state = _PDFAnalysis()
+        try:
+            with stage_timer("pdf.prepare"):
+                _prepare_analysis(state, file_bytes, effort, parse_mode, vlm_config)
+            infer_started_at = time.perf_counter()
+            model_list = process_pdf_windows(
+                file_bytes,
+                state.document,
+                effort=effort,
+                parse_mode=state.parse_mode,
+                image_analysis=image_analysis,
+                flash_txt_mode=state.flash_txt_mode,
+                hybrid_model=state.hybrid_model,
+                vlm_predictor=state.predictor,
+                progress_callback=progress_callback,
+            )
+            result = _build_pdf_analysis_result(state, model_list, effort, infer_started_at)
+        finally:
+            with stage_timer("pdf.cleanup"):
+                _close_analysis(state)
+        return result
 
 
 async def aio_analyze_pdf(
@@ -114,26 +125,27 @@ async def aio_analyze_pdf(
     progress_callback: PageProgressCallback | None = None,
 ) -> AnalysisResult:
     """原生异步调度 VLM；同步准备、回填与清理使用取消安全的线程边界。"""
-    state = _PDFAnalysis()
-    try:
-        await run_sync(_prepare_analysis, state, file_bytes, effort, parse_mode, vlm_config)
-        if state.document is None or state.hybrid_model is None or state.predictor is None:
-            raise ValueError("Native async PDF analysis requires a high/xhigh VLM pipeline")
-        infer_started_at = time.perf_counter()
-        model_list = await aio_process_pdf_windows(
-            file_bytes,
-            state.document,
-            effort=effort,
-            parse_mode=state.parse_mode,
-            image_analysis=image_analysis,
-            hybrid_model=state.hybrid_model,
-            vlm_predictor=state.predictor,
-            progress_callback=progress_callback,
-        )
-        result = await run_sync(_build_pdf_analysis_result, state, model_list, effort, infer_started_at)
-    finally:
-        await run_sync(_close_analysis, state)
-    return result
+    with runtime_document_scope():
+        state = _PDFAnalysis()
+        try:
+            await run_sync(_prepare_analysis, state, file_bytes, effort, parse_mode, vlm_config)
+            if state.document is None or state.hybrid_model is None or state.predictor is None:
+                raise ValueError("Native async PDF analysis requires a high/xhigh VLM pipeline")
+            infer_started_at = time.perf_counter()
+            model_list = await aio_process_pdf_windows(
+                file_bytes,
+                state.document,
+                effort=effort,
+                parse_mode=state.parse_mode,
+                image_analysis=image_analysis,
+                hybrid_model=state.hybrid_model,
+                vlm_predictor=state.predictor,
+                progress_callback=progress_callback,
+            )
+            result = await run_sync(_build_pdf_analysis_result, state, model_list, effort, infer_started_at)
+        finally:
+            await run_sync(_close_analysis, state)
+        return result
 
 
 def _build_pdf_analysis_result(
@@ -147,7 +159,8 @@ def _build_pdf_analysis_result(
     angles = {id(block): block.get("angle", 0) for page in model_list for block in page}
     _normalize_pdf_model_list(model_list)
     elapsed = time.perf_counter() - started_at
-    geometry, diagnostics = extract_layout_geometry(state.document, None)
+    with stage_timer("pdf.geometry"):
+        geometry, diagnostics = extract_layout_geometry(state.document, None)
     rotation_pages = [[{**block, "angle": angles.get(id(block), 0)} for block in page] for page in model_list]
     attach_layout_image_rotations(geometry, rotation_pages, None)
     for diagnostic in diagnostics:

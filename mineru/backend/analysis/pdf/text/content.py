@@ -3,17 +3,20 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal
+
+import math
+from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 from docvortex.analyzers.pdf import PDF_NATIVE_SCRIPT_MARKUP_KEY, PDFTextEvidence, apply_text_evidence, prepare_text_evidence
 from docvortex.content.text import merge_text_line_contents
-from docvortex.document.pdf import PDFPage, PDFPageTextGeometry, get_lines_from_chars
+from docvortex.document.pdf import PDFPage, PDFPageTextGeometry, PDFPageVectorGeometry, get_lines_from_chars
 from PIL import Image
+
+from ..snapshots import PageSnapshotCache, get_page_snapshot_entry
 
 from .....model.ocr.image import rotate_vertical_crop_if_needed
 from .....model.ocr.results import OcrConfidence
-from .....model.runtime.hybrid import HybridLocalModelContext, run_ocr_inference
 from .....types import BBox, BlockType, ContentType
 from ..constants import (
     CODE_CONTENT_BLOCK_TYPES,
@@ -30,9 +33,13 @@ from .native import (
     __replace_unicode,
     _clear_post_ocr_fallback,
     _is_supported_rotation,
+    _replace_private_use_chars,
     _restore_post_ocr_fallback,
     txt_spans_extract,
 )
+
+if TYPE_CHECKING:
+    from .....model.runtime.hybrid import HybridLocalModelContext
 
 
 def _validate_text_formula_window_inputs(
@@ -114,8 +121,15 @@ def _build_page_text_formula_spans(
             _AnalyzeSpan(
                 type=ContentType.INLINE_EQUATION,
                 bbox=bbox,
-                content=str(formula.get("latex", "") or "").strip(),
+                content=str(
+                    formula.get("content", "")
+                    if formula.get("content_format") == "text_with_inline_math"
+                    else formula.get("latex", "") or ""
+                ).strip(),
                 score=float(formula.get("score", 0.0) or 0.0),
+                content_format=(
+                    "text_with_inline_math" if formula.get("content_format") == "text_with_inline_math" else "default"
+                ),
             )
         )
 
@@ -179,6 +193,23 @@ def _get_page_table_regions(
     return regions
 
 
+def _protect_code_span_spacing(spans: list[_AnalyzeSpan], blocks: list[dict[str, Any]], page_size: tuple[float, float]) -> None:
+    """在整页虚拟文本块回填之前保留实际代码区域，避免新增词界改写代码。"""
+    regions = [
+        region
+        for block in blocks
+        if block.get("type") in CODE_CONTENT_BLOCK_TYPES
+        and (region := _sidecar_bbox_to_page_bbox(block.get("bbox"), page_size, 1.0)) is not None
+    ]
+    if not regions:
+        return
+    for span in spans:
+        cx = (span.bbox[0] + span.bbox[2]) / 2
+        cy = (span.bbox[1] + span.bbox[3]) / 2
+        if any(x0 <= cx <= x1 and y0 <= cy <= y1 for x0, y0, x1, y1 in regions):
+            span.metadata["_native_tight_spacing"] = False
+
+
 def _fill_native_pdf_text_spans(
     pdf_page: PDFPage,
     page_spans: list[_AnalyzeSpan],
@@ -188,6 +219,7 @@ def _fill_native_pdf_text_spans(
     *,
     page_text_geometry: PDFPageTextGeometry | None = None,
     detect_scripts: bool = True,
+    _native_text: Any = None,
 ) -> list[_AnalyzeSpan]:
     """复用原生 PDF 字符回填逻辑，并允许共享同页删除线检测读取的字符。"""
     page_width, page_height = page_size
@@ -203,6 +235,7 @@ def _fill_native_pdf_text_spans(
         tight_bboxes=page_text_geometry.tight_bboxes if page_text_geometry is not None else None,
         origins=page_text_geometry.origins if page_text_geometry is not None else None,
         detect_scripts=detect_scripts,
+        **({"_native_text": _native_text} if _native_text is not None else {}),
     )
 
 
@@ -228,11 +261,106 @@ def _group_page_spans_by_block(
     return block_lines
 
 
+def _recover_native_drop_caps(
+    page_model_list: list[dict[str, Any]],
+    block_lines: dict[int, list[_AnalyzeLine]],
+    page_size: tuple[float, float],
+    geometry: PDFPageTextGeometry | None,
+    excluded_regions: list[BBox],
+) -> None:
+    """仅补回正文首行紧邻且未被认领的大号首字，组行完成后更新几何避免串行。"""
+    if geometry is None:
+        return
+    claimed: set[int] = set()
+    all_spans = [span for lines in block_lines.values() for line in lines for span in line.spans]
+    # 先按实际字形高度筛选少量候选，普通页面不为每个正文块重扫全部字符。
+    candidate_positions: dict[str, list[int]] = {}
+    for position in range(1, len(geometry.chars)):
+        cap, following = geometry.chars[position - 1 : position + 1]
+        cap_box = geometry.tight_bboxes.get(cap.get("char_idx"))
+        next_box = geometry.tight_bboxes.get(following.get("char_idx"))
+        if cap_box is not None and next_box is not None and next_box[3] > next_box[1]:
+            if cap_box[3] - cap_box[1] >= 1.8 * (next_box[3] - next_box[1]):
+                candidate_positions.setdefault(str(following.get("char", "")), []).append(position)
+    for block_index, lines in block_lines.items():
+        if not lines or page_model_list[block_index].get("type") != BlockType.TEXT:
+            continue
+        first_line = lines[0]
+        if not first_line.spans or first_line.spans[0].type != ContentType.TEXT:
+            continue
+        first_span = first_line.spans[0]
+        if not first_span.content or first_span.image is not None or not first_span.metadata.get("_native_tight_spacing", True):
+            continue
+        block_bbox = _bbox_to_pixel_bbox(page_model_list[block_index].get("bbox"), page_size)
+        if block_bbox is None:
+            continue
+        for position in candidate_positions.get(first_span.content[0], []):
+            following = geometry.chars[position]
+            cap = geometry.chars[position - 1]
+            cap_text = str(cap.get("char", ""))
+            cap_index, next_index = cap.get("char_idx"), following.get("char_idx")
+            if (
+                len(cap_text) != 1
+                or not cap_text.isascii()
+                or not cap_text.isalpha()
+                or cap_index is None
+                or next_index != cap_index + 1
+                or cap_index in claimed
+                or cap.get("visible") is False
+                or cap.get("text_render_mode") == 3
+            ):
+                continue
+            cap_bbox = geometry.tight_bboxes.get(cap_index)
+            next_bbox = geometry.tight_bboxes.get(next_index)
+            if cap_bbox is None or next_bbox is None or not all(math.isfinite(value) for value in (*cap_bbox, *next_bbox)):
+                continue
+            angles = (float(cap.get("writing_angle", 0)), float(following.get("writing_angle", 0)))
+            if any(not math.isfinite(angle) or abs(math.degrees(angle)) > 0.1 for angle in angles):
+                continue
+            height = next_bbox[3] - next_bbox[1]
+            if (
+                height <= 0
+                or cap_bbox[3] - cap_bbox[1] < 1.8 * height
+                or abs(cap_bbox[1] - next_bbox[1]) > 0.25 * height
+                or not 0 <= next_bbox[0] - cap_bbox[2] <= 0.5 * height
+                or not 0 <= next_bbox[0] - first_span.bbox[0] <= 0.5 * height
+                or not first_span.bbox[1] <= (next_bbox[1] + next_bbox[3]) / 2 <= first_span.bbox[3]
+                or not (
+                    block_bbox[0] <= cap_bbox[0] < cap_bbox[2] <= block_bbox[2]
+                    and block_bbox[1] <= cap_bbox[1] < cap_bbox[3] <= block_bbox[3]
+                )
+            ):
+                continue
+            center_x, center_y = (cap_bbox[0] + cap_bbox[2]) / 2, (cap_bbox[1] + cap_bbox[3]) / 2
+            if any(box[0] <= center_x <= box[2] and box[1] <= center_y <= box[3] for box in excluded_regions):
+                continue
+            # 已由其他行、公式或相邻栏框完整覆盖的首字不能再补入当前正文。
+            if any(span.bbox[0] <= center_x <= span.bbox[2] and span.bbox[1] <= center_y <= span.bbox[3] for span in all_spans):
+                continue
+            first_span.content = cap_text + first_span.content
+            first_span.bbox = (
+                min(first_span.bbox[0], cap_bbox[0]),
+                min(first_span.bbox[1], cap_bbox[1]),
+                max(first_span.bbox[2], cap_bbox[2]),
+                max(first_span.bbox[3], cap_bbox[3]),
+            )
+            first_line.bbox = (
+                min(first_line.bbox[0], cap_bbox[0]),
+                min(first_line.bbox[1], cap_bbox[1]),
+                max(first_line.bbox[2], cap_bbox[2]),
+                max(first_line.bbox[3], cap_bbox[3]),
+            )
+            claimed.add(cap_index)
+            break
+
+
 def _apply_window_post_ocr(
     local_model_context: HybridLocalModelContext,
     page_block_lines_list: list[dict[int, list[_AnalyzeLine]]],
 ) -> None:
     """在当前窗口内识别原生字符不足的 span，保持 finalize 后置 OCR 的回退语义。"""
+    from .....model.runtime.hybrid import run_ocr_inference
+
     need_ocr_spans: list[_AnalyzeSpan] = []
     img_crop_list: list[np.ndarray] = []
     for block_lines in page_block_lines_list:
@@ -279,12 +407,21 @@ def _line_content_parts(line: _AnalyzeLine) -> list[tuple[str, str]]:
             content = str(span.content or "").strip()
         elif span.type == ContentType.INLINE_EQUATION:
             latex = str(span.content or "").strip()
-            content = f"\\({latex}\\)" if latex else ""
+            content = latex if span.content_format == "text_with_inline_math" else (f"\\({latex}\\)" if latex else "")
         else:
             continue
         if content:
             parts.append((span.type, content))
     return parts
+
+
+def _replace_residual_private_use_text(block_lines: dict[int, list[_AnalyzeLine]]) -> None:
+    """后置 OCR 及失败恢复完成后清理正文 PUA，避免提前替换影响检测或紧排。"""
+    for lines in block_lines.values():
+        for line in lines:
+            for span in line.spans:
+                if span.type == ContentType.TEXT:
+                    span.content = _replace_private_use_chars(span.content)
 
 
 def _lines_to_block_content(lines: list[_AnalyzeLine], block_type: str) -> str:
@@ -357,6 +494,9 @@ def _fill_window_block_content_and_lines(
     ocr_det_type: set[str],
     local_model_context: HybridLocalModelContext,
     page_text_geometries: list[PDFPageTextGeometry | None] | None = None,
+    *,
+    page_vector_geometries: list[PDFPageVectorGeometry | None] | None = None,
+    page_snapshots: PageSnapshotCache | None = None,
 ) -> list[list[dict[str, Any]]]:
     """按页完成 span 回填与行级元数据构造，返回不含页面级 sidecar 的 model list。"""
     page_counts = {
@@ -368,6 +508,10 @@ def _fill_window_block_content_and_lines(
     }
     if page_text_geometries is not None:
         page_counts["text_geometries"] = len(page_text_geometries)
+    if page_vector_geometries is not None:
+        page_counts["vector_geometries"] = len(page_vector_geometries)
+    if page_snapshots is not None:
+        page_counts["snapshots"] = len(page_snapshots)
     if len(set(page_counts.values())) != 1:
         raise ValueError(f"Hybrid block content page count mismatch: {page_counts}")
 
@@ -393,7 +537,7 @@ def _fill_window_block_content_and_lines(
     ):
         page_pil_image = image_dict["img_pil"]
         render_scale = float(image_dict["scale"])
-        page_size = tuple(float(value) for value in pdf_page.size)
+        page_size = (float(pdf_page.size[0]), float(pdf_page.size[1]))
         page_spans = _build_page_text_formula_spans(
             page_inline_formula_list,
             page_ocr_res_list,
@@ -411,6 +555,8 @@ def _fill_window_block_content_and_lines(
         )
         evidence = PDFTextEvidence(page_size)
         if parse_mode == "txt":
+            _protect_code_span_spacing(page_spans, page_model_list, page_size)
+            native_text_owner = None
             page_text_geometry = page_text_geometries[page_idx] if page_text_geometries is not None else None
             try:
                 page_char_count = pdf_page.get_char_count()
@@ -421,12 +567,33 @@ def _fill_window_block_content_and_lines(
                 or isinstance(page_char_count, bool)
                 or page_char_count <= MAX_NATIVE_TEXT_CHARS_PER_PAGE
             ):
-                evidence = prepare_text_evidence(
+                vector_geometry = page_vector_geometries[page_idx] if page_vector_geometries is not None else None
+                snapshot_entry = get_page_snapshot_entry(
+                    page_snapshots,
+                    page_idx,
                     pdf_page,
                     geometry=page_text_geometry,
-                    excluded_script_regions=inline_math_regions,
-                    table_regions=table_regions,
+                    vector_geometry=vector_geometry,
                 )
+                if snapshot_entry is not None:
+                    if callable(getattr(snapshot_entry.text_owner, "assign_spans", None)) and callable(
+                        getattr(snapshot_entry.text_owner, "supports_span_matching", None)
+                    ):
+                        native_text_owner = snapshot_entry.text_owner
+                    evidence = prepare_text_evidence(
+                        pdf_page,
+                        snapshot=snapshot_entry.get_full_snapshot(pdf_page),
+                        excluded_script_regions=inline_math_regions,
+                        table_regions=table_regions,
+                    )
+                else:
+                    evidence = prepare_text_evidence(
+                        pdf_page,
+                        geometry=page_text_geometry,
+                        vector_geometry=vector_geometry,
+                        excluded_script_regions=inline_math_regions,
+                        table_regions=table_regions,
+                    )
                 page_text_geometry = evidence.geometry
                 if page_text_geometries is not None:
                     page_text_geometries[page_idx] = page_text_geometry
@@ -438,7 +605,14 @@ def _fill_window_block_content_and_lines(
                 page_size,
                 page_text_geometry=page_text_geometry,
                 detect_scripts=not use_shared_script_sidecar,
+                **({"_native_text": native_text_owner} if native_text_owner is not None else {}),
             )
+            # 后续只消费已物化证据；逐页释放 Rust owner，避免与窗口 Python 几何长期双份驻留。
+            if page_snapshots is not None:
+                entry = page_snapshots[page_idx]
+                if entry is not None:
+                    entry.close()
+                page_snapshots[page_idx] = None
 
         block_lines = _group_page_spans_by_block(
             page_model_list,
@@ -446,6 +620,10 @@ def _fill_window_block_content_and_lines(
             page_size,
             target_block_types,
         )
+        if parse_mode == "txt":
+            _recover_native_drop_caps(
+                page_model_list, block_lines, page_size, evidence.geometry, inline_math_regions + table_regions
+            )
         page_block_line_results.append(
             (
                 page_model_list,
@@ -467,6 +645,8 @@ def _fill_window_block_content_and_lines(
         page_size,
         evidence,
     ) in page_block_line_results:
+        if parse_mode == "txt":
+            _replace_residual_private_use_text(block_lines)
         _apply_block_content_and_line_metadata(
             page_model_list,
             block_lines,

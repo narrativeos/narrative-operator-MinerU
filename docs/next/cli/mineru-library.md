@@ -55,15 +55,20 @@ JSON 输出中的每条结果至少包含:
 ```bash
 mineru find "report"
 mineru find "report" --ext pdf
+mineru find "report" --ext pdf --limit 50 --offset 100
 ```
 
 行为：
 
 - 查询 `fts_filenames` 和文件 metadata。
 - 支持按 `ext` 过滤。
+- 默认对最后一个查询词进行前缀匹配，例如 `bench` 可匹配 `bench1.pdf`；多词查询仅最后一词匹配前缀。显式 `bench*` 等价。
+- 支持 `--limit/-n`（默认 50）和 `--offset`（默认 0）；limit 必须为正，offset 必须非负。
+- 在扩展名过滤、文件状态刷新后分页，`total` 表示全部有效匹配数，不受单页大小或 200 条候选上限影响。
+- 按相关性及 file id 稳定排序；同一 SHA256 的不同文件路径仍是独立搜索结果。
 - 可返回同一 SHA256 的多个路径。
 - 可用于解析前确认目标文件。
-- 当前 `find` 只暴露 `--ext`、`--limit/-n` 和 `--json`。
+- 超出结果末尾时返回空列表及正确的总数。
 
 `find` JSON 输出中的每条结果至少包含:
 
@@ -179,7 +184,7 @@ watch 用于自动发现文件并建立本地索引。
 
 - watch 默认使用 `flash`。
 - watch 的目标是发现和搜索，不是最终阅读质量。
-- Agent 或用户主动读取 PDF/image 文档时，应通过 `mineru parse` 使用默认选择策略或显式 tier；OFD/EPUB/Office/HTML/CSV 读取按 [ADR-0024](../decisions/0024-file-type-tier-normalization.md) 与 [ADR-0028](../decisions/0028-csv-structured-flash-parsing.md) 归一为 `flash` 语义；其它 text 直接读取源文件。
+- Agent 或用户主动读取 PDF/image 文档时，应通过 `mineru parse` 使用默认选择策略或显式 tier；OFD/EPUB/Office/HTML/MHTML/CSV 读取按 [ADR-0024](../decisions/0024-file-type-tier-normalization.md) 与 [ADR-0028](../decisions/0028-csv-structured-flash-parsing.md) 归一为 `flash` 语义；其它 text 直接读取源文件。
 - 可插拔设备不可达时，watch 标记为 `unreachable`，该 watch 下的 active 文件标记为 `unreachable`，而不是永久删除。
 - 可插拔设备恢复时，watch 和文件恢复为 `active`，并立即对该 watch 执行一次 scan。
 - scan 发现文件真实缺失时，文件标记为 `deleted`，保留 `sha256`。
@@ -326,7 +331,7 @@ mineru telemetry disable
 mineru telemetry flush
 ```
 
-所有 telemetry 子命令都支持 `--json`。详细数据边界见 [Telemetry 设计](../telemetry.md)。
+所有 telemetry 子命令都支持 `--json`。详细数据边界见 [Telemetry 最小规范](../telemetry-minimum.md)。
 
 ## 14. parsing-rules
 
@@ -339,7 +344,7 @@ mineru config parsing-rules add "*/论文/*" --tier basic --pages all
 mineru config parsing-rules add "*/合同/*" --tier standard --remote
 ```
 
-parsing-rule 的 `tier` 和 `remote` 适用于 PDF 和 image，但 `page_range` 只适用于 PDF。image 忽略 page_range 并整文件解析；EPUB、Office、HTML、CSV 和 TSV 命中规则时忽略 tier、page_range 和 remote，按 `flash` 整本解析，并且 parse row 记录为 `flash`；其它 text 只入库和索引，不创建 parse row。
+parsing-rule 的 `tier` 和 `remote` 适用于 PDF 和 image，但 `page_range` 只适用于 PDF。image 忽略 page_range 并整文件解析；EPUB、Office、HTML、MHTML、CSV 和 TSV 命中规则时忽略 tier、page_range 和 remote，按 `flash` 整本解析，并且 parse row 记录为 `flash`；其它 text 只入库和索引，不创建 parse row。
 
 PDF/image 命中规则时，系统必须检查本地或远端能力是否支持对应 tier。rule 未指定 tier 时，按 `standard` -> `basic` -> `flash` 选择可用 tier，并记录实际 tier。完整文件类型归一规则见 [ADR-0024](../decisions/0024-file-type-tier-normalization.md)。
 

@@ -1549,10 +1549,10 @@ class ParseService:
             if not pages:
                 continue
 
-            from ...config import config
+            from ...config import get_config
             from docvortex.render.markdown import render_single_block
 
-            delimiters = config.render.latex_delimiters
+            delimiters = get_config().render.latex_delimiters
             parts: list[str] = []
             for page in pages:
                 for block in page.blocks:

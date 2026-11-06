@@ -25,10 +25,10 @@ def _require_gradio_dependencies() -> None:
             "dependency_missing",
             t("Gradio is a base dependency; repair the installation with `pip install 'mineru'`."),
         )
-    if version("gradio") not in SpecifierSet(">=6.8,<7"):
+    if version("gradio") not in SpecifierSet(">=6.21,<7"):
         exit_with_message(
             "dependency_incompatible",
-            t("Gradio >=6.8,<7 is required; upgrade with `pip install --upgrade 'mineru'`."),
+            t("Gradio >=6.21,<7 is required; upgrade with `pip install --upgrade 'mineru'`."),
         )
 
 
@@ -140,11 +140,11 @@ def webui_cmd(
     api_server_language: str = typer.Option("ch", "--api-server-language", "--language", help=t("Managed server OCR language")),
     api_server_disable_image_analysis: bool = typer.Option(
         False,
-        "--api-server-disable-image-analysis/--disable-image-analysis",
+        "--api-server-disable-image-analysis", "--disable-image-analysis",
         help=t("Disable managed server image analysis"),
     ),
     api_server_preload_models: bool = typer.Option(
-        False, "--api-server-preload-models/--preload-models", help=t("Preload managed server models")
+        False, "--api-server-preload-models", "--preload-models", help=t("Preload managed server models")
     ),
 ) -> None:
     """启动基于 MinerU V1 API 的 Gradio 文档解析界面。"""

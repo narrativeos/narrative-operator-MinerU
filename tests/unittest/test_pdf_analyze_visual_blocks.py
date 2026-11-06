@@ -34,6 +34,9 @@ from mineru.types import (
 )
 from mineru.version import __version__ as mineru_version
 
+from mineru.backend.analysis.pdf import formulas as stage_formulas
+from mineru.model.runtime import hybrid as hybrid_runtime
+
 JPEG_DATA_URI_PREFIX = "data:image/jpeg;base64,"
 RED = (255, 0, 0)
 GREEN = (0, 255, 0)
@@ -866,6 +869,8 @@ def test_flash_ocr_formula_number_merge_runs_before_visual_crop(
         model_list: list[list[dict[str, object]]],
         _hybrid_model: object,
         _images_layout_res: object,
+        *,
+        np_images: object,
     ) -> list[list[dict[str, object]]]:
         """记录 Flash OCR 正文与表格处理完成，并原样返回 layout block。"""
         events.append("process_flash_ocr")
@@ -904,7 +909,7 @@ def test_flash_ocr_formula_number_merge_runs_before_visual_crop(
         MagicMock(return_value=[{"img_pil": page_image}]),
     )
     monkeypatch.setattr(window, "_process_flash_ocr", fake_process_flash_ocr)
-    monkeypatch.setattr(window, "optimize_hybrid_formula_number_blocks", tracked_optimizer)
+    monkeypatch.setattr(stage_formulas, "optimize_hybrid_formula_number_blocks", tracked_optimizer)
     monkeypatch.setattr(window, "_attach_visual_block_images", fake_attach_visual_blocks)
 
     model_list = window.process_pdf_windows(
@@ -970,11 +975,11 @@ def test_normalize_pdf_model_list_rejects_unclassified_vlm_title() -> None:
         ],
     ],
 )
-def test_normalize_pdf_model_list_removes_six_text_types_with_invalid_lines(
+def test_normalize_pdf_model_list_removes_six_text_types_without_usable_geometry(
     block_type: str,
     invalid_lines: object,
 ) -> None:
-    """验证包括 ref_text 在内的六类文本块遇到非法行框时按 fail-closed 规则删除。"""
+    """验证包括 ref_text 在内的六类文本块既无合法行框、也无块框时仍然删除。"""
 
     model_list = [[{"type": block_type, "content": "valid", "lines": invalid_lines}]]
 
@@ -1058,12 +1063,12 @@ def test_log_infer_performance_uses_unrounded_elapsed(
     expected_speed: str,
 ) -> None:
     """验证性能日志使用原始耗时计算吞吐，并安全处理零耗时。"""
-    debug_log = MagicMock()
-    monkeypatch.setattr(analyze.logger, "debug", debug_log)
+    info_log = MagicMock()
+    monkeypatch.setattr(analyze.logger, "info", info_log)
 
     analyze._log_infer_performance("docx", page_count, elapsed)
 
-    message = debug_log.call_args.args[0]
+    message = info_log.call_args.args[0]
     assert "file_suffix=docx" in message
     assert f"pages={page_count}" in message
     assert expected_cost in message
@@ -1095,6 +1100,7 @@ def test_doc_analyze_effort_annotation_exposes_only_supported_values() -> None:
         "tsv",
         "epub",
         "html",
+        "mhtml",
         "ofd",
         "odt",
         "ods",
@@ -1204,7 +1210,7 @@ def test_doc_analyze_office_returns_model_json_without_pdf_processing(
     model_list_normalizer = MagicMock()
     monkeypatch.setattr(office, "_OFFICE_MODEL_MAP", model_factories)
     monkeypatch.setattr(pipeline, "PDFDocument", pdf_document)
-    monkeypatch.setattr(pipeline, "HybridLocalModelContextSingleton", hybrid_model_factory)
+    monkeypatch.setattr(hybrid_runtime, "HybridLocalModelContextSingleton", hybrid_model_factory)
     monkeypatch.setattr(window, "_configured_window_size", window_size_reader)
     monkeypatch.setattr(window, "_build_processing_windows", window_builder)
     monkeypatch.setattr(window, "load_images_from_pdf_bytes_range", image_loader)
@@ -1326,7 +1332,7 @@ def test_doc_analyze_rejects_invalid_pdf_modes_before_model_initialization(
     pdf_document = MagicMock(return_value=fake_document)
     hybrid_model_factory = MagicMock()
     monkeypatch.setattr(pipeline, "PDFDocument", pdf_document)
-    monkeypatch.setattr(pipeline, "HybridLocalModelContextSingleton", hybrid_model_factory)
+    monkeypatch.setattr(hybrid_runtime, "HybridLocalModelContextSingleton", hybrid_model_factory)
 
     with pytest.raises(ValueError, match=expected_message):
         analyze.doc_analyze(
@@ -1361,7 +1367,7 @@ def test_pdf_flash_ocr_uses_local_ocr_without_vlm(
 
     monkeypatch.setattr(pipeline, "PDFDocument", MagicMock(return_value=fake_document))
     monkeypatch.setattr(
-        pipeline,
+        hybrid_runtime,
         "HybridLocalModelContextSingleton",
         MagicMock(return_value=hybrid_singleton),
     )
@@ -1400,7 +1406,7 @@ def test_pdf_flash_txt_skips_all_neural_model_loading(
     clean_memory = MagicMock()
     process_pdf_windows = MagicMock(return_value=[])
     monkeypatch.setattr(pipeline, "PDFDocument", MagicMock(return_value=fake_document))
-    monkeypatch.setattr(pipeline, "HybridLocalModelContextSingleton", hybrid_model_factory)
+    monkeypatch.setattr(hybrid_runtime, "HybridLocalModelContextSingleton", hybrid_model_factory)
     monkeypatch.setattr(pipeline, "get_vlm_predictor", get_vlm_predictor)
     monkeypatch.setattr(pipeline, "clean_memory", clean_memory)
     monkeypatch.setattr(pipeline, "process_pdf_windows", process_pdf_windows)
@@ -1472,7 +1478,7 @@ def test_pdf_infer_timer_excludes_hybrid_vlm_initialization_and_cleanup(
         events.append("clean_memory")
 
     monkeypatch.setattr(pipeline, "PDFDocument", MagicMock(return_value=fake_document))
-    monkeypatch.setattr(pipeline, "HybridLocalModelContextSingleton", MagicMock(return_value=hybrid_singleton))
+    monkeypatch.setattr(hybrid_runtime, "HybridLocalModelContextSingleton", MagicMock(return_value=hybrid_singleton))
     monkeypatch.setattr(pipeline, "get_vlm_predictor", fake_vlm_get_model)
     monkeypatch.setattr(pipeline.time, "perf_counter", fake_perf_counter)
     monkeypatch.setattr(pipeline, "_normalize_pdf_model_list", fake_normalize_model_list)
@@ -1515,7 +1521,7 @@ def test_pdf_analyze_releases_document_and_model_when_window_processing_fails(
 
     monkeypatch.setattr(pipeline, "PDFDocument", MagicMock(return_value=fake_document))
     monkeypatch.setattr(
-        pipeline,
+        hybrid_runtime,
         "HybridLocalModelContextSingleton",
         MagicMock(return_value=hybrid_singleton),
     )
@@ -1745,6 +1751,21 @@ def test_doc_analyze_flash_returns_complete_model_json_and_typed_middle_json(mon
         events.append("attach_visual")
         original_attach_visual_block_images(*args, **kwargs)  # type: ignore[arg-type]
 
+    def fake_render_crops(
+        pdf_bytes, prepared_pages, start_page_id, end_page_id, timeout=None, threads=None, *, session=None
+    ):
+        """在当前裁图进程边界提供固定页图，保留真实编码、窗口顺序与释放断言。"""
+        page_images = fake_load_images_for_window(
+            pdf_bytes, start_page_id=start_page_id, end_page_id=end_page_id,
+            image_type="pil_img", timeout=timeout, threads=threads,
+        )
+        try:
+            tracked_attach_visual_block_images(prepared_pages, page_images, start_page_id)
+            return [[(index, block.get("image_base64")) for index, block in page] for page in prepared_pages]
+        finally:
+            for item in page_images:
+                item["img_pil"].close()
+
     original_normalize_model_list = normalization._normalize_pdf_model_list
 
     def tracked_normalize_model_list(model_list: list[list[dict[str, object]]]) -> None:
@@ -1763,6 +1784,7 @@ def test_doc_analyze_flash_returns_complete_model_json_and_typed_middle_json(mon
     monkeypatch.setattr(pipeline, "PDFDocument", lambda _: fake_pdf_doc)
     monkeypatch.setattr(window, "_configured_window_size", lambda default: 2)
     monkeypatch.setattr("docvortex.document.pdf.images.load_images_from_pdf_bytes_range", fake_load_images_for_window)
+    monkeypatch.setattr("docvortex.document.pdf.images._load_visual_crops_from_pdf_bytes_range", fake_render_crops)
     monkeypatch.setattr(visuals, "_attach_prepared_visual_block_images", tracked_attach_visual_block_images)
     monkeypatch.setattr(pipeline, "_normalize_pdf_model_list", tracked_normalize_model_list)
     monkeypatch.setattr(pipeline.time, "perf_counter", fake_perf_counter)

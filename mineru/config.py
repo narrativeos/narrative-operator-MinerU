@@ -7,8 +7,10 @@ import copy
 import logging
 import os
 import re
+import secrets
 import socket
 import tempfile
+import threading
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, get_args, get_origin
@@ -16,8 +18,9 @@ from urllib.parse import urlsplit, urlunsplit
 
 import yaml
 from filelock import FileLock
-from pydantic import BaseModel, Field, field_validator, model_validator
-from pydantic_core import to_jsonable_python
+from pydantic import BaseModel, Field, SecretStr, field_validator, model_validator
+
+from .utils.private_file import create_private_tempfile, protect_private_file
 
 _logger = logging.getLogger(__name__)
 
@@ -28,6 +31,7 @@ MINERU_ENV_PREFIX = "MINERU_"
 AutoBool = Literal["auto"] | bool
 ConfigSource = Literal["default", "file", "env"]
 ModelSource = Literal["auto", "huggingface", "modelscope", "local"]
+OnnxDevice = Literal["auto", "cpu", "gpu"]
 LogLevel = Literal["trace", "debug", "info", "warning", "error", "critical"]
 
 _INTERPOLATION_RE = re.compile(r"\$\{(\w+)(?::-([^${}]*))?\}")
@@ -245,7 +249,7 @@ def _load_effective_config() -> LoadedConfig:
     base_config = Config(**raw_config)
     overrides, env_paths = _collect_env_overrides()
     if overrides:
-        base_config = Config(**_deep_merge(to_jsonable_python(base_config), overrides))
+        base_config = Config(**_deep_merge(base_config.model_dump(), overrides))
         for path in env_paths:
             sources[path] = "env"
     return LoadedConfig(
@@ -256,19 +260,43 @@ def _load_effective_config() -> LoadedConfig:
     )
 
 
+def load_config() -> LoadedConfig:
+    """按当前文件和环境独立装载配置及来源，不替换进程默认配置。"""
+    return _load_effective_config()
+
+
+def _get_loaded_config() -> LoadedConfig:
+    """首次使用时在线程锁内装载进程默认配置，后续复用同一份来源记录。"""
+    global _loaded_config
+    if _loaded_config is None:
+        with _config_load_lock:
+            if _loaded_config is None:
+                _loaded_config = load_config()
+    return _loaded_config
+
+
+def get_config() -> Config:
+    """返回首次使用时装载并缓存的进程默认配置。"""
+    return _get_loaded_config().config
+
+
 def get_config_source(path: str | Sequence[str]) -> ConfigSource:
-    return _loaded_config.sources.get(_normalize_config_source_path(path), "default")
+    """从进程默认配置的同一份装载结果查询字段来源。"""
+    return _get_loaded_config().sources.get(_normalize_config_source_path(path), "default")
 
 
 def get_config_file_path() -> str:
-    return _loaded_config.config_file
+    """返回进程默认配置首次装载时确定的文件路径。"""
+    return _get_loaded_config().config_file
 
 
 def get_config_file_exists() -> bool:
-    return _loaded_config.config_file_exists
+    """返回进程默认配置首次装载时的文件存在状态。"""
+    return _get_loaded_config().config_file_exists
 
 
-def update_config_file(patch: dict[str, Any]) -> None:
+def update_config_file(patch: dict[str, Any], *, only_if_onnx_auto: bool = False) -> bool:
+    """Atomically merge a patch, optionally comparing the current ONNX choice under the lock."""
     config_file = get_config_file_path()
     config_dir = os.path.dirname(config_file)
     if config_dir:
@@ -283,20 +311,74 @@ def update_config_file(patch: dict[str, Any]) -> None:
         else:
             current = {}
 
+        if only_if_onnx_auto:
+            model = current.get("model", {})
+            if not isinstance(model, dict) or model.get("onnx_device", "auto") != "auto":
+                return False
+
         updated = _deep_merge(current, patch)
-        fd, tmp_path = tempfile.mkstemp(prefix=".config.", suffix=".tmp", dir=config_dir or None)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as file:
-                yaml.safe_dump(updated, file, allow_unicode=True, sort_keys=False)
-            os.replace(tmp_path, config_file)
-        finally:
-            if os.path.exists(tmp_path):
-                os.unlink(tmp_path)
+        _write_config_file(config_file, updated)
+        return True
+
+
+def _write_config_file(config_file: str, config: dict[str, Any]) -> None:
+    """在写入配置正文之前限制临时文件权限，原子替换后保留同样的私密权限。"""
+    directory = os.path.dirname(config_file) or "."
+    doclib = config.get("doclib")
+    auth = doclib.get("auth") if isinstance(doclib, dict) else None
+    if isinstance(auth, dict) and auth.get("token") is not None:
+        fd, tmp_path = create_private_tempfile(directory)
+    else:
+        fd, tmp_path = tempfile.mkstemp(prefix=".config.", suffix=".tmp", dir=directory)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as file:
+            yaml.safe_dump(config, file, allow_unicode=True, sort_keys=False)
+        os.replace(tmp_path, config_file)
+    finally:
+        if os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+
+
+def load_doclib_server_config() -> LoadedConfig:
+    """启动时在配置锁内生成或复用本机凭证；普通配置读取不生成文件或凭证。"""
+    loaded = load_config()
+    config_file = loaded.config_file
+    os.makedirs(os.path.dirname(os.path.abspath(config_file)), mode=0o700, exist_ok=True)
+    with FileLock(f"{config_file}.lock"):
+        loaded = load_config()
+        if os.path.isfile(config_file):
+            protect_private_file(config_file)
+        if loaded.config.doclib.auth.token is not None:
+            validate_doclib_token(loaded.config.doclib.auth.token.get_secret_value())
+            return loaded
+        if os.path.isfile(config_file):
+            with open(config_file, encoding="utf-8") as file:
+                current = yaml.safe_load(file) or {}
+        else:
+            current = {}
+        token = secrets.token_urlsafe(32)
+        updated = _deep_merge(current, {"doclib": {"auth": {"token": token}}})
+        _write_config_file(config_file, updated)
+        return load_config()
+
+
+def validate_doclib_token(token: str) -> str:
+    """校验本机凭证的长度和 HTTP Bearer 可用字符，错误消息不包含凭证。"""
+    if not re.fullmatch(r"[A-Za-z0-9._~+/=-]{32,}", token):
+        raise ValueError("Doclib token must contain at least 32 ASCII Bearer-token characters.")
+    return token
+
+
+def read_onnx_device_from_file() -> OnnxDevice:
+    """Re-read only the device choice after acquiring the cross-process selection lock."""
+    path = get_config_file_path()
+    raw = _load_config(path) if os.path.isfile(path) else {}
+    return ModelConfig(**raw.get("model", {})).onnx_device
 
 
 class UDSConfig(BaseModel):
     enabled: AutoBool = "auto"
-    path: str = _default_path("doclib.sock")
+    path: str = Field(default_factory=lambda: _default_path("doclib.sock"))
     permission: int = 0o600
 
 
@@ -323,7 +405,7 @@ class GlobalLogConfig(BaseModel):
 
 
 class LogConfig(BaseModel):
-    dir: str = _default_path("logs")
+    dir: str = Field(default_factory=lambda: _default_path("logs"))
     app_path: str | None = None
     access_path: str | None = None
     stdout_path: str | None = None
@@ -364,7 +446,7 @@ class LogConfig(BaseModel):
 
 
 class SQLiteConfig(BaseModel):
-    path: str = _default_path("doclib.db")
+    path: str = Field(default_factory=lambda: _default_path("doclib.db"))
     busy_timeout_ms: int = Field(default=5000, ge=0)
     lock_retry_attempts: int = Field(default=3, ge=0)
     lock_retry_base_delay_ms: int = Field(default=50, ge=0)
@@ -500,9 +582,10 @@ class VlmConfig(BaseModel):
 
 
 class ModelConfig(BaseModel):
-    base_dir: str = _default_path("models")
+    base_dir: str = Field(default_factory=lambda: _default_path("models"))
     source: str = "auto"
     small_backend: Literal["auto", "onnx", "torch"] = "auto"
+    onnx_device: OnnxDevice = "auto"
     vlm: VlmConfig = Field(default_factory=VlmConfig)
 
     @model_validator(mode="before")
@@ -514,6 +597,12 @@ class ModelConfig(BaseModel):
         return value
 
 
+class DoclibAuthConfig(BaseModel):
+    """保存跨服务重启稳定的本机凭证，默认序列化和 repr 都隐藏正文。"""
+
+    token: SecretStr | None = Field(default=None, repr=False)
+
+
 class DoclibConfig(BaseModel):
     """Doclib startup configuration.
 
@@ -522,12 +611,13 @@ class DoclibConfig(BaseModel):
     service.
     """
 
+    auth: DoclibAuthConfig = Field(default_factory=DoclibAuthConfig)
     uds: UDSConfig = Field(default_factory=UDSConfig)
     tcp: TCPConfig = Field(default_factory=TCPConfig)
     log: LogConfig = Field(default_factory=LogConfig)
     sqlite: SQLiteConfig = Field(default_factory=SQLiteConfig)
-    endpoint_path: str = _default_path("doclib.endpoint.json")
-    data_dir: str = _default_path("doclib")
+    endpoint_path: str = Field(default_factory=lambda: _default_path("doclib.endpoint.json"))
+    data_dir: str = Field(default_factory=lambda: _default_path("doclib"))
     managed_parse_server: ManagedParseServerConfig = Field(default_factory=ManagedParseServerConfig)
     ingest_workers: int = 2
     parse_workers: int = 2
@@ -616,16 +706,22 @@ class Config(BaseModel):
     model: ModelConfig = Field(default_factory=ModelConfig)
 
 
-_loaded_config = _load_effective_config()
-config = _loaded_config.config
+_loaded_config: LoadedConfig | None = None
+_config_load_lock = threading.Lock()
 
 
 def PatchedConfig(**kwargs: Any) -> Config:
-    merged = _deep_merge(to_jsonable_python(config), kwargs)
+    """在进程默认配置的独立副本上应用局部覆盖并重新校验。"""
+    merged = _deep_merge(get_config().model_dump(), kwargs)
     return Config(**merged)
 
 
 __all__ = [
+    "DoclibAuthConfig",
+    "load_doclib_server_config",
+    "validate_doclib_token",
+    "OnnxDevice",
+    "read_onnx_device_from_file",
     "AutoBool",
     "ConfigSource",
     "LoadedConfig",
@@ -634,7 +730,8 @@ __all__ = [
     "ModelConfig",
     "VlmConfig",
     "ModelSource",
-    "config",
+    "get_config",
+    "load_config",
     "Config",
     "DoclibConfig",
     "LLMAidedConfig",

@@ -40,7 +40,7 @@ def test_unpublished_source_does_not_invalidate_existing_payload(
     whole_repo: bool,
 ) -> None:
     """用固定的单来源仓库验证拒绝不可用来源时，已有模型和完整标记均不受影响。"""
-    monkeypatch.setattr(download.config.model, "base_dir", str(tmp_path))
+    monkeypatch.setattr(download.get_config().model, "base_dir", str(tmp_path))
     # 不依赖生产仓库是否已发布到 ModelScope，避免新增来源使负向测试失效。
     repo = download.ModelRepo(
         name="test-huggingface-only",
@@ -71,7 +71,7 @@ def test_unpublished_source_does_not_invalidate_existing_payload(
 
 def test_onnx_required_paths_cannot_be_satisfied_by_legacy_cache(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """旧缓存与根标记均不能替代新 ONNX 仓库的实际文件。"""
-    monkeypatch.setattr(download.config.model, "base_dir", str(tmp_path))
+    monkeypatch.setattr(download.get_config().model, "base_dir", str(tmp_path))
     (tmp_path / "PDF-Extract-Kit-1.0").mkdir()
     repo = registry.MINERU_4_MODELS_ONNX
     repo.local_dir().mkdir()
@@ -100,6 +100,7 @@ def test_ort_providers_remain_cpu_on_accelerated_hosts(monkeypatch: pytest.Monke
 def test_ocr_txt_dictionary_ctc_space_and_shape_validation(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """字符顺序、CTC blank 和尾部空格不得重复或错位。"""
     from mineru.model.ocr import pp_ocr_v6_onnx as ocr
+    from mineru.model.runtime.onnx_rec import CompactRecModel
 
     dictionary = tmp_path / "dict.txt"
     dictionary.write_text("中\nA\n", encoding="utf-8")
@@ -107,16 +108,15 @@ def test_ocr_txt_dictionary_ctc_space_and_shape_validation(monkeypatch: pytest.M
         get_inputs=lambda: [SimpleNamespace(name="image")],
         get_outputs=lambda: [SimpleNamespace(shape=["batch", "width", 4])],
     )
-    monkeypatch.setattr(ocr, "ort_session", lambda *args: session)
+    monkeypatch.setattr(ocr, "ort_session", lambda *args, **kwargs: session)
+    monkeypatch.setattr(ocr, "prepare_rec_model", lambda path: CompactRecModel("compact.onnx", 4, "source", "compact"))
     recognizer = ocr.TextRecognizerONNX("rec.onnx", str(dictionary))
     logits = np.eye(4, dtype=np.float32)[[1, 1, 0, 2, 3, 3, 0, 1]]
-    assert recognizer._decode(logits) == ("中A 中", 1.0)
-    with pytest.raises(ValueError, match="CTC output shape"):
-        recognizer._decode(np.zeros((3, 5)))
+    assert recognizer._decode(logits.argmax(-1), logits.max(-1)) == ("中A 中", 1.0)
     dictionary.write_text("中\nA\nB\n", encoding="utf-8")
     with pytest.raises(ValueError, match="dictionary requires"):
         ocr.TextRecognizerONNX("rec.onnx", str(dictionary))
-    assert len(PPOCRV6_DICT_PATH.read_text().splitlines()) == 18708
+    assert len(PPOCRV6_DICT_PATH.read_text(encoding="utf-8").splitlines()) == 18708
 
 
 def test_formula_invalid_boxes_do_not_shift_latex_between_items(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -124,6 +124,7 @@ def test_formula_invalid_boxes_do_not_shift_latex_between_items(monkeypatch: pyt
     from mineru.model.mfr.pp_formulanet_plus_m_onnx import PPFormulaNetPlusMONNX
 
     model = object.__new__(PPFormulaNetPlusMONNX)
+    model.cpu_tail_enabled = False
     monkeypatch.setattr(model, "_infer_batch", lambda crops, batch_size: ["first", "second"])
     source = [
         [{"label": "display_formula", "bbox": [-8, 0, -1, 5]}, {"label": "inline_formula", "bbox": [1, 1, 8, 8]}],
@@ -165,6 +166,7 @@ def test_formula_eos_stops_before_trailing_tokens() -> None:
     from mineru.model.mfr.pp_formulanet_plus_m_onnx import PPFormulaNetPlusMONNX
 
     model = object.__new__(PPFormulaNetPlusMONNX)
+    model.cpu_tail_enabled = False
     model.decoder = Mock(return_value=["x"])
     assert model._decode_tokens(np.array([[0, 17, 2, 99, 1]])) == "x"
     np.testing.assert_array_equal(model.decoder.call_args.args[0], [[0, 17, 2]])
@@ -220,8 +222,10 @@ def test_seal_uses_poly_crops_and_keeps_variable_vertex_counts(monkeypatch: pyte
 
 def test_atom_and_context_caches_are_isolated_by_stack(monkeypatch: pytest.MonkeyPatch) -> None:
     """同一 CPU 上的 full/light 原子模型与上下文必须分别缓存。"""
-    from mineru.model.runtime import hybrid
+    from mineru.model.runtime import cpu_threads, hybrid
 
+    # 缓存测试使用模型替身，同时隔离真实 Torch 的线程初始化依赖。
+    monkeypatch.setattr(cpu_threads, "initialize_torch_threads", Mock(return_value=2))
     monkeypatch.setattr(hybrid.AtomModelSingleton, "_models", {})
     monkeypatch.setattr(hybrid.HybridLocalModelContextSingleton, "_models", {})
     factory = Mock(side_effect=lambda **kwargs: object())
@@ -253,6 +257,9 @@ def test_light_standard_does_not_probe_platform_engines(monkeypatch: pytest.Monk
 def test_light_table_models_use_only_the_onnx_bundle(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """三种表格模型从 Light 仓库取文件，并把相同 small_backend 传给共享 OCR。"""
     from mineru.model.runtime import hybrid
+    from mineru.model.table.cls import paddle_table_cls
+    from mineru.model.table.rec.slanet_plus import main as slanet
+    from mineru.model.table.rec.unet_table import main as unet
 
     resources = []
 
@@ -265,9 +272,9 @@ def test_light_table_models_use_only_the_onnx_bundle(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(download.ModelPath, "ensure", ensure)
     ocr_factory = Mock(return_value=object())
     monkeypatch.setattr(hybrid.AtomModelSingleton, "get_atom_model", ocr_factory)
-    monkeypatch.setattr(hybrid, "PaddleTableModel", Mock())
-    monkeypatch.setattr(hybrid, "UnetTableModel", Mock())
-    monkeypatch.setattr(hybrid, "PaddleTableClsModel", Mock())
+    monkeypatch.setattr(slanet, "PaddleTableModel", Mock())
+    monkeypatch.setattr(unet, "UnetTableModel", Mock())
+    monkeypatch.setattr(paddle_table_cls, "PaddleTableClsModel", Mock())
     hybrid.wireless_table_model_init(small_backend="onnx", device="cpu")
     hybrid.wired_table_model_init(small_backend="onnx", device="cpu")
     hybrid.table_cls_model_init(small_backend="onnx")
@@ -328,6 +335,7 @@ def test_formula_cpu_batch_eight_sorts_and_restores_order(monkeypatch: pytest.Mo
     from mineru.model.mfr.pp_formulanet_plus_m_onnx import PPFormulaNetPlusMONNX
 
     model = object.__new__(PPFormulaNetPlusMONNX)
+    model.cpu_tail_enabled = False
     model.input_name = "image"
     calls = []
 

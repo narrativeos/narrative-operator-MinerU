@@ -9,7 +9,7 @@ from typing import Any
 
 import typer
 
-from ...config import config as global_config
+from ...config import get_config
 from ...errors import MineruError
 from ...parser import parse
 from ...parser.base import ParseResult
@@ -143,7 +143,7 @@ def _translate(
         updates["lang_out"] = lang_out
     if lang_in is not None:
         updates["lang_in"] = lang_in
-    translate_config = global_config.translate.model_copy(update=updates)
+    translate_config = get_config().translate.model_copy(update=updates)
 
     progress_callback = None
     if not json_mode:
