@@ -43,8 +43,12 @@ API` 引入的 `/v1/tasks`、Tasks 状态机、启动校准（startup calibratio
 `mineru/parser/api_client.py` 与 `mineru/parser/__init__.py` 取上游版本，因为 fork 版客户端
 缺少上游 `mineru.parser` 导出所需的 `ApiTaskStatus`，保留 fork 版会让包导入失败。代价是
 fork 的 `_parse_result_from_job` 随上游删除，远端解析客户端改为 Tasks 轮询；在 D1 未收口前，
-`mineru-kit parse --remote-url`（或 `MinerUApiParser`）指向 fork api-server 的可用性不属于
-本轮验证范围。该缺口由 Tasks 收口轮关闭。
+`mineru-kit parse --remote-url`（或 `MinerUApiParser`）指向 fork api-server 时远程路径不可用
+（已实测 `HTTP 404`）。
+
+2026-11-06 决定：该缺口**随 D1 一起收**，不做过渡垫片（例如在 `/v1/health` 里公告
+`async_api: "jobs"` 再让客户端按公告选路）。理由是选路能力本身属于 D1 的 Tasks / jobs
+共存设计，先加公告只能把同一个决策做两次；期间远程解析路径保持不可用，本地解析不受影响。
 
 ### D5 延后项的测试按模块声明跳过
 
@@ -71,7 +75,7 @@ fork 的 `_parse_result_from_job` 随上游删除，远端解析客户端改为 
 ## 收口清单
 
 1. 采用上游 api_server（Tasks、tier 协商、启动校准），把 fork 的 jobs 面改为 Tasks 之上的
-   兼容层或删除；同时恢复 `api_client` 的 jobs/Tasks 轮询一致性（关闭 D4 缺口）。
+   兼容层或删除；同一轮恢复 `api_client` 的 jobs/Tasks 轮询一致性，关闭 D4 缺口。
 2. doclib 切到 `parse_queue_svc` + `parse_execution_svc`，`mineru/queue` 退化为可选后端。
 3. webui/gradio 采用上游结构，保留平台标记的 `mlx-vlm` 与 ADR-0038 的引擎选择。
 4. DocVortex `block_id` 补丁被上游接受后，`pyproject.toml` 的 git pin 改回
