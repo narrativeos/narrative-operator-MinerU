@@ -94,6 +94,8 @@ test = [
     "lxml>=4.0.0,<7.0.0",
     "pytest",
     "pytest-cov",
+    # 并行跑套件用的 -n 参数属于测试基础设施，不装就会退化为串行。
+    "pytest-xdist>=3.6,<4",
     "coverage",
     "fuzzywuzzy",
 ]
