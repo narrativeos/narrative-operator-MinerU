@@ -129,8 +129,10 @@ Router 契约清单（upstream 必须暴露什么）：`GET /v1/health`（200 �
    （`mineru/queue` 继续留给 doclib，D1-b）。
 3. **fork 扩展回到 Tasks**：translate、11 种输出格式（layout_quality / zip /
    markdown_source / layout_pdf_translated）、页级进度回调写进执行器、`--tier` 门控与
-   `server_tiers` 对齐。前置：先把 translate 与输出写入从 api_server.py 抽成独立模块，
-   否则它们会被内核搬迁一次性扫到（monitor 已按 D1-c 抽走，这里是剩下的两处）。
+   `server_tiers` 对齐。前置**已完成**：translate 与产物写入已抽成 `jobs_translate` /
+   `jobs_outputs` / `jobs_contracts` / `payload_bytes`，`api_server.py` 从 3247 行降到
+   3057 行；monitor 早已按 D1-c 抽走。fork 独留在 api_server.py 里的只剩请求／响应模型与
+   job 循环本身。
 4. **收口**：删 conftest 里 D1 的 skip／ignore；加 jobs↔tasks 进度一致性测试；监控队列
    来切 `TaskStore`；`mineru-kit parse --remote-url` 复活；删
    `test_tasks_kernel_seam.py`。
