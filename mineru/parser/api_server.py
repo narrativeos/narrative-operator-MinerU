@@ -12,8 +12,6 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
-import io
-import json
 import logging
 import os
 import pathlib
@@ -22,7 +20,6 @@ import shutil
 import tempfile
 import threading
 import time
-import zipfile
 from contextlib import asynccontextmanager
 from copy import deepcopy
 from dataclasses import dataclass, field
@@ -34,7 +31,6 @@ import click
 import httpx
 import uvicorn
 import uvicorn.config
-from docvortex.assets import validate_image_sidecar_path
 from fastapi import APIRouter, Body, Depends, FastAPI, HTTPException, Path, Query, Request, Response, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.gzip import GZipMiddleware
@@ -82,7 +78,22 @@ from .tier import (
     ensure_tier_runtime_dependencies,
     runtime_options_for_tier,
 )
-from .writer import DataWriter
+from .jobs_contracts import OutputFileRef, OutputFiles
+from .jobs_outputs import (
+    OutputDeps,
+    build_self_contained_zip_output,
+    collect_outputs,
+    compute_layout_quality,
+    render_layout_pdf_bytes,
+    render_translated_layout_pdf_bytes,
+)
+from .jobs_translate import TranslateRequest, require_translate_credentials, translate_parse_result
+from .payload_bytes import (
+    json_utf8_bytes,
+    sanitize_json_for_utf8,
+    sanitize_surrogates,
+    text_utf8_bytes,
+)
 
 _DEFAULT_API_SERVER_TIER: ServerTier = "standard"
 _API_SERVER_LANGUAGES = PUBLIC_OCR_LANGUAGES
@@ -100,41 +111,36 @@ _LOCAL_PARSE_OUTPUT_FORMATS: tuple[OutputFormat, ...] = (
 _BASE_PARSE_SOURCES: tuple[SourceType, ...] = ("file_id", "url", "inline")
 logger = logging.getLogger("mineru.parser.api_server")
 
-
-def _sanitize_surrogates(value: str) -> str:
-    return "".join("\ufffd" if 0xD800 <= ord(ch) <= 0xDFFF else ch for ch in value)
-
-
-def _sanitize_json_for_utf8(value: object) -> object:
-    if isinstance(value, str):
-        return _sanitize_surrogates(value)
-    if isinstance(value, list):
-        return [_sanitize_json_for_utf8(item) for item in value]
-    if isinstance(value, tuple):
-        return [_sanitize_json_for_utf8(item) for item in value]
-    if isinstance(value, dict):
-        return {_sanitize_json_for_utf8(key): _sanitize_json_for_utf8(item) for key, item in value.items()}
-    return value
+# fork 扩展的字节编码 helper 已搬到 payload_bytes，这里保留旧名字给内部调用方与测试。
+_sanitize_surrogates = sanitize_surrogates
+_sanitize_json_for_utf8 = sanitize_json_for_utf8
+_text_utf8_bytes = text_utf8_bytes
+_json_utf8_bytes = json_utf8_bytes
 
 
-def _text_utf8_bytes(value: str) -> bytes:
-    return _sanitize_surrogates(value).encode("utf-8")
+def _build_self_contained_zip_output(result: ParseResult) -> bytes:
+    """fork 扩展：自包含解析 zip（实现在 jobs_outputs，这里保留可替换的调用点）。"""
+    return build_self_contained_zip_output(result)
 
 
-def _json_utf8_bytes(value: object) -> bytes:
-    return json.dumps(_sanitize_json_for_utf8(value), ensure_ascii=False).encode("utf-8")
+def _render_layout_pdf_bytes(pdf_bytes: bytes, result: ParseResult, page_range: str) -> bytes:
+    """fork 扩展：在原始完整 PDF 上绘制版面框（实现在 jobs_outputs）。"""
+    return render_layout_pdf_bytes(pdf_bytes, result, page_range)
 
 
-class _ZipDataWriter(DataWriter):
-    def __init__(self, archive: zipfile.ZipFile) -> None:
-        self._archive = archive
+def _render_translated_layout_pdf_bytes(result: ParseResult) -> bytes:
+    """fork 扩展：译文按原始版面渲染为 PDF（实现在 jobs_outputs）。"""
+    return render_translated_layout_pdf_bytes(result)
 
-    def write(self, path: str, data: bytes) -> None:
-        safe_path = validate_image_sidecar_path(path)
-        self._archive.writestr(safe_path, data)
 
-    def write_string(self, path: str, data: str) -> None:
-        self.write(path, _text_utf8_bytes(data))
+def _compute_layout_quality(result: ParseResult, book_name: str) -> dict:
+    """fork 扩展：版面质量评分（实现在 jobs_outputs）。"""
+    return compute_layout_quality(result, book_name)
+
+
+async def _translate_parse_result(result: ParseResult, translate: TranslateRequest) -> ParseResult:
+    """fork 扩展：翻译 ParseResult（实现在 jobs_translate）。"""
+    return await translate_parse_result(result, translate)
 
 
 class ParseServerStartupError(RuntimeError):
@@ -493,14 +499,6 @@ class CallbackConfig(BaseModel):
     secret: str | None = None
 
 
-class TranslateRequest(BaseModel):
-    """fork 扩展：解析任务的翻译参数；连接参数取自服务端 translate 配置。"""
-
-    model_config = _PYDANTIC_CONFIG
-    lang_in: str = Field(default="auto", min_length=1, description="Source language hint; 'auto' detects.")
-    lang_out: str = Field(default="zh", min_length=1, description="Target language for translation.")
-
-
 class CreateJobRequest(BaseModel):
     model_config = _PYDANTIC_CONFIG
     files: list[JobFileEntry] = Field(min_length=1, max_length=_MAX_FILES_PER_JOB_DEFAULT)
@@ -536,29 +534,6 @@ class FileParseInfo(BaseModel):
     model_used: str | None = None
     duration_ms: int | None = None
     parser_version: str | None = None
-
-
-class OutputFileRef(BaseModel):
-    model_config = _PYDANTIC_CONFIG
-    file_id: str
-    bytes: int
-
-
-class OutputFiles(BaseModel):
-    """Per-file output artifacts. Content is downloaded via the Files API."""
-
-    model_config = _PYDANTIC_CONFIG
-    markdown: OutputFileRef | None = None
-    markdown_source: OutputFileRef | None = None
-    middle_json: OutputFileRef | None = None
-    structured_content: OutputFileRef | None = None
-    layout_quality: OutputFileRef | None = None
-    layout_pdf: OutputFileRef | None = None
-    layout_pdf_translated: OutputFileRef | None = None
-    html: OutputFileRef | None = None
-    latex: OutputFileRef | None = None
-    docx: OutputFileRef | None = None
-    zip: OutputFileRef | None = None
 
 
 class FileProgress(BaseModel):
@@ -1030,89 +1005,6 @@ class FileStore:
 
     def install(self, app_state: State) -> None:
         app_state.file_store = self
-
-
-def _build_self_contained_zip_output(result: ParseResult) -> bytes:
-    """构建自包含解析 zip，确保只请求 zip 时也能恢复 middle_json、图片和 model_output。"""
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-        result.save(_ZipDataWriter(zf))
-    return buf.getvalue()
-
-
-def _render_layout_pdf_bytes(pdf_bytes: bytes, result: ParseResult, page_range: str) -> bytes:
-    """fork 扩展：在原始完整 PDF 上绘制版面框，未解析页原样保留。
-
-    ``page_range`` 为请求中的原始页范围（可含 rN）；解析结果页 idx 是重写后
-    PDF 内的 0 基索引，这里构造 原始页 -> 解析页 的反向映射交给共享绘制能力。
-    """
-    from docvortex.document.pdf import PDFDocument
-    from docvortex.visualization import render_layout_pdf
-
-    from .page_range import parse_page_range
-
-    with PDFDocument(pdf_bytes) as doc:
-        page_count = doc.page_count
-    selected = parse_page_range(page_range, page_count)
-    sentinel = page_count  # 不匹配任何解析页 idx 的值，对应页原样保留
-    page_indices = [sentinel] * page_count
-    for parse_idx, original_idx in enumerate(selected):
-        page_indices[original_idx] = parse_idx
-    return render_layout_pdf(pdf_bytes, result.middle_json.pages, page_indices=page_indices)
-
-
-async def _translate_parse_result(result: ParseResult, translate: TranslateRequest) -> ParseResult:
-    """fork 扩展：翻译 ParseResult 的 middle_json，返回译文副本（不修改原结果）。
-
-    连接参数取自服务端 translate 配置，请求仅覆盖源/目标语言。凭据缺失时抛出
-    带参数定位的 ValueError，由调用方转换为文件级失败。
-    """
-    from ..translate import TranslationCache, aio_translate_middle_json
-
-    translate_config = get_config().translate.model_copy(update={"lang_in": translate.lang_in, "lang_out": translate.lang_out})
-    translate_config.require_credentials()
-    cache = TranslationCache(translate_config.resolved_cache_path)
-    translation = await aio_translate_middle_json(result.middle_json, translate_config, cache=cache)
-    return ParseResult(middle_json=translation.middle_json)
-
-
-def _render_translated_layout_pdf_bytes(result: ParseResult) -> bytes:
-    """fork 扩展：译文按原始版面渲染为 PDF（仅 PDF 输入）。
-
-    先物化图片素材再渲染，使 asset_resolver 能解析外置图片引用；版面几何缺失时
-    由共享渲染能力回退语义重排。
-    """
-    from docvortex.export import materialize_middle
-
-    from ..render import PdfLayout, render_pdf
-
-    materialized, assets = materialize_middle(result.middle_json)
-
-    def asset_resolver(ref: str) -> bytes:
-        return assets[ref]
-
-    return render_pdf(materialized, asset_resolver=asset_resolver, layout=PdfLayout.AUTO)
-
-
-def _compute_layout_quality(result: ParseResult, book_name: str) -> dict:
-    """计算解析结果的版面质量评分 (fork 扩展, 基于 scripts/layout_quality)。
-
-    ``scripts/`` 位于仓库根目录 (mineru 包的上一级)。editable 安装或从仓库根
-    运行时可直接导入; 非 editable 安装时按本文件位置兜底定位仓库根加入 sys.path。
-
-    Raises:
-        ValueError: 去噪后无有效正文页 (与 layout_quality 服务一致)。
-    """
-    try:
-        from scripts.layout_quality.service import analyze_parse_result
-    except ImportError:
-        import sys
-
-        repo_root = pathlib.Path(__file__).resolve().parents[2]
-        if str(repo_root) not in sys.path:
-            sys.path.insert(0, str(repo_root))
-        from scripts.layout_quality.service import analyze_parse_result
-    return analyze_parse_result(result, book_name=book_name)
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -1868,104 +1760,24 @@ async def _run_job(
                     except ValueError as exc:
                         raise MineruError("invalid_request", str(exc), "translate") from None
 
-                # collect outputs
-                out_formats = set(rec.output_formats)
-                output_files = OutputFiles()
-
-                for fmt in (
-                    "markdown",
-                    "middle_json",
-                    "structured_content",
-                ):
-                    if fmt not in out_formats:
-                        continue
-                    if fmt == "markdown":
-                        md = await run_sync(content_result.markdown)
-                        content_bytes = _text_utf8_bytes(md or "")
-                        sha = hashlib.sha256(content_bytes).hexdigest()
-                        file_store.store_blob(content_bytes, sha256hex=sha)
-                        fid = file_store.create_file_for_output(f"{fr.name}.md", content_bytes, sha256hex=sha)
-                        output_files.markdown = OutputFileRef(file_id=fid, bytes=len(content_bytes))
-                        # 翻译时额外保存原文 markdown，供前端双列对照显示。
-                        if rec.translate is not None:
-                            orig_md = await run_sync(result.markdown)
-                            orig_bytes = _text_utf8_bytes(orig_md or "")
-                            orig_sha = hashlib.sha256(orig_bytes).hexdigest()
-                            file_store.store_blob(orig_bytes, sha256hex=orig_sha)
-                            orig_fid = file_store.create_file_for_output(f"{fr.name}.source.md", orig_bytes, sha256hex=orig_sha)
-                            output_files.markdown_source = OutputFileRef(file_id=orig_fid, bytes=len(orig_bytes))
-                    elif fmt == "middle_json":
-                        mj = _json_utf8_bytes(content_result.to_dict(skip_defaults=True))
-                        sha = hashlib.sha256(mj).hexdigest()
-                        file_store.store_blob(mj, sha256hex=sha)
-                        fid = file_store.create_file_for_output(f"{fr.name}.middle.json", mj, sha256hex=sha)
-                        output_files.middle_json = OutputFileRef(file_id=fid, bytes=len(mj))
-                    elif fmt == "structured_content":
-                        cl2 = _json_utf8_bytes(await run_sync(content_result.structured_content))
-                        sha = hashlib.sha256(cl2).hexdigest()
-                        file_store.store_blob(cl2, sha256hex=sha)
-                        fid = file_store.create_file_for_output(f"{fr.name}.structured_content.json", cl2, sha256hex=sha)
-                        output_files.structured_content = OutputFileRef(file_id=fid, bytes=len(cl2))
-
-                # layout_quality (fork 扩展): 从内存 ParseResult 计算版面质量评分。
-                # 评分失败 (如去噪后无有效正文页) 不影响解析产物, 仅记录告警。
-                if "layout_quality" in out_formats:
-                    try:
-                        lq = await run_sync(_compute_layout_quality, result, fr.name)
-                        lq_bytes = _json_utf8_bytes(lq)
-                        lq_sha = hashlib.sha256(lq_bytes).hexdigest()
-                        file_store.store_blob(lq_bytes, sha256hex=lq_sha)
-                        lq_fid = file_store.create_file_for_output(f"{fr.name}.layout_quality.json", lq_bytes, sha256hex=lq_sha)
-                        output_files.layout_quality = OutputFileRef(file_id=lq_fid, bytes=len(lq_bytes))
-                    except Exception:
-                        logger.warning(
-                            "Layout quality scoring failed for job_id=%s file=%r; parse output is unaffected",
-                            rec.id,
-                            fr.name,
-                            exc_info=True,
-                        )
-
-                # layout_pdf (fork 扩展): 仅 PDF 输入。始终在原始完整 PDF 上绘制版面框，
-                # 翻译时额外输出译文按原始版面渲染的 PDF。渲染失败不影响解析产物, 仅记录告警。
-                if "layout_pdf" in out_formats and suffix.lstrip(".").lower() == "pdf":
-                    try:
-                        lp_bytes = await run_sync(_render_layout_pdf_bytes, data, result, page_range)
-                        lp_sha = hashlib.sha256(lp_bytes).hexdigest()
-                        file_store.store_blob(lp_bytes, sha256hex=lp_sha)
-                        lp_fid = file_store.create_file_for_output(f"{fr.name}.layout.pdf", lp_bytes, sha256hex=lp_sha)
-                        output_files.layout_pdf = OutputFileRef(file_id=lp_fid, bytes=len(lp_bytes))
-                    except Exception:
-                        logger.warning(
-                            "Layout PDF rendering failed for job_id=%s file=%r; parse output is unaffected",
-                            rec.id,
-                            fr.name,
-                            exc_info=True,
-                        )
-                    # 翻译时额外渲染译文版面 PDF。
-                    if rec.translate is not None:
-                        try:
-                            lpt_bytes = await run_sync(_render_translated_layout_pdf_bytes, content_result)
-                            lpt_sha = hashlib.sha256(lpt_bytes).hexdigest()
-                            file_store.store_blob(lpt_bytes, sha256hex=lpt_sha)
-                            lpt_fid = file_store.create_file_for_output(
-                                f"{fr.name}.layout_translated.pdf", lpt_bytes, sha256hex=lpt_sha
-                            )
-                            output_files.layout_pdf_translated = OutputFileRef(file_id=lpt_fid, bytes=len(lpt_bytes))
-                        except Exception:
-                            logger.warning(
-                                "Translated layout PDF rendering failed for job_id=%s file=%r; parse output is unaffected",
-                                rec.id,
-                                fr.name,
-                                exc_info=True,
-                            )
-
-                # zip
-                if "zip" in out_formats:
-                    zip_bytes = await run_sync(_build_self_contained_zip_output, content_result)
-                    zip_sha = hashlib.sha256(zip_bytes).hexdigest()
-                    file_store.store_blob(zip_bytes, sha256hex=zip_sha)
-                    zip_fid = file_store.create_file_for_output(f"{fr.name}.zip", zip_bytes, sha256hex=zip_sha)
-                    output_files.zip = OutputFileRef(file_id=zip_fid, bytes=len(zip_bytes))
+                output_files = await collect_outputs(
+                    result=result,
+                    content_result=content_result,
+                    translate_requested=rec.translate is not None,
+                    output_formats=rec.output_formats,
+                    name=fr.name,
+                    job_id=rec.id,
+                    source_bytes=data,
+                    suffix=suffix,
+                    page_range=page_range,
+                    deps=OutputDeps(
+                        store=file_store,
+                        render_layout_pdf=_render_layout_pdf_bytes,
+                        render_translated_layout_pdf=_render_translated_layout_pdf_bytes,
+                        compute_layout_quality=_compute_layout_quality,
+                        build_zip=_build_self_contained_zip_output,
+                    ),
+                )
 
                 fr.status = "completed"
                 fr.page_range = _page_range_from_result_pages(result.pages)
@@ -2329,9 +2141,7 @@ async def create_job(
     # fork 扩展：请求翻译时提前校验服务端 translate 凭据，缺失时在建任务前返回 400。
     if body.translate is not None:
         try:
-            get_config().translate.model_copy(
-                update={"lang_in": body.translate.lang_in, "lang_out": body.translate.lang_out}
-            ).require_credentials()
+            require_translate_credentials(body.translate)
         except ValueError as exc:
             _raise_api_error(
                 400, error_type="invalid_request_error", code="invalid_request", message=str(exc), param="translate"
