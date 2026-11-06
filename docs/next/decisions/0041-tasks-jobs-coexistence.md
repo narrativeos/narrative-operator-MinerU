@@ -131,8 +131,15 @@ Router 契约清单（upstream 必须暴露什么）：`GET /v1/health`（200 �
      `TaskOutputFormat` ← `mineru.task_types`、`MinerUMetadata` ← `mineru.integrations.docvortex`；
      真正要新写的是 `is_fatal_engine_error`（`mineru.model.vlm.errors` 目前没有）与
      `_MAX_URL_BYTES_DEFAULT`。
-   - FileStore 要补 `reserve_file_id` / `discard_file_id` / `forget_file_id` 和
-     `_allocate_file_id`（fork 现在只有 `create_upload`/`complete_upload` 那一套命名）。
+   - FileStore 是**第二个搬迁面**，比模块级符号扫描大：要补 13 个方法
+     （`acquire_inputs`、`release_inputs`、`finalize_outputs`、`finalize_source_views`、
+     `create_file_for_output_path`、`register_source_file`、`pin_output_file`、
+     `pin_cached_blob`、`unpin_cached_blob`、`claim_directory`、`release_directory`、
+     `collect_expired`、`_store_path`）加 5 个状态字段（`_lock`、`_owner_lock`、`_pins`、
+     `_job_output_pins`、`retention_seconds`）。上游 FileStore 359 行 vs fork 381 行，
+     fork 这边独有的是 upload 那一套（`create_upload`/`complete_upload`/`store_upload_data`）。
+   - ID 预留必须用 **RLock**：`reserve_file_id` 持锁期间会调 `_allocate_file_id`，
+     用普通 Lock 直接死锁（分支实验里实测挂死，faulthandler 抓到栈）。
    - `_run_execution` 里的 fork 差异要重接：translate 阶段、`collect_outputs`、页级进度回调。
      切片 3 前置已经把后两项搬出 api_server，所以这里只剩调用点，不是重写。
    完事后 `mineru/parser/task_backend.py` 可导入，`create_app` 挂 `TaskStore` +
