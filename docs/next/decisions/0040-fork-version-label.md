@@ -39,6 +39,7 @@ telemetry `app_version`、`FileParseInfo.parser_version`、MiddleJson `producer.
 
 - `scripts/ci/check_release.py` 用 `packaging.version.Version` 解析 `__version__`，接受
   local label；release tag 形如 `mineru-4.1.7+narrative-released`，与源码提交校验逻辑一致。
+  注意它的正则把行尾锚在字符串结束处，`__version__ = "…"` 行**不能带行尾注释**，注释写在上一行。
 - 公共 PyPI 上 `mineru` 这个名字归属上游，fork 产物只发到自己的索引。若将来要发公共索引，
   必须改用 fork 专属包名，local label 不能替代命名空间区分。
 
