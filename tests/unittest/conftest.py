@@ -70,7 +70,16 @@ SYNC_DEFERRED_SKIPS: dict[str, list[str]] = {
     # 具体分桶见 docs/next/decisions/0041-tasks-jobs-coexistence.md 的 P2 一节。
     #
     # test_v1_router 与 router 系列已复核转绿并移出本表。
-    # test_parser_api_contract 另有一条具体阻塞：文件里有一处运行时 import
+    # 剩余 8 条已定位到三条根：
+#   (a) 真实缺口：F1 之后有两把保留期时钟——TaskStore.record.retention_epoch 与
+#       ExecutionStore 的 `_ExecutionRecord`。上游测试拨 TaskStore 那把，过期后
+#       GET /v1/tasks/{id} 应 404，fork 仍由执行快照答 200。结果详情同理。
+#       修法：Tasks 详情以 TaskStore 记录存在与否为准，执行快照只做补全。
+#   (b) fork 立场：`GET /v1/parse/jobs/{task_id}` 上游断言 404（该面已删），fork 按
+#       D1-a 长期保留 jobs 只读投影——这条差异**要保留**，不该为了绿而删表面。
+#       同族：`GET /v1/files` 上游断言 404（全局枚举已删），fork 的 jobs 投影和客户端靠它。
+#   (c) 待细看：结果流式读取守卫 2 条、OpenAPI DELETE /v1/files 有无 1 条。
+# test_parser_api_contract 另有一条具体阻塞：文件里有一处运行时 import
     # api_client._parse_result_from_job，该私有辅助在上游 7f250e23（Tasks 成为唯一异步
     # 解析 API）里已删除。启用该文件前要把这条测试改写 Tasks 路径，不是加回兼容别名。
     "ADR-0039 延后项：api-server 采用上游 Tasks / tier 协商 / 启动校准结构": [
