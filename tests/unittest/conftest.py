@@ -41,7 +41,6 @@ collect_ignore = [
     # P2：create_app(tiers=..., retention_seconds=...) 已被 fork 接受；Router 的
     # /v1/health 现在聚合 task_sources，级联后不再把自己降成「无上传通道」（原 503）。
     # test_router_admin / test_router_cascade 已移出跳过表。
-    "test_router_balancing.py",
     "test_task_api.py",
     "test_task_file_states.py",
     "test_task_http.py",
@@ -53,6 +52,11 @@ collect_ignore = [
 ]
 
 SYNC_DEFERRED_SKIPS: dict[str, list[str]] = {
+    # ADR-0039 D5：理由必须具体。P1 之后实测复核（2026-07-29）——
+    # test_task_api / test_task_outputs / test_task_tiers / test_task_http /
+    # test_task_response_contract / test_task_split_responses / test_task_file_states
+    # 解除跳过 = 217 passed / 111 failed，fork 移植的内核尚未与上游 Tasks 面行为等价，
+    # 理由**未过期**；test_v1_router 与 router 系列已复核转绿并移出本表。
     "ADR-0039 延后项：api-server 采用上游 Tasks / tier 协商 / 启动校准结构": [
         "test_api_server_logging",
         "test_api_offline_docs",
