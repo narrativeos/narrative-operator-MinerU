@@ -101,7 +101,7 @@ from .tier import (
     ensure_tier_runtime_dependencies,
     runtime_options_for_tier,
 )
-from ..integrations.docvortex import MinerUMetadata
+from ..integrations.docvortex import actual_parse_tier, MinerUMetadata
 from ..model.vlm.errors import is_fatal_engine_error
 from ..task_types import TaskFileState, TaskOutputFormat
 from ..tasks.contracts import TaskPagesProgress, TaskProgress
@@ -2857,6 +2857,8 @@ class _ExecutionRecord:
     finished_at: str | None = None
     page_range: str = ""
     parse: FileParseInfo | None = None
+    # 实际执行档位（来自解析结果元数据），Tasks 面逐文件上报 parse.tier 用它。
+    actual_tier: Tier | None = None
     error: ErrorDetail | None = None
     input_blobs: dict[str, str] = field(default_factory=dict)
     input_metadata: TaskInputMetadata | None = None
@@ -3097,7 +3099,7 @@ class ExecutionStore:
             started_at=rec.started_at,
             finished_at=rec.finished_at,
             page_range=rec.page_range,
-            parse=_tasks_parse_info(rec.parse, rec.request.tier),
+            parse=_tasks_parse_info(rec.parse, rec.actual_tier or rec.request.tier),
             result_file_id=rec.result_file_id,
             error=_tasks_error_detail(rec.error),
             input_metadata=rec.input_metadata,
@@ -3455,6 +3457,7 @@ async def _run_execution(
             except Exception as exc:
                 raise MineruError("result_packaging_failed", str(exc)) from exc
 
+            rec.actual_tier = actual_parse_tier(result.middle_json, fallback=effective_tier)
             rec.page_range = _page_range_from_result_pages(result.pages)
             # 上游把实际 tier 放进 FileParseInfo；fork 的 jobs 契约里 parse 对象没有 tier
             # 字段（ADR-0041 P0 快照钉住键集）。是否对外公开该字段属 1b 的契约决定，

@@ -7,6 +7,8 @@ from pydantic import BaseModel, ConfigDict, JsonValue
 from docvortex.schema import DocumentProperties, FileSuffix, MiddleJson, ModelJson
 from docvortex.document.contracts import HtmlSourceContext
 
+from ..types import Tier
+
 
 class MinerUMetadata(BaseModel):
     """仅记录实际执行的产品档位和最终文字提取模式。"""
@@ -14,6 +16,9 @@ class MinerUMetadata(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     tier: Literal["flash", "basic", "standard", "advanced"]
     parse_mode: Literal["txt", "ocr"]
+
+
+MINERU_METADATA_KEY = "mineru"
 
 
 def build_metadata(*, effort: str, parse_mode: str) -> dict[str, JsonValue]:
@@ -45,6 +50,29 @@ def read_source_properties(
     return result.metadata.document or DocumentProperties()
 
 
+def actual_parse_tier(document: object, *, fallback: Tier) -> Tier:
+    """从解析结果里取**实际**执行档位，取不到就退回调用方给出的有效档位。
+
+    档位由 `build_metadata` 写进文档的 `extensions["mineru"]`，记录的是实际 effort 映射出的
+    产品档位，不是请求值；上游 Tasks 面把它逐文件回上到 `files[i].parse.tier`。原生文档路径
+    可能不写这段扩展，那时有效档位就是答案，所以这里是回退而不是报错。扩展可能挂在文档上、
+    也可能挂在 metadata 里（两种构造路径都存在），读取只做最小容忍。
+    """
+    for holder in (document, getattr(document, "metadata", None)):
+        extensions = None
+        if isinstance(holder, dict):
+            extensions = holder.get("extensions")
+        elif holder is not None:
+            extensions = getattr(holder, "extensions", None)
+        raw = extensions.get(MINERU_METADATA_KEY) if isinstance(extensions, dict) else None
+        if isinstance(raw, dict):
+            try:
+                return MinerUMetadata.model_validate(raw).tier
+            except ValueError:
+                return fallback
+    return fallback
+
+
 def with_mineru_metadata(document: ModelJson | MiddleJson, metadata: MinerUMetadata) -> None:
     """附加产品扩展并保留其他应用信息，不修改文档生产者。"""
     document.extensions = {**document.extensions, "mineru": metadata.model_dump(mode="json")}
@@ -56,4 +84,7 @@ def validate_mineru_metadata(document: ModelJson | MiddleJson) -> None:
         MinerUMetadata.model_validate(document.extensions["mineru"])
 
 
-__all__ = ["read_source_properties", "MinerUMetadata", "build_metadata", "with_mineru_metadata", "validate_mineru_metadata"]
+__all__ = [
+    "MINERU_METADATA_KEY",
+    "actual_parse_tier",
+    "read_source_properties", "MinerUMetadata", "build_metadata", "with_mineru_metadata", "validate_mineru_metadata"]
