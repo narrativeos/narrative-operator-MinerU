@@ -70,6 +70,9 @@ SYNC_DEFERRED_SKIPS: dict[str, list[str]] = {
     # 具体分桶见 docs/next/decisions/0041-tasks-jobs-coexistence.md 的 P2 一节。
     #
     # test_v1_router 与 router 系列已复核转绿并移出本表。
+    # test_parser_api_contract 另有一条具体阻塞：文件里有一处运行时 import
+    # api_client._parse_result_from_job，该私有辅助在上游 7f250e23（Tasks 成为唯一异步
+    # 解析 API）里已删除。启用该文件前要把这条测试改写 Tasks 路径，不是加回兼容别名。
     "ADR-0039 延后项：api-server 采用上游 Tasks / tier 协商 / 启动校准结构": [
         "test_api_server_logging",
         "test_api_offline_docs",

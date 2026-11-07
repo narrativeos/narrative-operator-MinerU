@@ -321,12 +321,12 @@ class HealthFeatures(BaseModel):
     model_config = _PYDANTIC_CONFIG
     webhook: bool = False
     output_formats: list[OutputFormat] = Field(default_factory=lambda: list(_LOCAL_PARSE_OUTPUT_FORMATS))
-    # fork 扩展：Tasks 面的能力声明，与 output_formats / sources 同源（ADR-0041 P3）。
-    # sources 是 jobs 词表（file_id / inline / url / local），Router 等 Tasks 面向的调用方
-    # 读 task_sources（upload / url）——上传通道自 F1 起真实存在，才敢这么声明。
     task_output_formats: list[str] = Field(default_factory=_task_output_formats_for_server)
-    task_sources: list[str] = Field(default_factory=lambda: ["upload", "url"])
-    sources: list[SourceType] = Field(default_factory=lambda: list(_BASE_PARSE_SOURCES))
+    # sources 与上游同词表：Tasks 面的输入通道。此前这里是 jobs 词表，代价不止是上游测试
+    # ——kit 的 gradio 客户端就要求 sources 里有 upload，fork 服务器被自己的声明挡在门外。
+    sources: list[str] = Field(default_factory=lambda: ["upload", "url"])
+    # fork 扩展：jobs 面的输入通道（file_id / inline / url / local），词表与 sources 不同。
+    parse_sources: list[SourceType] = Field(default_factory=lambda: list(_BASE_PARSE_SOURCES))
 
 
 class HealthResponse(BaseModel):
@@ -1495,7 +1495,7 @@ async def get_health(request: Request) -> HealthResponse:
     _require_model_preload_ready(request)
     return HealthResponse(
         version=__version__,
-        features=HealthFeatures(sources=_parse_sources_for_server(allow_local_source=request.app.state.allow_local_source)),
+        features=HealthFeatures(parse_sources=_parse_sources_for_server(allow_local_source=request.app.state.allow_local_source)),
     )
 
 

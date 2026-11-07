@@ -1650,9 +1650,9 @@ def test_api_server_health_sources_reflect_local_source_flag(tmp_path: Path, mon
     local_app = create_app(upload_dir=str(tmp_path / "local"), tier="flash", allow_local_source=True)
 
     with TestClient(default_app) as client:
-        default_sources = client.get("/v1/health").json()["features"]["sources"]
+        default_sources = client.get("/v1/health").json()["features"]["parse_sources"]
     with TestClient(local_app) as client:
-        local_sources = client.get("/v1/health").json()["features"]["sources"]
+        local_sources = client.get("/v1/health").json()["features"]["parse_sources"]
 
     assert default_sources == ["file_id", "url", "inline"]
     assert local_sources == ["file_id", "url", "inline", "local"]

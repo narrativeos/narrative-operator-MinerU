@@ -304,13 +304,6 @@ def create_app(
         )
         # Tasks 侧的 source 词表必须单独聚合：上游只声明 sources，fork 额外声明 task_sources。
         # 不透传的话，级联后的 Router 会把自己降成「没有上传通道」，上层转发 Tasks 就 503。
-        task_sources = sorted(
-            {
-                source
-                for worker in workers
-                for source in (worker.features.get("task_sources") or worker.features.get("sources") or [])
-            }
-        )
         return JSONResponse(
             {
                 "status": "ok",
@@ -318,7 +311,6 @@ def create_app(
                 "features": {
                     "webhook": False,
                     "task_output_formats": task_output_formats,
-                    "task_sources": task_sources,
                     "sources": sources,
                 },
             }
