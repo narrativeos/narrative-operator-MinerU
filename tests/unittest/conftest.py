@@ -62,7 +62,9 @@ SYNC_DEFERRED_SKIPS: dict[str, list[str]] = {
     # 同而造出假回归）：
     #   234×2 / 1166 —— fork 立场：上游删了 GET /v1/parse/jobs/{id} 与全局 /v1/files，
     #                    fork 按 D1-a 长期保留 jobs 只读投影。这类差异要保留。
-    #   454×2 —— 结果流式读取守卫：上游按流读结果，fork 整份进内存。成本最大，待判。
+    #   454×2 —— 已修：下载入口改流式。FileStore.iter_file_data / iter_blob 按块读受管
+    #            blob，read_file_data 保留给确需整份字节的调用方（它也被测试当作
+    #            「不许整份进内存」的哨兵）。守卫测试转绿。
     #   551 —— limits 的 max_file_size_bytes / max_pages_per_file：上游报 None，fork 报
     #            209715200 / 1000。不是写法差异——fork 默认就在执行这两个上限。跟上游
     #            等于改默认行为，属产品决定，不应当作「对齐」顺手做掉。

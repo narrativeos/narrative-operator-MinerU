@@ -32,6 +32,7 @@ import click
 import httpx
 import uvicorn
 import uvicorn.config
+from fastapi.responses import StreamingResponse
 from fastapi import APIRouter, Body, Depends, FastAPI, HTTPException, Path, Query, Request, Response, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.gzip import GZipMiddleware
@@ -118,7 +119,7 @@ from .jobs_outputs import (
     render_layout_pdf_bytes,
     render_translated_layout_pdf_bytes,
 )
-from collections.abc import Collection
+from collections.abc import Collection, Iterator
 from .jobs_translate import TranslateRequest, require_translate_credentials, translate_parse_result
 from .payload_bytes import (
     json_utf8_bytes,
@@ -1005,7 +1006,8 @@ class FileStore:
             sha256sum=rec.sha256sum,
         )
 
-    def read_file_data(self, file_id: str) -> bytes:
+    def _require_result_downloadable(self, file_id: str) -> _FileRecord:
+        """下载前的同一组条件：存在、是产物、且有内容寻址位置。"""
         rec = self.get_file(file_id)
         if rec.purpose != "parse_output":
             _raise_api_error(
@@ -1021,7 +1023,31 @@ class FileStore:
                 code="internal_error",
                 message="File has no sha256sum",
             )
-        return self.read_blob(rec.sha256sum)
+        return rec
+
+    def iter_file_data(self, file_id: str) -> tuple[_FileRecord, Iterator[bytes]]:
+        """流式取产物：整份读入内存的只有需要一次性给出字节的调用方。
+
+        结果的下载入口过去走 `read_file_data`，也就是先把整个 zip 读进内存再发出去；
+        状态轮询与下载共用这条路径时，一个大任务的结果就会把服务内存吃掉一份副本。
+        """
+        rec = self._require_result_downloadable(file_id)
+        path = self._blob_abs(rec.sha256sum)
+        if not path.is_file():
+            raise FileNotFoundError(rec.sha256sum)
+        return rec, self.iter_blob(rec.sha256sum)
+
+    def iter_blob(self, sha256hex: str, *, chunk_size: int = 1 << 20) -> Iterator[bytes]:
+        """按块读出受管 blob。"""
+        path = self._blob_abs(sha256hex)
+        if not path.is_file():
+            raise FileNotFoundError(sha256hex)
+        with path.open("rb") as handle:
+            while chunk := handle.read(chunk_size):
+                yield chunk
+
+    def read_file_data(self, file_id: str) -> bytes:
+        return self.read_blob(self._require_result_downloadable(file_id).sha256sum)
 
     def delete_file(self, file_id: str) -> None:
         if file_id not in self._files:
@@ -1724,10 +1750,13 @@ async def get_file_content(
     store: FileStore = Depends(_get_store),
 ) -> Response:
     """Download parse-output content."""
-    rec = store.get_file(file_id)
-    data = store.read_file_data(file_id)
-    disposition = _content_disposition(rec.filename)
-    return Response(content=data, media_type=_download_media_type(rec.filename), headers={"Content-Disposition": disposition})
+    rec, chunks = store.iter_file_data(file_id)
+    # 流式返回：状态轮询与下载都不该把整份结果复制进内存，产物可以是几百 MB 的结果包。
+    return StreamingResponse(
+        chunks,
+        media_type=_download_media_type(rec.filename),
+        headers={"Content-Disposition": _content_disposition(rec.filename), "Content-Length": str(rec.bytes)},
+    )
 
 
 # 只有结果包改走真实 MIME：jobs 面的既有槽位下载在契约快照里钉着 octet-stream，
