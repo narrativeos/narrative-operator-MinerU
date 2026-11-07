@@ -5,6 +5,7 @@ import base64
 import inspect
 import json
 import threading
+import traceback
 from io import BytesIO
 from pathlib import Path
 from typing import get_args, get_type_hints
@@ -1173,6 +1174,31 @@ def test_aio_doc_analyze_propagates_sync_entrypoint_error(
         asyncio.run(analyze.aio_doc_analyze(b"invalid-document"))
 
 
+class _PerfBudget:
+    """计时桩：脚本给几个值，就只允许生产代码按几次表。
+
+    多按一次过去直接 StopIteration，堆栈里看不见是谁多调了 perf_counter——于是这类失败
+    表现为「偶发」且无法归因（同一用例换个参数化变体就可能不出现）。现在把每一次调用的
+    调用点都记下来，超预算时连同堆栈一起报，下次再撞就自己交代是谁干的。
+    """
+
+    def __init__(self, *values: float, events: list[str] | None = None) -> None:
+        self._values = list(values)
+        self._events = events
+        self.stacks: list[str] = []
+
+    def __call__(self) -> float:
+        self.stacks.append("".join(traceback.format_stack()[-7:-1]))
+        index = len(self.stacks)
+        if index > len(self._values):
+            trail = "\n".join(f"--- 第 {i} 次调用---\n{stack}" for i, stack in enumerate(self.stacks, start=1))
+            raise AssertionError(f"perf_counter 被调用 {index} 次，脚本只准备了 {len(self._values)} 个计时值\n{trail}")
+        value = self._values[index - 1]
+        if self._events is not None:
+            self._events.append(f"timer_{value}")
+        return value
+
+
 @pytest.mark.parametrize("file_suffix", ["doc", "docx", "ppt", "pptx", "xls", "xlsx", "rtf", "odt", "ods", "odp"])
 def test_doc_analyze_office_returns_model_json_without_pdf_processing(
     monkeypatch: pytest.MonkeyPatch,
@@ -1194,13 +1220,11 @@ def test_doc_analyze_office_returns_model_json_without_pdf_processing(
         model = selected_model if suffix == file_suffix else MagicMock()
         model_factories[suffix] = MagicMock(return_value=model)
 
-    perf_counter_values = iter([10.0, 12.5])
+    perf_counter_values = _PerfBudget(10.0, 12.5, events=events)
 
     def fake_perf_counter() -> float:
-        """返回稳定计时值并记录计时调用顺序。"""
-        value = next(perf_counter_values)
-        events.append(f"timer_{value}")
-        return value
+        """返回稳定计时值并记录调用点，超预算即带堆栈失败。"""
+        return perf_counter_values()
 
     pdf_document = MagicMock()
     hybrid_model_factory = MagicMock()
@@ -1462,13 +1486,11 @@ def test_pdf_infer_timer_excludes_hybrid_vlm_initialization_and_cleanup(
         events.append("vlm_init")
         return vlm_predictor, "transformers"
 
-    perf_counter_values = iter([20.0, 22.0])
+    perf_counter_values = _PerfBudget(20.0, 22.0, events=events)
 
     def fake_perf_counter() -> float:
-        """返回稳定计时值并记录计时调用顺序。"""
-        value = next(perf_counter_values)
-        events.append(f"timer_{value}")
-        return value
+        """返回稳定计时值并记录调用点，超预算即带堆栈失败。"""
+        return perf_counter_values()
 
     def fake_normalize_model_list(_model_list: list[list[dict[str, object]]]) -> None:
         """记录 PDF model_list 规范化顺序。"""
@@ -1774,13 +1796,11 @@ def test_doc_analyze_flash_returns_complete_model_json_and_typed_middle_json(mon
         events.append("normalize_model_list")
         original_normalize_model_list(model_list)  # type: ignore[arg-type]
 
-    perf_counter_values = iter([30.0, 33.0])
+    perf_counter_values = _PerfBudget(30.0, 33.0, events=events)
 
     def fake_perf_counter() -> float:
-        """返回稳定计时值并记录计时调用顺序。"""
-        value = next(perf_counter_values)
-        events.append(f"timer_{value}")
-        return value
+        """返回稳定计时值并记录调用点，超预算即带堆栈失败。"""
+        return perf_counter_values()
 
     monkeypatch.setattr(pipeline, "PDFDocument", lambda _: fake_pdf_doc)
     monkeypatch.setattr(window, "_configured_window_size", lambda default: 2)
