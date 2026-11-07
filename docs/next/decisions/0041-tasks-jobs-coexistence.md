@@ -18,7 +18,7 @@ D1-c（fork 独有表面独立且移出冲突热点文件，已实现）。整�
 | api-server | `mineru/parser/api_server.py`（3314 行，jobs 内核，直接依赖 `mineru/queue`） | `mineru/tasks/{contracts,errors,execution,http,service}.py`（1224 行，`TaskStore`）、`mineru/task_types.py` |
 | 客户端 | 跟随上游，Tasks 轮询（D4） | `mineru/parser/task_backend.py`、`task_outputs.py`、`server_tiers.py` |
 | Router | `mineru/kit/router/tasks.py` 已经全部说 `/v1/tasks` | — |
-| Doclib | `doclib/services/parse_svc.py` + `mineru/queue` | `parse_queue_svc.py`、`parse_execution_svc.py`、`parse_policy.py`、`parse_errors.py` |
+| Doclib | `parse_queue_svc.py`、`parse_execution_svc.py`、`parse_policy.py`、`parse_errors.py`（D-14 S1/S2 已接线；旧的 `doclib/services/parse_svc.py` + `mineru/queue` 镜像已删除） | — |
 
 已实测的两处缺口：
 

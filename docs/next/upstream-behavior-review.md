@@ -9,6 +9,9 @@
 
 ## 总量
 
+> 下表是那一轮审查时的计数。之后的 D-13 P1 与 D-14 S1/S2 改了文件集合，各轮自己的机器计数
+> 记在对应小节（D-14 S2 一节末尾是最新一份，含首次删除上游文件）。
+
 | 类别 | 文件数 | 说明 |
 |---|---|---|
 | fork 全新模块 | 11 | 纯增量 |
@@ -18,11 +21,18 @@
 fork 全新模块：`parser/{api_errors,jobs_bridge,jobs_contracts,jobs_outputs,jobs_projection,jobs_service,jobs_translate,monitor_routes,payload_bytes}.py`、
 `tasks/journal.py`、`utils/service_url.py`。
 
-15 个上游文件里 fork **只加不删**，加的东西一共 6 个符号：
+那 15 个上游文件里 fork **只加不删**，加的东西一共 6 个符号：
 `integrations/docvortex.actual_parse_tier`、`parser/task_backend.translate_options_for_execution`、
 `tasks/contracts.{OutputFileRef,OutputFiles,TaskPagesProgress}`。其余改动是小段增补
 （`queue/store.py` 的 `delete`、`doclib/services/search_svc.py` 的 `file_name`/`filename` 双读、
 `types.py` 再导出、`version.py` 版本标签等）。
+
+**上表的两个后续变化**：D-14 S1 让 `doclib/app.py` 与 `doclib/background/parse_worker.py` 从「与上游
+一致」变成「有改动」（它们原本与上游逐字节相同）；D-14 S2 删了一个上游文件，因此「fork 只加
+不删」这句从本轮起不再成立——删除理由与同步规则见 D-14 的 S2 一节。
+
+**例外**：D-14 S2 删除了一个上游文件（`mineru/doclib/services/parse_svc.py`），所以「只加不删」
+在本轮之后不再成立。删除的理由与同步时的处理规则记在下面 D-14 的 S2 一节。
 
 ## 唯一被替换的上游行为：jobs 的执行实现
 
@@ -147,13 +157,41 @@ app.main()        → NameError: name 'config' is not defined
 并完成，退出干净。注意 `mineru server start`（`mineru/cli/commands/server.py:247`）拉的就是
 这个入口 —— 在 S1 之前它必然启动失败，只是没有测试经过那条 CLI 路径。
 
-### 剩下的 S2 / S3
+### S2 落地记录：删掉 legacy 复合服务
 
-- **S2**：legacy `ParseService`（`mineru/doclib/services/parse_svc.py`）自持 `QueueStore` 的 6 处，以及它
-  内部剩下的 4 处 `get_health()`。S1 之后生产代码不再引用它，只有
-  `tests/unittest/test_doclib_queue_integration.py` 还在构造它——S2 要决定它的去留。
-- **S3**：`mineru/queue` 退化为可选后端（doclib server 已经不再向它提交 `parse` 任务，见
-  [队列规范](queue.md)）。
+**决定：删除 `mineru/doclib/services/parse_svc.py`（1815 行）**，不保留委托壳，也不加路径别名。
+
+- 这不是新增的发明：结构优化轮的记录已经写过「删除旧 `ParseService` / `parse_svc.py`，没有保留
+  委托壳或私有路径别名」（`docs/archive/reviews/architecture-optimization-status.md` 第七批）。
+  是 **4.1.7 同步把它带回来了**：上游自己仍在 `app.py` 里组装它，而那份 `app.py` 又调着已不存在
+  的 `get_health()`——上游处在半迁移状态，fork 不重复那份半成品。
+- 删前机器核实它是死代码：除 `tests/unittest/test_doclib_queue_integration.py` 外，仓库内没有任何
+  生产模块或测试引用它；顶层 29 个符号里除 8 个私有 helper 外都在 `core/` 或平级服务里有归口；
+  `mineru/doclib/services/__init__.py` 也没导出它。那 7 个用例断言的全是 QueueStore 镜像语义
+  （提交/领取镜像、complete/fail、queue_full、backfill、队列隔离），没有一条落在在线路径上。
+- 旧缝随之清零：6 处 `QueueStore` 所有权与最后 4 处 `get_health()`。`mineru/doclib/` 现在一处
+  `mineru.queue` 导入也没有。
+- 丢掉的覆盖分两类处理：镜像语义随实现一起退役，不补；「跨重启恢复」这条承诺不能没人看，
+  已在 `test_doclib_entry_wiring.py` 补一条——`parsing` 行就地 `failed(server_restarted)` 并解锁，
+  `pending` 行原样留着不续跑。完整生命周期（request→acquire→process→done 与 `no_accessible_file`）
+  在 `test_doclib_cache_semantics.py` / `test_doclib_parse_services.py` 已有覆盖，不是本次新开的洞。
+- 顺带校准了一条本来就标着「按 doclib 收口轮再校准」的门禁：`test_doclib_architecture.py` 的旧协议
+  转换边界用例解除跳过（入口又只剩 `core/middle_json.py`），并新增一条静态门禁：`mineru/doclib`
+  下任何模块不得导入 `mineru.queue`。前者从 skip 变 pass，后者既防镜像以另一种形式回来，也防
+  上游同名文件在下次同步时重新接上。
+- 代价（真实行为差异）：复合服务经共享队列 `max_pending=100` 提供的 doclib **待排上限**与
+  `queue_full` 错误码一起消失；上游的 `parses` 表排队本来也没这个上限。要不要把准入收回来是
+  产品决定，已记为 backlog D-17，不让它消失在删除线里。
+- 同步提示：下次上游同步会在该路径上遇到 delete/modify。默认保持删除，并确认新代码没引用它；
+  不要为了消除冲突把它带回来。
+
+**本轮后的上游差异计数**（`git diff --numstat sync/upstream-4.1.7 -- mineru`）：新增 18、改动 14、
+**删除 1**。这是 fork 第一次删除上游文件，原因是上游仍从这里启动 doclib 而 fork 不走这条路。
+
+### 剩下的 S3
+
+把 `mineru/queue` 抬为可选后端。今天它仍是 Tasks 日志（跨重启的 jobs 记录）、V1 api_server 与
+monitor 快取的硬依赖；doclib 这一侧已经不需要它了（见 [队列规范](queue.md)）。
 
 ## office 用例偶发失败：追捕记录（未定位）
 

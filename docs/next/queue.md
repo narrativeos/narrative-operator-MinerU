@@ -8,22 +8,28 @@
 
 ## 1. 定位
 
-`mineru.queue` 是 MinerU 的**进程无关持久任务队列**：任意数量的进程（V1 API server、doclib server、独立 worker、CLI）可以提交、领取、观察同一个队列数据库。它是排队工作的**唯一事实来源**（single source of truth）——任务的生命周期（等待、领取、运行、终结）由队列承载，而不是各消费方各自的表。
+`mineru.queue` 是 MinerU 的**进程无关持久任务队列**：任意数量的进程（V1 API server、Tasks 日志、独立 worker、CLI）可以提交、领取、观察同一个队列数据库。它是排队工作的**唯一事实来源**（single source of truth）——任务的生命周期（等待、领取、运行、终结）由队列承载，而不是各消费方各自的表。
+
+例外是 doclib：它用 `parses` 表自己排队，不接入本队列（§5）。doclib 的代码不再导入本模块，
+因此队列后端开不开、文件在不在，都不影响 doclib 工作。
 
 队列本身只负责**存储、排序、领取、终结**；`payload` 是提交方拥有的不透明 JSON 对象，队列不理解其内容。
 
 ```
-┌────────────┐  submit   ┌──────────────────────────────┐
-│ V1 JobStore │──────────▶│                              │
-└────────────┘  parse_job │        ~/.mineru/queue.db    │
-┌────────────┐  submit    │   (SQLite, 单文件, WAL)      │
-│ doclib     │──────────▶│                              │
-│ ParseService│           │  parse ─┐  parse_job ─┐    │
-└────────────┘            │          │ claim 隔离    │    │
-      ▲                   └──────────┼──────────────┘    │
-      │ claim/complete/fail          ▼                   │
-      └──────────────────  WorkerPool / 各消费者          │
+                                       ┌──────────────────────────────┐
+  ┌──────────────┐  submit parse_job   │        ~/.mineru/queue.db    │
+  │ Tasks 日志    │──────────────────▶│   (SQLite, 单文件, WAL)      │
+  │tasks/journal │  仅 parse_job       │    parse_job ──▶ claim       │
+  └──────────────┘                     └──────────────┬───────────────┘
+                                                      ▼
+                                       api_server 的 worker 池 / 独立 worker / CLI
+
+ doclib server ── 不参与本图：它的队列就是自己的 parses 表（见 §5）
 ```
+
+> 两条说明：① doclib 曾经是第二个提交方（把 `parses` 行镜像成 `parse` 任务），D-14 关掉了
+> 这条路，旧的镜像实现已删除；② 提交方是 `mineru/tasks/journal.py` 的 `TaskJournal`，不是
+> 已经退役的 `JobStore`（ADR-0041 F1；准入与跨重启记录都在日志里）。
 
 ## 2. 存储
 
@@ -63,7 +69,8 @@
 
 - `complete` / `fail` 只作用于 `running` 任务（`WHERE id=? AND status='running'`），对已取消任务是 no-op。
 - `cancel` 可作用于 `pending` 或 `running` 任务。
-- `reclaim_stale()` 把锁超时的 `running` 任务退回 `pending`（V1 与 doclib 在启动/领取前调用）。
+- `reclaim_stale()` 把锁超时的 `running` 任务退回 `pending`（由 `queue/worker.py` 的 worker 池在领取前
+  调用；doclib 不经过这里）。
 
 ## 4. 任务类型与隔离
 
@@ -71,8 +78,8 @@
 
 | type | 提交方 | 消费者 | payload 约定 |
 |------|--------|--------|--------------|
-| `parse_job` | V1 `JobStore.create` | V1 API server 的 worker 池 | `{v:1, job_id, files, tier, output_formats, …}`（原始 API 请求，重启后可重新执行） |
-| `parse` | doclib `ParseService`（`request_parse` / 入库） | doclib server 的 parse worker | `{v:1, parse_id, sha256, tier, page_range, privacy}` |
+| `parse_job` | `mineru/tasks/journal.py` 的 `TaskJournal.reserve` | V1 API server 的 worker 池 | `{v:1, job_id, files, tier, output_formats, …}`（原始 API 请求，重启后可重新执行） |
+| `parse` | （无）——曾经的 doclib 复合服务已删除 | （无）——存量任务无人领取 | `{v:1, parse_id, sha256, tier, page_range, privacy}` |
 
 隔离规则：
 
@@ -85,26 +92,31 @@
 
 ### V1 API server（`mineru/parser/api_server.py`）
 
-- `JobStore.create` → `queue.submit("parse_job", payload)`；pending 达到 `max_pending` 时返回 429 `queue_full`。
+- 准入与记录由 `mineru/tasks/journal.py` 的 `TaskJournal` 承担：`reserve` → `queue.submit("parse_job", …)`，
+  pending 达到 `max_pending`（100）时抛 `QueueFullError`，路由侧转成 429 `queue_full`；
+  `api_server` 不再自己持有 jobs 存储（ADR-0041 F1）。
 - worker 池用 `WorkerPool` + `claim` 领取任务并执行 `parse_async`。
-- 重启恢复：启动时 `reclaim_stale()` + 将重启前 `running` 的 `parse_job` 标记 `failed`（无法安全续跑）；`pending` 任务由 `resume_pending()` 重新入队（payload 保留原始请求）。
-- 所有恢复/列表/usage 路径都带 `task_type="parse_job"` 过滤，**不触碰 doclib 的 `parse` 任务**。
+- 重启恢复：`api_server` 启动时走 `jobs_service.recover()` → `TaskJournal.recover()`，把重启前 `running`
+  的 `parse_job` 记录标成 `failed(server_restarted)` 供查询、**不**续跑；锁超时的 `running` 任务则由
+  worker 池领取前的 `reclaim_stale()` 退回 pending（ADR-0041 F1：状态机在 TaskStore，日志只负责
+  准入与跨重启记录）。
+- 所有恢复/列表/usage 路径都带 `task_type="parse_job"` 过滤，**不触碰存量的 `parse` 任务**。
 
-### doclib（`mineru/doclib/services/parse_svc.py`）
+### doclib（队列就是自己的 `parses` 表）
 
-> **D-14 S1 之后的现状**：doclib server 已经不再向共享队列提交或领取 `parse` 任务。服务入口
-> 组装的是平级的 `ParseQueueService` + `ParseExecutionService`，**`parses` 表就是队列**
-> （`acquire_task` 直接对它做优先级抢占与锁超时重取）。下面这组队列镜像行为属于 legacy
-> `ParseService`：它仍在树里、仍被 `tests/unittest/test_doclib_queue_integration.py` 覆盖，但已不被
-> 生产代码引用。已入队的历史 `parse` 任务不会被任何 doclib 消费者领取；是否退役 legacy
-> `ParseService` 与把 `mineru/queue` 抬为可选后端，分别是 D-14 的 S2 / S3（见
-> [upstream-behavior-review](upstream-behavior-review.md) 的 D-14 一节）。
+> **D-14 收口后的现状**：doclib server **完全不参与共享队列**。入口组装平级的 `IngestService` +
+> `ParseQueueService` + `ParseExecutionService`，**`parses` 表就是队列**：`request_parse` 写 pending
+> 行，`acquire_task` 直接对它做原子抢占（优先级 + 过期锁重取），执行器只消费已抢占的行。
+> `tests/unittest/test_doclib_architecture.py` 里有一条静态门禁拦住 `mineru/doclib` 下的任何模块
+> 导入 `mineru.queue`，防止旧的镜像实现以另一种形式回来。
 
-- `parses` 表保留领域列（sha256/tier/page_range/privacy/via/…），**生命周期完全委托队列**；两表通过派生任务 id `parse_<parses.id>` 1:1 镜像，不新增 join 表，也不新增 `parses` 列。
-- `request_parse` / 入库 → `queue.submit("parse", …, task_id="parse_<id>")`；队列满时行标 `failed(queue_full)`。
-- `acquire_task` = `reclaim_stale()` + `claim(owner, "parse")` + 镜像 UPDATE。
-- 成功 → `queue.complete`；失败 → `queue.fail`（worker 异常路径走 `ParseService.fail_task`）。
-- 启动恢复：`backfill_queue()` 一次性幂等迁移旧库遗留的 `pending` 行；重启前 `running` 的 parse 任务标 `failed(server_restarted)` 并镜像行。
+- 队列表与领域表是**同一张表**，不存在双写，也不存在 `parse_<id>` 这类跨存储派生 id。
+- 提交点没有待排上限：原复合服务经共享队列的 `max_pending=100` 产生的 `queue_full` 错误已随之
+  消失（上收与否属于产品决定，已记在 backlog）。
+- 启动恢复：`parsing` 行就地 `failed(server_restarted)` 并解除锁；`pending` 行保持 pending，
+  不自动续跑。不再有 `backfill_queue()` 这一步——pending 行本来就是排队中的任务。
+- 存量 `parse` 任务：升级到本轮后不会再被领取，也不会影响 `parse_job`；需要清理时用
+  `mineru-kit queue cancel <task-id>`（见 §7）。
 
 ### 独立 worker
 
@@ -113,7 +125,8 @@
 ## 6. 迁移
 
 - **V1 接入（P2）**：`jobs` 表整体替换为 `parse_job` 队列任务；旧 `pending` 行由 `resume_pending` 重新入队。
-- **doclib 接入（P3）**：无 schema 迁移（派生 id 设计不需要新列）；`backfill_queue()` 在服务启动时把遗留 `pending` 行提交一次（已存在则跳过，幂等）。
+- **doclib 接入（P3）已被 D-14 收回**：镜像方案没有保留 schema 变更，因此收回也不需要迁移；
+  存量 `parse` 任务原地保留，不再有消费者。
 - 队列文件是向前兼容的：旧版本进程打开新文件只会看到不认识的 `type`，而类型隔离保证它们不会领取或误改这些任务。
 
 ## 7. 运维
@@ -123,7 +136,7 @@
 ```bash
 mineru-kit queue status              # 深度、按状态统计、pending/running 明细
 mineru-kit queue status --json      # 机器可读
-mineru-kit queue status --type parse  # 只看 doclib 的存量解析任务（D-14 S1 后不再新增）
+mineru-kit queue status --type parse  # 只看存量的 doclib 解析任务（D-14 之后不再新增）
 mineru-kit queue cancel <task-id>   # 取消 pending/running 任务
 ```
 
