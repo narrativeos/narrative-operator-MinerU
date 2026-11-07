@@ -967,7 +967,23 @@ class FileStore:
         return file_id
 
     def get_file(self, file_id: str) -> _FileRecord:
+        """按 id 取文件；已过保留期的**解析产物**与不存在同响应。
+
+        结果有效期是对外的契约：任务过期后仍能下载，等于把保留期降级成只影响列表的内部字段。
+        上游让结果与任务同时失效，fork 只在清理里删、读取路径不设门，于是
+        GET /v1/files/{id}/content 在任务过期后仍 200。
+
+        门只设在 parse_output 上：输入文件的 expires_at 是**上传窗口**，任务排队期间就会到点，
+        一并挡会把还在排队的输入判成不存在。
+        """
         rec = self._files.get(file_id)
+        if (
+            rec is not None
+            and rec.purpose == "parse_output"
+            and rec.expires_at is not None
+            and rec.expires_at <= time.time()
+        ):
+            rec = None
         if rec is None:
             _raise_api_error(
                 404,
@@ -1051,6 +1067,10 @@ class FileStore:
 
     def install(self, app_state: State) -> None:
         app_state.file_store = self
+        # 上游把结果存储挂在 state.registry。名字按上游再挂一次同一个对象：上游的运维与测试
+        # 是 `if hasattr(state, "registry")` 才拨保留期，fork 上恒为 False，拨了个空——
+        # 读取路径这道门要生效，这把时钟得先拨得到。
+        app_state.registry = self
 
     # ── Tasks 内核的输入租约与产物 finalize（ADR-0041 P1 切片 1a，来源上游 FileStore）
 
