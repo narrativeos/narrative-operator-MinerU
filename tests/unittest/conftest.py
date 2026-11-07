@@ -70,7 +70,12 @@ SYNC_DEFERRED_SKIPS: dict[str, list[str]] = {
     #            两个机制已排除：ApiTaskBackend.validate 确实调了 _validate_source_policy
     #            （三个 kwarg 都传），fixture 也没开关（第 793 行那个 True 是 router 分支的
     #            worker.state）。剩下的解释：validate 抛的错误被 TaskStore.create 当
-    #            「文件级失败」收下。下一步看错误到底被谁接住，不猜第二遍。
+    #            已修，根因是类型而不是流程：_validate_source_policy 只认 jobs 面的 UrlSource，
+    #            而 Tasks 面带的是内核自己的 _UrlSource。三个 isinstance 全部落空 → 校验在
+    #            Tasks 路径上是**静默 no-op**，提交照样 202，执行期才由内核拒绝。前几轮把
+    #            「谁接住了错误」查了三遍都没查出来，因为根本没有错误被抛出。
+    #            教训：三个 isinstance 串起来的函数，只要传入方换了模型就会整段失效，
+    #            而且不报错。这类分支要按**模型**而不是按字段名核。
     # ADR-0039 D5：理由必须具体，复核结论留在仓库里。
     # 第二轮复核（zip 结果包 + 真实下载 MIME + Tasks 能力声明按 build_task_output 取值之后）：
     # 这 6 个文件解除跳过 = 213 passed / 30 failed（原为 217 / 111）。

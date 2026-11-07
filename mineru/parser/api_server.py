@@ -1321,7 +1321,10 @@ def _validate_source_policy(
     max_inline_bytes: int,
     allow_http_source: bool,
 ) -> None:
-    if isinstance(source, UrlSource):
+    # Tasks 面带的是内核自己的 _UrlSource，不是 jobs 面的 UrlSource。只认后者的话，
+    # 这道校验在 Tasks 路径上是**静默 no-op**：提交照样 202，直到执行期才由内核拒绝，
+    # 于是同一个请求在两个面上给出两种对外结果（202+运行期失败 对 400）。
+    if isinstance(source, (UrlSource, _UrlSource)):
         scheme = urlparse(source.url).scheme.lower()
         if scheme == "https":
             return
