@@ -85,6 +85,7 @@ export MINERU_MODEL_VLM_MODEL=<LM Studio 中的模型名>
 | `./setup.sh api` | 启动 V1 解析 API（`mineru-kit api-server`，默认 8401，同时拉起 VLM 服务 8402） |
 | `./setup.sh vlm` | 启动 OpenAI 兼容 VLM 服务（`mineru-kit vlm-server`，默认 8402） |
 | `./setup.sh all` | 同时启动 VLM 服务与 Web UI |
+| `./stop.sh` | 停掉**本 checkout** 拉起的服务；不需要 .venv，别的 checkout 不受影响 |
 | `./setup.sh status` | 探测各服务端口与 `/v1/health`，不启动进程 |
 | `./setup.sh install` | 只建环境、装依赖并打印版本 |
 
