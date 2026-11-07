@@ -4,7 +4,7 @@
 `main()` 两个入口没有跟着改，两者直接 NameError，而能被它抓到的测试正好全在当时的
 跳过表里（见 docs/next/upstream-behavior-review.md 的 D-14 一节）。本文件守住这类
 「新形状已落地、老调用点没跟上」的缝：入口必须自己装载配置，不引用模块级默认配置，
-也没有可回落的健康单例。
+也没有可回落的健康单例；跨重启恢复直接落在 parses 表上，不再经过共享队列。
 """
 
 from __future__ import annotations
@@ -84,6 +84,71 @@ def test_main_hands_the_loaded_configuration_to_the_server_loop(
     doclib_app.main()
 
     assert seen == [cfg]
+
+
+def test_startup_fails_interrupted_parses_without_resuming_pending(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """重启恢复的边界：中断的 parsing 行记为 failed(server_restarted)，pending 行原样留着。
+
+    替代已删除的共享队列入队回归：doclib 的队列就是 parses 表，因此恢复不再需要
+    向另一个存储镜像状态，也不会自动续跑未开始的任务。
+    """
+
+    def skip_background(*args: object, **kwargs: object) -> None:
+        """本用例只验证启动恢复，不跑后台循环。"""
+
+    cfg = authenticated_doclib_config(
+        Config(
+            doclib={
+                "data_dir": str(tmp_path),
+                "sqlite": {"path": str(tmp_path / "library.sqlite")},
+                "log": {"dir": str(tmp_path / "logs")},
+            }
+        )
+    )
+    monkeypatch.setattr(doclib_app, "_create_background_task", skip_background)
+
+    async def seed() -> None:
+        db = DatabaseManager(cfg.doclib.sqlite.path)
+        await db.initialize()
+        now = 1_000_000
+        for index, status in ((1, "parsing"), (2, "pending")):
+            sha = f"{index:x}" * 64
+            await db.execute(
+                "INSERT INTO docs (sha256, short_id, size_bytes, first_seen_at, updated_at) VALUES (?, ?, 1, ?, ?)",
+                (sha, sha[:7], now, now),
+            )
+            await db.execute(
+                "INSERT INTO parses (sha256, tier, page_range, status, privacy, priority, locked_at, created_at, updated_at) "
+                "VALUES (?, 'flash', '1', ?, 'local', 0, ?, ?, ?)",
+                (sha, status, now if status == "parsing" else None, now, now),
+            )
+        await db.close()
+
+    asyncio.run(seed())
+
+    app = doclib_app.create_app(cfg)
+
+    async def lifecycle() -> None:
+        manager = app.router.lifespan_context(app)
+        await manager.__aenter__()
+        try:
+            db = DatabaseManager(cfg.doclib.sqlite.path)
+            await db.initialize()
+            rows = await db.fetchall("SELECT status, locked_at, error_code FROM parses ORDER BY id")
+            await db.close()
+            assert rows[0]["status"] == "failed"
+            assert rows[0]["locked_at"] is None
+            assert rows[0]["error_code"] == "server_restarted"
+            assert rows[1] == {"status": "pending", "locked_at": None, "error_code": None}
+        finally:
+            await manager.__aexit__(None, None, None)
+
+    try:
+        asyncio.run(lifecycle())
+    finally:
+        _clear_test_loggers()
 
 
 def test_startup_shares_one_health_object_and_shutdown_stops_only_its_process(
