@@ -50,10 +50,8 @@ fork 的处理是 ADR-0041 D1-a：
 
 | 之前写的 | 核实结果 |
 |---|---|
-| strict / `extra="forbid"` 是 fork 收紧 | **误报**。上游自己的 `tasks/contracts.py` 就是 `ConfigDict(extra="forbid")`，
-它的 `api_server.py` 同样用 `_PYDANTIC_CONFIG`。两边一致 |
-| 上游在启动期按硬件/后端算 tiers，fork 不做 | **误报**。上游 4.1.7 的 `api_server.py` 里搜不到任何
-按硬件算 tiers 的代码。这是早先版本的说法，一直没回头验 |
+| strict / `extra="forbid"` 是 fork 收紧 | **误报**。上游自己的 `tasks/contracts.py` 就是 `ConfigDict(extra="forbid")`，它的 `api_server.py` 同样用 `_PYDANTIC_CONFIG`。两边一致 |
+| 上游在启动期按硬件/后端算 tiers，fork 不做 | **误报**。上游 4.1.7 的 `api_server.py` 里搜不到任何按硬件算 tiers 的代码。这是早先版本的说法，一直没回头验 |
 | 默认只用第一张卡 | 是**默认值**差异：未设置时写入 `"0"`，已设置（含空串）原样沿用 |
 | 过期产物在读取口当不存在 | **真实**，fork-only 的额外收紧（上游 `get_file` 不判过期） |
 | jobs 实现换成投影 | **真实**，见上节（D1-a） |
