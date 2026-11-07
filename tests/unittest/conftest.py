@@ -57,6 +57,16 @@ SYNC_DEFERRED_SKIPS: dict[str, list[str]] = {
     # test_task_response_contract / test_task_split_responses / test_task_file_states
     # 解除跳过 = 217 passed / 111 failed，fork 移植的内核尚未与上游 Tasks 面行为等价，
     # 理由**未过期**；test_v1_router 与 router 系列已复核转绿并移出本表。
+    # ADR-0039 D5：理由必须具体，复核结论留在仓库里。
+    # 第二轮复核（zip 结果包 + 真实下载 MIME + Tasks 能力声明按 build_task_output 取值之后）：
+    # 这 6 个文件解除跳过 = 280 passed / 31 failed（原为 217 / 111）。
+    # 剩余差异集中在
+    # Files 词表（上游 file_name 对 fork filename）、上游 tier 档位列表与启动校准
+    # （fork 不做硬件推断）、结果流式读取守卫与 OpenAPI DELETE /v1/files 的表面差异。
+    # test_task_tiers / test_native_server_contract 仍属同一条「上游 tier 协商与校准」理由。
+    # 具体分桶见 docs/next/decisions/0041-tasks-jobs-coexistence.md 的 P2 一节。
+    #
+    # test_v1_router 与 router 系列已复核转绿并移出本表。
     "ADR-0039 延后项：api-server 采用上游 Tasks / tier 协商 / 启动校准结构": [
         "test_api_server_logging",
         "test_api_offline_docs",

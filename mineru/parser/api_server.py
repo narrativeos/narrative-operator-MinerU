@@ -304,17 +304,16 @@ def _http_exception_error(exc: HTTPException) -> ErrorDetail:
 
 
 def _task_output_formats_for_server() -> list[str]:
-    """Tasks 面的输出能力：由本服务实际提供的 jobs 槽位反推。
+    """Tasks 面能真实产出的输出格式。
 
-    Router 用它做能力匹配（``required_task_outputs ⊆ worker.features``），缺失就等于
-    「这台 upstream 什么都不能出」，直接 503。``default`` 恒定可用（markdown 一直在槽位表里）。
+    Router 用它做能力匹配（``required_task_outputs ⊆ worker.features``），缺一项就是那条请求
+    直接 503。取值以 task_outputs.build_task_output 实际支持的格式为准——它一次物化、按需渲染
+    docx/html/latex，多格式时打 zip 结果包——而不是从 jobs 槽位表反推（槽位表是 jobs 词表，
+    与 Tasks 面只有部分交集）。声明必须与产出能力一致：不虚报，也不漏报。
     """
-    formats: list[str] = ["default"]
-    for slot in _LOCAL_PARSE_OUTPUT_FORMATS:
-        fmt = jobs_projection.OUTPUT_SLOT_TO_TASK_FORMAT.get(slot)
-        if fmt is not None and fmt not in formats:
-            formats.append(fmt)
-    return sorted(formats)
+    from .task_outputs import TASK_OUTPUT_FORMATS
+
+    return sorted(TASK_OUTPUT_FORMATS)
 
 
 class HealthFeatures(BaseModel):
@@ -1702,7 +1701,27 @@ async def get_file_content(
     rec = store.get_file(file_id)
     data = store.read_file_data(file_id)
     disposition = f"attachment; filename*=UTF-8''{quote(rec.filename)}"
-    return Response(content=data, media_type="application/octet-stream", headers={"Content-Disposition": disposition})
+    return Response(content=data, media_type=_download_media_type(rec.filename), headers={"Content-Disposition": disposition})
+
+
+# 只有结果包改走真实 MIME：jobs 面的既有槽位下载在契约快照里钉着 octet-stream，
+# 一次性改成按扩展名派生会同时动到 jobs 契约；zip 结果包是 Tasks 面新增的产物，
+# 上游也声明 application/zip，因此这里单独开一格。
+_DOWNLOAD_MEDIA_TYPES: dict[str, str] = {
+    ".zip": "application/zip",
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".pdf": "application/pdf",
+    ".html": "text/html",
+    ".htm": "text/html",
+    ".json": "application/json",
+    ".md": "text/markdown",
+    ".tex": "text/x-tex",
+}
+
+
+def _download_media_type(filename: str) -> str:
+    """结果包按扩展名给真实 MIME，其余保持 jobs 契约既有取值。"""
+    return _DOWNLOAD_MEDIA_TYPES.get(pathlib.Path(filename).suffix.lower(), "application/octet-stream")
 
 
 @_router.delete(
