@@ -57,6 +57,20 @@ SYNC_DEFERRED_SKIPS: dict[str, list[str]] = {
     # test_task_response_contract / test_task_split_responses / test_task_file_states
     # 解除跳过 = 217 passed / 111 failed，fork 移植的内核尚未与上游 Tasks 面行为等价，
     # 理由**未过期**；test_v1_router 与 router 系列已复核转绿并移出本表。
+    #
+    # 第五轮之后剩 7 处，按**失败行号集合**跟踪（按总数比会因 xdist 参数化分布不
+    # 同而造出假回归）：
+    #   234×2 / 1166 —— fork 立场：上游删了 GET /v1/parse/jobs/{id} 与全局 /v1/files，
+    #                    fork 按 D1-a 长期保留 jobs 只读投影。这类差异要保留。
+    #   454×2 —— 结果流式读取守卫：上游按流读结果，fork 整份进内存。成本最大，待判。
+    #   551 —— limits 的 max_file_size_bytes / max_pages_per_file：上游报 None，fork 报
+    #            209715200 / 1000。不是写法差异——fork 默认就在执行这两个上限。跟上游
+    #            等于改默认行为，属产品决定，不应当作「对齐」顺手做掉。
+    #   790 —— URL 源在直接部署上应提交时就 400，fork 返 202 后运行期才失败。
+    #            两个机制已排除：ApiTaskBackend.validate 确实调了 _validate_source_policy
+    #            （三个 kwarg 都传），fixture 也没开关（第 793 行那个 True 是 router 分支的
+    #            worker.state）。剩下的解释：validate 抛的错误被 TaskStore.create 当
+    #            「文件级失败」收下。下一步看错误到底被谁接住，不猜第二遍。
     # ADR-0039 D5：理由必须具体，复核结论留在仓库里。
     # 第二轮复核（zip 结果包 + 真实下载 MIME + Tasks 能力声明按 build_task_output 取值之后）：
     # 这 6 个文件解除跳过 = 213 passed / 30 failed（原为 217 / 111）。
