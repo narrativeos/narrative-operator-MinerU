@@ -20,6 +20,7 @@ def isolate_onnx_device_selection(monkeypatch: pytest.MonkeyPatch) -> None:
 # ADR-0039 记录本轮上游同步的两处延后：api-server 的 Tasks/tier/启动校准结构，以及
 # doclib 的 ingest/queue/execution 拆分。下列模块断言的是尚未接入的上游结构，在收口
 # 轮之前按模块跳过，避免把“有意延后”误读成“回归”。收口时删除本表并逐模块恢复。
+# doclib 那一组已在 D-14 S1 接线后整组恢复（见下方 SYNC_DEFERRED_SKIPS 的说明）。
 # ADR-0039：这些模块在导入期就依赖尚未接入的上游 Tasks / api-server 内部符号，
 # 因此整文件忽略（等价于按模块跳过）。收口轮接入上游结构后删除本列表。
 collect_ignore = [
@@ -162,16 +163,11 @@ SYNC_DEFERRED_SKIPS: dict[str, list[str]] = {
         "test_tier_recommendation",
         "test_vlm_remote",
     ],
-    "ADR-0039 延后项：doclib 采用上游 ingest / queue / execution 拆分": [
-        "test_doclib_app_startup",
-        "test_doclib_background_workers",
-        "test_doclib_ingest_service",
-        "test_doclib_instance_dependencies",
-        "test_doclib_instance_lock",
-        "test_doclib_interface_contract",
-        "test_doclib_lifespan",
-        "test_doclib_parse_services",
-    ],
+    # ADR-0039 D2 / D-14 的 doclib 拆分已接线（入口与日志签名、每应用一个健康对象、
+    # 入库/队列/执行平级组装、ParseWorkerPool 按两个服务构造），那 8 个模块实测
+    # 78 passed，已整组移出本表。D-14 未完的部分（parse_svc 自持 QueueStore、
+    # mineru/queue 退化为可选后端）不再由跳过表承载，见 docs/next/backlog.md 的 D-14
+    # 与 docs/next/upstream-behavior-review.md 的 D-14 一节。
     "ADR-0039 延后项：webui 采用上游 Gradio 命令与托管参数结构": [
         "test_kit_gradio",
     ],
