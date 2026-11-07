@@ -116,13 +116,40 @@ Router 契约清单（upstream 必须暴露什么）：`GET /v1/health`（200 �
 
 切片（同一分支内提交，整块作为一个 PR 发布；中间提交不可发布，因为会出现两个状态机）：
 
-1. **内核落地**：从上游 `mineru/parser/api_server.py` 搬执行内核（`ExecutionStore` 788–1047、
-   `_ExecutionRecord` 760、`_ExecutionRequest`/`_StoredSource`/`_UrlSource` 266–305、
-   `_prepare_execution_input` 1099、`submit_execution` 1514），并给 FileStore 补
-   `reserve_file_id` / `discard_file_id` / `forget_file_id`（fork 这边叫
-   `create_upload`/`complete_upload`，命名不同需对齐）。完事后
-   `mineru/parser/task_backend.py` 可导入，`create_app` 挂 `TaskStore` +
+1. **内核落地**：从上游 `mineru/parser/api_server.py` 搬执行内核。规模已实测（AST 抽取 +
+   pyflakes 静态检查，不是估的）：**682 行**、20 个顶层符号。
+   - 可直接复用 fork 现有的 5 个：`_validate_source_policy`、`_page_range_from_result_pages`、
+     `_ExtractedSource`、`_extract_bytes`、`_suffix_type` —— 搬过来只会造成重定义，必须复用。
+   - 需要新搬入的 15 个：`_StoredSource`、`_UrlSource`、`_ExecutionRequest`、`_ExecutionSource`、
+     `ExecutionStore`、`_ExecutionRecord`、`_discard_unfinished_output`、`_get_execution_store`、
+     `_validate_execution_source_policy`、`_execution_can_default_to_flash`、
+     `_execution_requires_flash`、`_PreparedInput`、`_validate_url_input`、
+     `_prepare_execution_input`、`_run_execution`、`submit_execution`。
+   - 待接符号只有 13 种（30 处），绝大多数是加 import：`raise_api_error` ← `mineru.tasks.errors`
+     （fork 侧另有 `_raise_api_error` 包装，两者并存）、`TaskExecution`/`TaskInputMetadata`/
+     `execution_timestamp`/`new_execution_id` ← `mineru.tasks.execution`、`TaskFileState`/
+     `TaskOutputFormat` ← `mineru.task_types`、`MinerUMetadata` ← `mineru.integrations.docvortex`；
+     真正要新写的是 `is_fatal_engine_error`（`mineru.model.vlm.errors` 目前没有）与
+     `_MAX_URL_BYTES_DEFAULT`。
+   - FileStore 是**第二个搬迁面**，比模块级符号扫描大：要补 13 个方法
+     （`acquire_inputs`、`release_inputs`、`finalize_outputs`、`finalize_source_views`、
+     `create_file_for_output_path`、`register_source_file`、`pin_output_file`、
+     `pin_cached_blob`、`unpin_cached_blob`、`claim_directory`、`release_directory`、
+     `collect_expired`、`_store_path`）加 5 个状态字段（`_lock`、`_owner_lock`、`_pins`、
+     `_job_output_pins`、`retention_seconds`）。上游 FileStore 359 行 vs fork 381 行，
+     fork 这边独有的是 upload 那一套（`create_upload`/`complete_upload`/`store_upload_data`）。
+   - ID 预留必须用 **RLock**：`reserve_file_id` 持锁期间会调 `_allocate_file_id`，
+     用普通 Lock 直接死锁（分支实验里实测挂死，faulthandler 抓到栈）。
+   - `_run_execution` 里的 fork 差异要重接：translate 阶段、`collect_outputs`、页级进度回调。
+     切片 3 前置已经把后两项搬出 api_server，所以这里只剩调用点，不是重写。
+   完事后 `mineru/parser/task_backend.py` 可导入，`create_app` 挂 `TaskStore` +
    `build_task_router`，`/v1/tasks` 端到端可用。
+1c. **写方向映射**（已实现，`mineru/parser/jobs_bridge.py`）：输出格式静态表 + 四种来源
+    落地。**已接受**的可见变化：`inline` / `local` 来源在接单阶段固化成 blob 并注册输入
+    文件视图，因此会像上传输入一样出现在 Files 里 —— 这是为了复用上游的内容去重
+    （`find_upload` → `pin_cached_blob` 要求 Files 中存在记录），不给上游 contract 加
+    fork 字段。代价换来的是零 contract 漂移，需要在 fork 用户文档里写明。
+
 2. **jobs 只读投影**：`/v1/parse/jobs*`、`/v1/uploads*`、`/v1/files*` 改为 `TaskStore` 上的
    投影，字段映射照 P0 差异表；`DELETE` → cancel；`markdown→default` 映射；
    `access_level`/`queued_ahead`/`model_status` 由投影补；旧 `JobStore` 从 api-server 摘下
@@ -211,9 +238,78 @@ D1 不动 doclib。状态机与队列归属分两轮改，否则回归面翻倍�
 - 监控的采集与判定仍然只有 `mineru.monitor` 一套（ADR-0036）；D1 P1 只需在那里加一个
   TaskStore 计数适配器，状态词表已有一处定义与现有测试钉住。
 
+## P1 翻转的执行清单（F1，一个原子提交）
+
+前置件全部就位且各自带测试：内核（`api_server.py` 内 `ExecutionStore`）、fork 执行期扩展、
+只读投影 `jobs_projection.py`、写方向 `jobs_bridge.py`、三项保证 `tasks/journal.py`。
+剩下的确实只是装配，但**必须一次做完**，所以这里把每一处落点写死。
+
+装配形态（实测确认，避免下次重新摸索）：
+
+* 调用链已经是一条：`TaskStore` → `ApiTaskBackend`（`task_backend.py`）→ `ExecutionStore`。
+  因此翻转**不新增**状态机，只把 jobs 路由从 `JobStore` 挪到这条链上。
+* 服务门面不需要新写：`ExecutionStore` 已经带 `runtime_owner`、`_record_usage`、`shutdown`、
+  并发信号量（`api_server.py` 内 3393 行起）。`JobStore` 里那套 `runtime_owner` / `usage` /
+  `is_idle` / `_closing` 是重复的一份，翻转时**删除**而不是搬运。
+
+改动点：
+
+1. `create_app`：构造 `TaskStore(retention)` + `TaskJournal(job_db_path, max_pending)` +
+   `ExecutionStore`；`include_router(build_task_router(...))`；`runtime_owner` 与
+   `_model_idle_reaper` 改用 `ExecutionStore` 那份；`job_store.resume_pending()` →
+   `journal.recover()`（语义已定：恢复成中断记录，不续跑）。
+2. 4 条 jobs 路由：`create` 走 `jobs_bridge`（先 `journal.reserve` 拿准入，超限 `QueueFullError`
+   → `429 queue_full`；再 `TaskStore.create`；失败 `journal.release`）；`get` 先查 `TaskStore`
+   未命中再查 journal（跨重启可查）；`list` 合并两者按 created_at 倒序；`cancel` 走
+   `TaskStore.cancel` + `journal.update`，已终态 409，未知 404。
+3. 投影出口：`jobs_projection.project_job*` 替换 `JobStore.build_response`；
+   `queued_ahead` 由 `journal.queued_ahead` 提供（其余情况 null）。
+4. 监控：`monitor_routes` 的队列计数读 `journal.counts()`，其余仍读共享 snapshot。
+5. 删除 `JobStore` / `_JobRecord` / `_run_job`，`mineru.queue` 在 api-server 侧只剩
+   `TaskJournal` 用到的 `QueueStore`（doclib 不受影响，ADR-0041 D1-b 不变）。
+
+受影响测试（实测计数）：`tests/` 内 49 处引用，7 个文件 —
+`test_api_server_queue.py`、`test_api_server_layout_pdf.py`、`test_api_server_translate.py`、
+`test_api_server_monitor.py`、`test_model_lifecycle.py`、`test_flash_html.py`、
+`test_layout_pdf_output.py`。用到的入口只有 `JobStore(...)`、`job_store.create`、
+`job_store._jobs`、`job_store.build_response`、`api_server._run_job`：前者随门面消失，
+`_run_job` 的直接调用要改成走 HTTP 路由（translate / layout_pdf 两个文件是主要改写点）。
+
+出口判据：契约快照 + 投影 + bridge + kernel + journal 五套测试全绿；全量全绿；
+`test_tasks_kernel_seam.py` 的缺符号集合为空；真实 round trip 与 master 字节一致。
+
 ## 待决问题
 
-无。整体方案接受后即可开工 P0；D1-a／D1-b／D1-c 已定，其中 D1-c 的抽文件已实现。
+### D1-d 翻转会让 jobs 丢掉三项 fork 现有保证（已定：选项 B，见 `mineru/tasks/journal.py`）
+
+前置切片（内核落地、fork 执行期扩展、只读投影、写方向映射）都已进分支并全绿。真要把
+api-server 翻到 Tasks 内核时，实测发现 fork 的 jobs 比上游 Tasks 多三项**对外可见**的保证，
+上游都没有对应物。这三项都不是实现细节，静默丢掉等于改语义，必须先定。
+
+| 保证 | fork 现状 | 上游 Tasks | 代码位置 |
+| --- | --- | --- | --- |
+| 记录跨重启可查 | 队列 DB 是唯一事实源；重启时 running → `failed(server_restarted)`，pending 等 `resume_pending` 重新入队，旧 job 仍然查得到 | 内存 `TaskStore` + 临时目录，重启后 task/job ID 直接 404 | `JobStore._recover_interrupted` / `resume_pending` |
+| 排队准入 429 | `max_pending=100`，超了返回 `429 queue_full`（`rate_limit_error`） | 只有并发信号量，没有待排上限，也就没有这条错误路径 | `JobStore.__init__` / `create` |
+| 排队可见性 | `queued_ahead`（queued 状态下为整数）+ 监控页的 `queue{pending,running}` | 无队列概念，`queued_ahead` 恒为 null | `JobStore.build_response` |
+
+监控页的 `queue` 计数可以改读 `TaskStore`（仍然单一来源，ADR-0036 不变），这条不阻塞。
+阻塞的是前两条：一个改「重启后还查不查得到」，一个改「过载时报不报错」。
+
+三个选项：
+
+- **A 接受上游语义**：jobs 变内存态，ID 不跨重启，没有 429，`queued_ahead` 恒 null。
+  最贴近上游、冲突面最小，但要改 fork 的用户文档，且丢掉过载准入。
+- **B 给 TaskStore 加只读 journal（推荐）**：新文件 `mineru/tasks/journal.py`，在
+  create／取消／终态时镜像到同一份 SQLite，启动时把重启前 running 的记录标成
+  `failed(server_restarted)` 供查询；准入上限也留在 journal 层。语义保住，代价是多一个
+  fork 独有文件，以及 pending 重排（恢复即入队）不复现——恢复出来的是「已中断」的记录，
+  不是续跑。因为它是**新文件而不是改上游文件**，同步冲突面仍然很小。
+- **C 只做记录保留**：journal 只保留记录不做准入，429 与 `queued_ahead` 按 A 处理。
+
+推荐 B：它把 fork 的两条保证留在一个上游没有的新文件里，既不改上游 contract，也不在
+`api_server.py` 这种冲突热点里长驻留。C 是折中，A 只适合我们愿意正式宣布「解析作业不再
+跨重启」。
+
 
 ## 后果
 
