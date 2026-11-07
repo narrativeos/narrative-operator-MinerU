@@ -70,9 +70,16 @@ collect_ignore = [
 #   注意这是我上一轮把下载改流式时**留下的缺口**——流式和 Range 是一件事的两半，
 #   只做一半等于把断点续传悄悄删了。测试抓的就是这个。
 #
-# 【待查】2 条
-#   test_task_http::test_hash_preflight_sends_only_missing_file_bytes[router]
-#   test_task_api::test_tasks_only_routes_and_health[api]
+# 【已修】test_task_http::test_hash_preflight_sends_only_missing_file_bytes[router]
+#   worker 的 401 经 Router 变 502。根因是错误体形状：Router 的 Tasks 转发口用上游 Tasks 的
+#   strict 错误模型（无 type、extra=forbid）校验 worker 错误体，多一个 type 就整条判成
+#   invalid_upstream_response，状态码也从 401 掉进 502 分支。改成「只有 jobs 面保留 type」的
+#   反向判定；/v1/usage 不算 jobs 面——它同时是 Router 的能力预检端点，形状只能取上游那个。
+#
+# 【待查】1 条
+#   test_task_api::test_tasks_only_routes_and_health[api] —— 上游要求 OpenAPI 里没有
+#   /v1/uploads* 与 /v1/parse/jobs*；两者都是 fork 自引用的公共面（api_server.py:949 把
+#   /v1/uploads URL 发给客户端），删除属公共 API 删除，按立场保留。
 #
 PARITY_PROBE_ENV = "MINERU_PARITY_PROBE"
 

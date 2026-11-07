@@ -59,12 +59,19 @@ def _raise_api_error(
 # 上游 Tasks 面的错误体是 {code, message, param}，jobs 面另有 type（契约快照钉着）。
 # 差异放在**出口**按路径选形态，而不是再造第二个错误类——错误类必须只有一个，
 # 否则 exception_handler 的匹配会漏掉一半，错误直接变成 500。
-TASKS_SURFACE_PREFIXES: tuple[str, ...] = ("/v1/tasks", "/v1/uploads")
+# 反过来判定：**只有 jobs 轮询/取消面**保留带 `type` 的旧形状，其余一律上游形。
+# 原先按 Tasks 前缀白名单判，漏掉了 Router 真正会去探的 /v1/usage——worker 的 401 带上 `type`
+# 之后，Router 的转发口用上游 Tasks 的 strict 错误模型校验（`extra="forbid"`，无 type）直接
+# 校验失败，把 401 报成 502。白名单永远会漏一两个端点；jobs 面是有限且明确的。
+# `/v1/usage` **不在**这里：它同时是 jobs 面的读数口和 Router 的能力预检端点。Router 的转发口
+# 用上游 Tasks 的 strict 错误模型校验它，多一个 `type` 就整条判成无效上游响应，于是 worker 的
+# 401 变成 Router 的 502。两边都要的形状只能取上游那个。
+JOBS_SURFACE_PREFIXES: tuple[str, ...] = ("/v1/parse/jobs", "/v1/files", "/v1/parse")
 
 
 def _error_response_for_path(path: str, status_code: int, error: ErrorDetail) -> JSONResponse:
     """按 surface 选错误体形态：Tasks 面与上游同形（无 type），其余保持 jobs 契约。"""
-    if path.startswith(TASKS_SURFACE_PREFIXES):
+    if not path.startswith(JOBS_SURFACE_PREFIXES):
         return JSONResponse(
             status_code=status_code,
             content={"error": {"code": error.code, "message": error.message, "param": error.param}},
@@ -86,6 +93,6 @@ __all__ = [
     "_PYDANTIC_CONFIG",
     "_error_response",
     "_error_response_for_path",
-    "TASKS_SURFACE_PREFIXES",
+    "JOBS_SURFACE_PREFIXES",
     "_raise_api_error",
 ]

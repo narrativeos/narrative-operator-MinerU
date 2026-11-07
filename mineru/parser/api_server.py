@@ -2631,7 +2631,11 @@ def create_app(
             return await call_next(request)
         auth = request.headers.get("Authorization", "")
         if not auth.startswith("Bearer ") or auth[7:] != api_key:
-            return _error_response(
+            # 认证拒绝也必须按 surface 选形。Tasks 面的错误体没有 `type`，而这里过去固定发
+            # jobs 形状：Router 的 Tasks 转发口校验错误体时把它判成「无效错误响应」，于是
+            # worker 的 401 在 Router 外面变成 502——状态码错了，谁是谁的错也看不出来。
+            return _error_response_for_path(
+                request.url.path,
                 401,
                 ErrorDetail(
                     type="authentication_error",
