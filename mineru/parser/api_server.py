@@ -79,6 +79,7 @@ from .api_errors import (
     ErrorDetail,
     ErrorResponse,
     _error_response,
+    _error_response_for_path,
     _raise_api_error,
 )
 from .monitor_routes import MonitorDeps, build_monitor_router
@@ -2008,6 +2009,16 @@ def _declared_request_tiers(enabled: list[Tier], declared: Collection[Tier] | No
     return [tier for tier in TIERS if tier in wanted]
 
 
+def _tiers_for_server_tiers(tiers: list[Tier]) -> list[TierInfoData]:
+    """请求档位的 metadata 声明（不做硬件探测，顺序按传入的档位）。
+
+    名字与上游一致，方便对照：上游的同名函数会在启动时按后端与硬件校准上限，
+    fork 有意不做那一步，这里只把已启用档位展开成声明。差异写在返回值的来源上，
+    不写在函数名上。
+    """
+    return _model_ids_and_tiers_for_server_tiers(tiers)[1]
+
+
 def _runtime_options_for_server_tiers(tiers: list[Tier]) -> dict[Tier, ParserRuntimeOptions]:
     """为展开后的请求 tier 生成独立 runtime，API server 只允许 tier 决定 backend/effort。"""
     return {tier: runtime_options_for_tier(tier) for tier in tiers}
@@ -2415,13 +2426,14 @@ def create_app(
 
     @application.exception_handler(ApiServerError)
     async def _api_server_error_handler(request: Request, exc: ApiServerError) -> JSONResponse:
-        return _error_response(exc.status_code, exc.error)
+        return _error_response_for_path(request.url.path, exc.status_code, exc.error)
 
     # Tasks 内核抛的是 mineru.tasks.errors.ApiServerError（没有 type 字段），
     # 统一在出口按状态码补上 fork 的 type，避免落到通用 500 处理器。
     @application.exception_handler(_TasksApiServerError)
     async def _tasks_error_handler(request: Request, exc: _TasksApiServerError) -> JSONResponse:
-        return _error_response(
+        return _error_response_for_path(
+            request.url.path,
             exc.status_code,
             ErrorDetail(
                 type=_error_type_for_status(exc.status_code),
@@ -2433,7 +2445,8 @@ def create_app(
 
     @application.exception_handler(RequestValidationError)
     async def _request_validation_error_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
-        return _error_response(
+        return _error_response_for_path(
+            request.url.path,
             400,
             ErrorDetail(
                 type="invalid_request_error",
