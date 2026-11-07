@@ -63,11 +63,16 @@ collect_ignore = [
 #     OpenAPI 里 DELETE /v1/files 的存在性。
 #   依据 D1-a：jobs 面作为长期只读投影保留。为绿删表面正好违背已定立场。
 #
-# 【待查】3 条
-#   test_task_http::test_router_keeps_tls_proxy_headers_on_the_public_hop_only
+# 【已修】test_task_http::test_router_keeps_tls_proxy_headers_on_the_public_hop_only
+#   根因不在 router，在 api-server：结果下载入口不支持 Range，`Range: bytes=0-31` 得到 200
+#   而不是 206。改成解析单段 Range（206 + Content-Range + 只发这一段，越界回 416），
+#   非 Range 请求仍是整份流式。router 侧本来就转发 Range（proxy.py 只滤 hop-by-hop 头）。
+#   注意这是我上一轮把下载改流式时**留下的缺口**——流式和 Range 是一件事的两半，
+#   只做一半等于把断点续传悄悄删了。测试抓的就是这个。
+#
+# 【待查】2 条
 #   test_task_http::test_hash_preflight_sends_only_missing_file_bytes[router]
 #   test_task_api::test_tasks_only_routes_and_health[api]
-#   前两条都在 router 部署上：一跳/多跳的头部处理，与「只补缺失分片」的预检语义。
 #
 PARITY_PROBE_ENV = "MINERU_PARITY_PROBE"
 

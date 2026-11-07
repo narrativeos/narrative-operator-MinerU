@@ -1044,14 +1044,37 @@ class FileStore:
             raise FileNotFoundError(rec.sha256sum)
         return rec, self.iter_blob(rec.sha256sum)
 
-    def iter_blob(self, sha256hex: str, *, chunk_size: int = 1 << 20) -> Iterator[bytes]:
-        """按块读出受管 blob。"""
+    def iter_blob(
+        self,
+        sha256hex: str,
+        *,
+        start: int | None = None,
+        stop: int | None = None,
+        chunk_size: int = 1 << 20,
+    ) -> Iterator[bytes]:
+        """按块读出受管 blob；给 start/stop 时只读这一段（闭区间，与 HTTP Range 同义）。"""
         path = self._blob_abs(sha256hex)
         if not path.is_file():
             raise FileNotFoundError(sha256hex)
         with path.open("rb") as handle:
-            while chunk := handle.read(chunk_size):
+            if start:
+                handle.seek(start)
+            remaining = None if stop is None else stop - start + 1
+            while remaining is None or remaining > 0:
+                size = chunk_size if remaining is None else min(chunk_size, remaining)
+                chunk = handle.read(size)
+                if not chunk:
+                    break
+                if remaining is not None:
+                    remaining -= len(chunk)
                 yield chunk
+
+    def iter_file_range(self, file_id: str, start: int, stop: int) -> tuple[_FileRecord, Iterator[bytes]]:
+        """结果包的一段字节，供 Range 请求用。"""
+        rec = self._require_result_downloadable(file_id)
+        if not self._blob_abs(rec.sha256sum).is_file():
+            raise FileNotFoundError(rec.sha256sum)
+        return rec, self.iter_blob(rec.sha256sum, start=start, stop=stop)
 
     def read_file_data(self, file_id: str) -> bytes:
         return self.read_blob(self._require_result_downloadable(file_id).sha256sum)
@@ -1753,16 +1776,40 @@ async def get_file(
     tags=["Files"],
 )
 async def get_file_content(
+    request: Request,
     file_id: str = Path(description="File ID"),
     store: FileStore = Depends(_get_store),
 ) -> Response:
-    """Download parse-output content."""
+    """Download parse-output content, honouring a single-range Range request."""
+    total = store.get_file(file_id).bytes
+    requested = _parse_byte_range(request.headers.get("range"), total)
+    if isinstance(requested, tuple) and requested[0] == "unsatisfiable":
+        return Response(status_code=416, headers={"Content-Range": f"bytes */{total}"})
+    if isinstance(requested, tuple):
+        start, stop = requested
+        rec, chunks = store.iter_file_range(file_id, start, stop)
+        # 206 只带这一段；Content-Range 是客户端续传与校验的唯一依据。
+        return StreamingResponse(
+            chunks,
+            status_code=206,
+            media_type=_download_media_type(rec.filename),
+            headers={
+                "Content-Disposition": _content_disposition(rec.filename),
+                "Content-Range": f"bytes {start}-{stop}/{total}",
+                "Content-Length": str(stop - start + 1),
+                "Accept-Ranges": "bytes",
+            },
+        )
     rec, chunks = store.iter_file_data(file_id)
     # 流式返回：状态轮询与下载都不该把整份结果复制进内存，产物可以是几百 MB 的结果包。
     return StreamingResponse(
         chunks,
         media_type=_download_media_type(rec.filename),
-        headers={"Content-Disposition": _content_disposition(rec.filename), "Content-Length": str(rec.bytes)},
+        headers={
+            "Content-Disposition": _content_disposition(rec.filename),
+            "Content-Length": str(rec.bytes),
+            "Accept-Ranges": "bytes",
+        },
     )
 
 
@@ -1791,6 +1838,35 @@ def _content_disposition(filename: str) -> str:
         escaped = filename.replace("\\", "\\\\").replace('"', '\\"')
         return f'attachment; filename="{escaped}"'
     return f"attachment; filename*=UTF-8''{quote(filename)}"
+
+
+def _parse_byte_range(header: str | None, total: int) -> tuple[int, int] | tuple[str, None] | None:
+    """解析单段 `bytes=a-b`。
+
+    只支持一段——结果包的续传与断点重下都是单段场景，多段要换 multipart/byteranges，
+    那不是这个入口该长的样子。无法满足（越界、语法错）返回哨兵，由调用方发 416。
+    """
+    if not header or not header.startswith("bytes="):
+        return None
+    spec = header[len("bytes=") :].strip()
+    if "," in spec or "-" not in spec:
+        return None
+    first, _, last = spec.partition("-")
+    try:
+        if not first:
+            # 后缀形式 `bytes=-N`：末尾 N 个字节。
+            length = int(last)
+            if length <= 0 or total == 0:
+                return "unsatisfiable", None
+            start, stop = max(total - length, 0), total - 1
+        else:
+            start = int(first)
+            stop = total - 1 if not last else min(int(last), total - 1)
+    except ValueError:
+        return None
+    if start >= total or start > stop:
+        return "unsatisfiable", None
+    return start, stop
 
 
 def _download_media_type(filename: str) -> str:
