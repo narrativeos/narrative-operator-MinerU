@@ -66,9 +66,13 @@ Tasks 面按实际输出构造声明 `task_output_formats`、`parse.tier` 报告
 按 surface 选择错误体形状、下载 MIME 与 `Content-Disposition` 对齐并支持单段 Range/206/416、
 monitor 只读快照与 TTL 复用、vLLM flashinfer JIT 环境修正、版本标签 `+narrative`。
 
-## D-14 开工前测量：doclib 的 queue / execution 拆分只差接线
+## D-14：doclib 的 queue / execution 拆分只差接线（S1 已落地）
 
-把 conftest 里 doclib 那组 8 个文件临时解禁跑一遍：**45 passed / 33 failing**。
+> 本节先记录开工前测量，再记录 S1 实际改了什么。**入口与那 8 个模块已经全绿**，
+> 剩下的是 legacy `ParseService` 的去留与 `mineru/queue` 的定位。
+
+把 conftest 里 doclib 那组 8 个文件临时解禁跑一遍：**46 passed / 32 failing**
+（上一版记的是 45/33，同一批测试的另一轮，差一条是参数化分布，不影响聚类）。
 
 失败聚类几乎全是**签名漂移**，不是语义分歧：
 
@@ -79,7 +83,7 @@ monitor 只读快照与 TTL 复用、vLLM flashinfer JIT 环境修正、版本�
 | 3 | `_setup_logging` / `_resolve_log_level` 不认 `global_level` | `app.py:659,664` |
 | 2 | `ParseWorkerPool.__init__() got multiple values for argument 'num_workers'` | `app.py:181` |
 
-**顺手查出一个真实缺陷**：doclib server 的入口在树里就是坏的，不是"测试没跟上"。
+**顺手查出一个真实缺陷**（S1 已修）：doclib server 的入口在树里就是坏的，不是"测试没跟上"。
 
 ```
 app.create_app()  → NameError: name 'config' is not defined
@@ -91,27 +95,65 @@ app.main()        → NameError: name 'config' is not defined
 盖住了：能被它抓到的测试正好全在跳过表里。
 
 拆分本身其实**已经做完**：`parse_queue_svc.py`（455 行）、`parse_execution_svc.py`（599 行）都在树里，
-`ParseWorkerPool` 的测试也已经按 `(queue_svc, execution_svc, num_workers=…)` 调用。缺的是接线：
+`ParseWorkerPool` 的测试也已经按 `(queue_svc, execution_svc, num_workers=…)` 调用。当时缺的是接线
+（下面这份清单就是 S1 收的内容）：
 
 - `create_app` / `main`：换成 `load_doclib_server_config()`，构造 `DoclibServer(state, config=…, health=…)`；
 - `_setup_logging` / `_resolve_log_level` 增加 `global_level`，语义是**显式的 `doclib.log.level` 优先**，
   其次进程级 global，再默认；
 - `app.py:181` 的 `ParseWorkerPool(state.parse_svc, …)` 改成传两个 svc；`parse_svc` 目前仍自己持有
   `QueueStore`（`parse_svc.py:41,275` 等 6 处），这部分是真正要搬的；
-- **5 处 `get_health()` 调用的是已经不存在的符号**（`app.py:57,227`、`parse_svc.py:1247,1269` 等）。
-  `background/parse_server_health.py` 里没有 `get_health`，也没有模块级单例——健康状态已经改成
-  **每个应用持有一个 `ParseServerHealth`**（见 `parse_server_state.py` 的类说明）。实测：
+- **6 处 `get_health()` 调用的是已经不存在的符号**（`app.py:57,227`、`parse_svc.py:1247,1269`，
+  另有模块级 helper 里的 `:1585,1617`）。`background/parse_server_health.py` 里没有 `get_health`，
+  也没有模块级单例——健康状态已经改成**每个应用持有一个 `ParseServerHealth`**（见
+  `parse_server_state.py` 的类说明）。实测：
 
       from mineru.doclib.background.parse_server_health import get_health
       → ImportError: cannot import name 'get_health'
 
   其中一处就在 `create_app` 的 `startup()` 里，也就是说 **doclib server 连启动都会 ImportError**；
-  另外两处在 doclib 解析路径的探测分支上。这些调用点是旧「模块单例」设计的残留，属于 D-14
-  要一并收的接线活，不是新 bug。
-- `mineru/queue` 退化为可选后端。
+  其余在 doclib 解析路径的探测分支上。这些调用点是旧「模块单例」设计的残留，属于 D-14
+  要一并收的接线活，不是新 bug。S1 之后 `app.py` 里的 2 处已清零，剩下 4 处全在 legacy
+  `ParseService` 里（S2 的内容就是决定这个类的去留，而不是再给它加别名）。
 
-切片顺序按代价来：S1 入口与日志签名（小，能一次解掉 29 条并修掉 NameError）→ S2 pool 与
-`parse_svc` 的队列所有权（大）→ S3 抬 `mineru/queue` 为可选。S1 之后剩下的就该只是 S2 的量。
+### S1 落地记录
+
+改动集中在 `mineru/doclib/app.py`，外加 `ParseWorkerPool` 的构造签名和执行服务的一个公开兜底口：
+
+- `create_app(cfg)`：`cfg` 省略时走 `load_doclib_server_config()`（在配置锁内生成或复用本机凭证），
+  显式传入时**只做深拷贝**，不再读进程默认配置——两个应用因此互不干扰，快照也不受调用方
+  后续修改影响；
+- `DoclibServer(state, config=…, health=…, title=…)`：健康对象每应用一个，`startup`、`shutdown`
+  与健康探测服务共用同一个；
+- `main()` → `_run_server(cfg)`；启动日志里的级别来源改为「显式 `doclib.log.level` 优先，其次进程级
+  `log.level`」，不再比较 `cfg is config`（那个模块级 `config` 已不存在）。`_startup_config()` 里有一处
+  `isinstance(loaded, LoadedConfig)` 收敛：真实入口返回 `LoadedConfig`，上游测试替身直接返回
+  `Config`——保留替身形状，不改上游测试文件；
+- `_setup_logging` / `_resolve_log_level` 增加 `global_level`；
+- `startup()` 组装 `IngestService` + `ParseQueueService` + `ParseExecutionService`（平级，共用同一个
+  `health` 与同一个 `ingest_svc`），`WatchLoop` / `IngestWorkerPool` / `ScanService` 接 `ingest_svc`，
+  `ParseWorkerPool` 按 `(queue_svc, execution_svc, *, num_workers=…)` 构造；执行服务补一个公开
+  `fail_task` 作为工作池兜底入口，工作池不再碰私有方法；
+- 重启恢复不再经过 `QueueStore`：`parsing` 行就地 `failed(server_restarted)`（`COALESCE` 保留已有
+  错误码），`pending` 行保持 pending，不自动续跑；
+- 退出顺序改成「先取消后台任务，再停本应用的托管进程与组件」：在途探测若在组件收尾之间
+  返回，会按「托管进程不见了」重新拉起，这正是 `test_doclib_lifespan` 那条要守的窗口。单个
+  组件 `stop` 失败不再跳过后续资源，收尾整体 shield 到跑完再传播取消。
+
+**验收**：那 8 个模块整组解禁后 **78 passed**（比原估的 29 条多，因为入口一通，路由依赖的
+队列/执行服务也就通了），conftest 里 doclib 那组 skip 条目已删除；全量 **4459 passed / 829 skipped**
+（含为入口新增的 3 条 `test_doclib_entry_wiring`）。
+真实入口也跑通了：`python -m mineru.doclib.app` 起服务、`flash` 解析由工作池从 `parses` 表取走
+并完成，退出干净。注意 `mineru server start`（`mineru/cli/commands/server.py:247`）拉的就是
+这个入口 —— 在 S1 之前它必然启动失败，只是没有测试经过那条 CLI 路径。
+
+### 剩下的 S2 / S3
+
+- **S2**：legacy `ParseService`（`mineru/doclib/services/parse_svc.py`）自持 `QueueStore` 的 6 处，以及它
+  内部剩下的 4 处 `get_health()`。S1 之后生产代码不再引用它，只有
+  `tests/unittest/test_doclib_queue_integration.py` 还在构造它——S2 要决定它的去留。
+- **S3**：`mineru/queue` 退化为可选后端（doclib server 已经不再向它提交 `parse` 任务，见
+  [队列规范](queue.md)）。
 
 ## office 用例偶发失败：追捕记录（未定位）
 

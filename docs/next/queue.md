@@ -92,6 +92,14 @@
 
 ### doclib（`mineru/doclib/services/parse_svc.py`）
 
+> **D-14 S1 之后的现状**：doclib server 已经不再向共享队列提交或领取 `parse` 任务。服务入口
+> 组装的是平级的 `ParseQueueService` + `ParseExecutionService`，**`parses` 表就是队列**
+> （`acquire_task` 直接对它做优先级抢占与锁超时重取）。下面这组队列镜像行为属于 legacy
+> `ParseService`：它仍在树里、仍被 `tests/unittest/test_doclib_queue_integration.py` 覆盖，但已不被
+> 生产代码引用。已入队的历史 `parse` 任务不会被任何 doclib 消费者领取；是否退役 legacy
+> `ParseService` 与把 `mineru/queue` 抬为可选后端，分别是 D-14 的 S2 / S3（见
+> [upstream-behavior-review](upstream-behavior-review.md) 的 D-14 一节）。
+
 - `parses` 表保留领域列（sha256/tier/page_range/privacy/via/…），**生命周期完全委托队列**；两表通过派生任务 id `parse_<parses.id>` 1:1 镜像，不新增 join 表，也不新增 `parses` 列。
 - `request_parse` / 入库 → `queue.submit("parse", …, task_id="parse_<id>")`；队列满时行标 `failed(queue_full)`。
 - `acquire_task` = `reclaim_stale()` + `claim(owner, "parse")` + 镜像 UPDATE。
@@ -115,7 +123,7 @@
 ```bash
 mineru-kit queue status              # 深度、按状态统计、pending/running 明细
 mineru-kit queue status --json      # 机器可读
-mineru-kit queue status --type parse  # 只看 doclib 解析任务
+mineru-kit queue status --type parse  # 只看 doclib 的存量解析任务（D-14 S1 后不再新增）
 mineru-kit queue cancel <task-id>   # 取消 pending/running 任务
 ```
 
