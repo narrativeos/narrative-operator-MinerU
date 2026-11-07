@@ -32,7 +32,7 @@
 | D-13 | D1 收口：api-server 采用 Tasks 内核、jobs 作为长期只读投影（含能力公告选路与页级进度上收到 TaskStore）、Router 契约对齐 | 方案见 ADR-0041（D1-a 已定：jobs 轮询长期保留；D1-b：与 D-14 分开；D1-c：monitor 路由已抽出 `mineru/parser/monitor_routes.py`）；验收是逐个删除 `tests/unittest/conftest.py` 里 D1 的 skip／ignore 条目并全绿，外加 jobs↔tasks 进度一致性测试；P0 契约基线已完成（`tests/unittest/test_api_jobs_contract_snapshot.py` + ADR-0041 的差异表）；P1 接缝已定位（唯一断点是 `task_backend` → `api_server.ExecutionStore`，6 个符号，见 `tests/unittest/test_tasks_kernel_seam.py`），切片 1 已在分支 `d1-p1-tasks-kernel` 做过一轮实验（内核 609 行进树、import 打通，但 FileStore 还缺 13 个方法，不可运行，未进 master）；清单与落地结果见 ADR-0041。**P1 已翻转完成**（F1：jobs 路由切到 Tasks 内核，`JobStore`／`_run_job` 退役，跨重启记录＋429 准入＋`queued_ahead` 由 `mineru/tasks/journal.py` 保住，分支 `d1-p1-tasks-kernel` 全量 4234 passed）；下一步 P2（Router 把 jobs 建任务翻译成 `POST /v1/tasks`，客户端 `--remote-url` 复活）与 P3（`/v1/health.features`、`/v1/tiers` 补分档能力字段） |
 | D-14 | D2 收口：doclib 切到 `parse_queue_svc` + `parse_execution_svc`，`mineru/queue` 退化为可选后端 | 已定与 D-13 分开一轮（ADR-0041 D1-b）；验收删 doclib 那组 skip 条目 |
 | D-15 | D3 收口：webui／gradio 采用上游 `mineru.cli.gradio_app` 结构，并复核 gradio JS 的 observer 自观察是否真在浏览器里循环 | 待设计；保留平台标记的 `mlx-vlm`（ADR-0038）；验收删 `test_kit_gradio*` 条目 |
-| D-16 | DocVortex 发版后的补丁维护：rebase `block_id` 到新 tag、复核 epub 指纹剔除、抬 git pin | 流程见 ADR-0039 D6；每次先跑 DocVortex 套件（基线 7801 passed），再跑 MinerU 套件 |
+| D-16 | DocVortex 发版后的补丁维护：rebase `block_id` 到新 tag、复核 epub 指纹剔除、抬 git pin | 流程见 ADR-0039 D6；每次先跑 `scripts/ci/check_docvortex_patch.py`（pin 与两处锚点的机器体检），再跑 DocVortex 套件（基线 7801 passed）、MinerU 套件 |
 
 ## 证据与历史背景
 
