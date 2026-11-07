@@ -282,6 +282,15 @@ def _queue_status_to_task_status(status: str) -> str:
     return "failed"
 
 
+def default_job_db_path() -> Path:
+    """jobs 镜像库的默认位置，与共享队列同源：`$MINERU_QUEUE_DB` / `$MINERU_HOME` / `~/.mineru/queue.db`。
+
+    服务入口与 CLI 都从这里取默认路径，而不是自己去导 `mineru.queue`：jobs 侧因此只有
+    journal 这一处引用共享队列，要换后端或抬成可选后端只需改这一个模块。
+    """
+    return default_queue_db_path()
+
+
 def _iso_from_ms(value: int | None) -> str | None:
     if not value:
         return None
@@ -299,5 +308,6 @@ __all__ = [
     "TERMINAL_TASK_STATUSES",
     "QueueFullError",
     "TaskJournal",
+    "default_job_db_path",
     "record_payload",
 ]

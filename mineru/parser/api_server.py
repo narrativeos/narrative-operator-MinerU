@@ -52,9 +52,8 @@ from ..filetypes import (
 )
 from ..model.ocr.language import PUBLIC_OCR_LANGUAGES, validate_public_ocr_lang
 from ..model.runtime.lifecycle import models_warm, unload_idle_models
-from ..queue import QueueFullError, default_queue_db_path
 from ..tasks.http import build_task_router
-from ..tasks.journal import TaskJournal
+from ..tasks.journal import QueueFullError, TaskJournal, default_job_db_path
 from ..tasks.service import TaskRecord, TaskStore
 from ..types import (
     SERVER_TIERS,
@@ -2892,7 +2891,7 @@ def main(
             preload_models=preload_models,
             model_idle_ttl_s=model_idle_ttl,
             vlm_config=vlm_settings,
-            job_db_path=job_db_path or str(default_queue_db_path()),
+            job_db_path=job_db_path or str(default_job_db_path()),
         )
     except ParseServerStartupError as exc:
         if control_watcher is not None:

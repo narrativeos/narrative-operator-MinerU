@@ -4,7 +4,7 @@ import click
 import typer
 
 from ...parser import api_server as parser_api_server
-from ...queue import default_queue_db_path
+from ...tasks.journal import default_job_db_path
 from ...utils.i18n import t
 from ...utils.logger import configure_global_log_level
 from ...utils.stdio import configure_standard_streams
@@ -98,7 +98,7 @@ def api_server_cmd(
                 *(["--model-idle-ttl", str(model_idle_ttl)] if model_idle_ttl is not None else []),
                 *(["--api-key", api_key] if api_key else []),
                 "--job-db-path",
-                job_db_path or str(default_queue_db_path()),
+                job_db_path or str(default_job_db_path()),
             ],
             prog_name="mineru-kit api-server",
             standalone_mode=False,
