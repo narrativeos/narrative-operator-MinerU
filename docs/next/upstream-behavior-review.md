@@ -66,6 +66,23 @@ Tasks 面按实际输出构造声明 `task_output_formats`、`parse.tier` 报告
 按 surface 选择错误体形状、下载 MIME 与 `Content-Disposition` 对齐并支持单段 Range/206/416、
 monitor 只读快照与 TTL 复用、vLLM flashinfer JIT 环境修正、版本标签 `+narrative`。
 
+## Router 默认不认证，是上游设计还是 fork 漏改
+
+真实服务 smoke 里 `GET /v1/usage` 经 Router 直接返回 200，查下来**不是 fork 的漏改，是上游
+设计**，两边代码在这条路上完全同源：
+
+- `kit/router/cli.py`、`admin.py`、`proxy.py`、`tasks.py` 相对上游**零差异**；
+- `kit/router/app.py` 相对上游只有 **+2 行注释**（source 词表聚合那条），没有删除或改动任何
+  认证代码；
+- 认证中间件只在配了 key 时安装（fork `app.py:404`，上游同一处同一条件），开关是
+  `--admin-api-key` / `MINERU_ROUTER_ADMIN_API_KEY`；
+- 无论配没配，`_caller_scope()` 都从 Authorization 派生不可逆的调用方资源 scope。
+
+所以「Router 默认开放」不该被当成缺陷去改。真实部署里它是**内部组件**：要么放在 TLS 终止代理
+后面并显式给 `--admin-api-key`，要么只监听内网。要注意 router→worker 那一跳转发的是**客户端的**
+Authorization（`forwarded_headers` 只滤 hop-by-hop 与 proxy 头），所以真正干活的 worker 仍然被
+它自己的 key 守着——上一节修的正是这条链上的状态码透传。
+
 ## 已知未对齐项
 
 上游 Tasks 面测试当前 7 条失败：
