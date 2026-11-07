@@ -402,6 +402,10 @@ class ParseExecutionService:
         api_key = await _local_parse_server_api_key(self.config_svc)
         return local_url, api_key, "local"
 
+    async def fail_task(self, task_id: int, code: str, message: str) -> None:
+        """工作池的兜底入口：记录执行器自身错误处理之外的失败，并解除批次锁。"""
+        await self._fail_task(task_id, code, message)
+
     async def _fail_task(self, task_id: int, code: str, message: str) -> None:
         """记录执行失败并解除批次锁，保持原有错误码与消息。"""
         now = _now_ms()

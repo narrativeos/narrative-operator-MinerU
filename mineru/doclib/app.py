@@ -9,7 +9,7 @@ import os
 import socket
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from logging.handlers import RotatingFileHandler
 from typing import TYPE_CHECKING, Any, AsyncIterator, cast
@@ -19,13 +19,13 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from loguru import logger as loguru_logger
 
-from ..config import Config, LogConfig, _mineru_home, get_config, get_config_source
+from ..config import Config, LoadedConfig, LogConfig, _mineru_home, load_doclib_server_config
 from ..errors import MineruError, error_response, http_status_for
-from ..queue import RUNNING, default_queue_db_path
 from ..utils.logger import configure_global_log_level
 from ..utils.stdio import configure_standard_streams
 from .endpoint import EndpointTransport, read_endpoint_file, remove_endpoint_file, uds_available, write_endpoint_file
 from .instance_lock import DoclibLockUnavailable, build_doclib_home_owned_message, doclib_home_lock
+from .parse_server_state import ParseServerHealth
 from .server import DoclibServer
 from .types import PARSE_STATUS_FAILED, PARSE_STATUS_PARSING, SCAN_STATUS_FAILED, SCAN_STATUS_RUNNING
 
@@ -37,13 +37,32 @@ else:
 logger = logging.getLogger("mineru.doclib.app")
 
 
+def _startup_config() -> Config:
+    """入口配置：在配置锁内生成或复用本机凭证，并统一成一份配置快照。
+
+    `load_doclib_server_config()` 返回带来源记录的 LoadedConfig；测试与宿主替身可以
+    直接返回 Config，这里显式收敛成同一种形状，不在其它位置隐式兜底。
+    """
+    loaded: LoadedConfig | Config = load_doclib_server_config()
+    return loaded.config if isinstance(loaded, LoadedConfig) else loaded
+
+
 def create_app(cfg: Config | None = None) -> FastAPI:
-    """Create the new interface-backed FastAPI app."""
+    """Create the new interface-backed FastAPI app.
+
+    cfg 省略时走启动入口的配置装载（含本机凭证）；显式传入时只做深拷贝，不再读取
+    进程默认配置，因此宿主可以同时持有多个互不干扰的 Doclib 应用。
+    """
+    health = ParseServerHealth()
     if cfg is None:
-        cfg = config
-    _setup_logging(cfg.doclib.log)
+        cfg = _startup_config()
+    else:
+        cfg = cfg.model_copy(deep=True)
+    _setup_logging(cfg.doclib.log, global_level=cfg.log.level)
     state = AppState()
-    app = DoclibServer(state).app
+    state.config = cfg
+    state.health = health
+    app = DoclibServer(state, config=cfg, health=health).app
     app.title = "MinerU DocLib"
     app.version = "1.0.0"
     app.state.doclib_state = state
@@ -54,7 +73,6 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         from .background.ingest import IngestWorkerPool
         from .background.parse_server_health import (
             ParseServerHealthCheck,
-            get_health,
             get_managed_parse_server_tier,
             start_managed_parse_server,
         )
@@ -66,7 +84,9 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         from .core.fts import FTSManager
         from .services.cleanup_svc import CleanupService
         from .services.config_svc import ConfigService
-        from .services.parse_svc import ParseService
+        from .services.ingest_svc import IngestService
+        from .services.parse_execution_svc import ParseExecutionService
+        from .services.parse_queue_svc import ParseQueueService
         from .services.scan_svc import ScanService
         from .services.search_svc import SearchService
         from .telemetry import TelemetryService, TelemetryStore
@@ -86,19 +106,37 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         state.config_svc = ConfigService(state.db)
         state.telemetry_svc = TelemetryService(TelemetryStore(state.db))
         await state.telemetry_svc.initialize()
-        state.parse_svc = ParseService(
+        # 入库、队列与执行是平级依赖：同一个应用内的各个入口共用同一份入库服务，
+        # 健康状态也只有一个归属，不做模块级单例。
+        state.ingest_svc = IngestService(
+            state.db,
+            state.fts,
+            state.config_svc,
+            health=health,
+            telemetry_svc=state.telemetry_svc,
+        )
+        state.parse_queue_svc = ParseQueueService(
+            state.db,
+            state.fts,
+            data_dir,
+            ingest_svc=state.ingest_svc,
+            health=health,
+            latex_delimiters=cfg.render.latex_delimiters,
+            parse_lock_timeout_sec=cfg.doclib.parse_lock_timeout_sec,
+            telemetry_svc=state.telemetry_svc,
+        )
+        state.parse_execution_svc = ParseExecutionService(
             state.db,
             state.fts,
             state.config_svc,
             data_dir,
-            parse_lock_timeout_sec=cfg.doclib.parse_lock_timeout_sec,
+            health=health,
             telemetry_svc=state.telemetry_svc,
-            queue_db_path=default_queue_db_path(),
         )
         state.scan_svc = ScanService(
             state.db,
             state.config_svc,
-            state.parse_svc,
+            state.ingest_svc,
             scan_lock_timeout_sec=cfg.doclib.scan_lock_timeout_sec,
             telemetry_svc=state.telemetry_svc,
         )
@@ -106,28 +144,20 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         state.cleanup_svc = CleanupService(state.db, data_dir)
 
         await state.db.execute("UPDATE files SET locked_at = NULL WHERE locked_at IS NOT NULL")
-        # One-time: mirror pre-queue legacy pending parse rows into the shared queue.
-        await state.parse_svc.backfill_queue()
-        # Restart recovery: interrupted (parsing) parses fail; the queue task is
-        # the lifecycle authority, the parses row mirrors it.
-        parsing_rows = cast(
-            list[dict[str, object]],
-            await state.db.fetchall("SELECT * FROM parses WHERE status=?", (PARSE_STATUS_PARSING,)),
-        )
-        for row in parsing_rows:
-            task_id = f"parse_{row['id']}"
-            task = state.parse_svc.queue.get(task_id)
-            if task is not None and task.status == RUNNING:
-                state.parse_svc.queue.fail(
-                    task_id,
-                    error_code="server_restarted",
-                    error_msg="Server restarted while the parse was running",
-                )
-        await state.db.execute(
-            "UPDATE parses SET locked_at = NULL, status = ? WHERE status = ?",
-            (PARSE_STATUS_FAILED, PARSE_STATUS_PARSING),
-        )
+        # Restart recovery: a parse that was running when the server died fails with
+        # server_restarted. Pending rows stay pending; nothing is resumed automatically.
         now_ms = int(time.time() * 1000)
+        await state.db.execute(
+            "UPDATE parses SET locked_at = NULL, status = ?, error_code = COALESCE(error_code, ?), "
+            "error_msg = COALESCE(error_msg, ?), updated_at = ? WHERE status = ?",
+            (
+                PARSE_STATUS_FAILED,
+                "server_restarted",
+                "Server restarted while the parse was running.",
+                now_ms,
+                PARSE_STATUS_PARSING,
+            ),
+        )
         await state.db.execute(
             "UPDATE scans SET locked_at = NULL, status = ?, error_code = COALESCE(error_code, ?), "
             "error_msg = COALESCE(error_msg, ?), finished_at = COALESCE(finished_at, ?), updated_at = ? "
@@ -143,7 +173,6 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         )
 
         local_mode = (await state.config_svc.get("parse_server.local.mode")) or "disabled"
-        health = get_health()
         health.local_mode = local_mode
         if local_mode == "managed":
             managed_tier = await get_managed_parse_server_tier(state.config_svc)
@@ -168,17 +197,21 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         state.watch = WatchLoop(
             state.db,
             state.config_svc,
-            state.parse_svc,
+            state.ingest_svc,
             scan_interval_sec=cfg.doclib.scan_interval_sec,
             scan_svc=state.scan_svc,
         )
         state.scan_workers = ScanWorkerPool(state.scan_svc, num_workers=1)
         state.ingest_workers = IngestWorkerPool(
-            state.parse_svc,
+            state.ingest_svc,
             num_workers=cfg.doclib.ingest_workers,
             lock_timeout_sec=cfg.doclib.ingest_lock_timeout_sec,
         )
-        state.parse_workers = ParseWorkerPool(state.parse_svc, num_workers=cfg.doclib.parse_workers)
+        state.parse_workers = ParseWorkerPool(
+            state.parse_queue_svc,
+            state.parse_execution_svc,
+            num_workers=cfg.doclib.parse_workers,
+        )
         state.device_monitor = DeviceMonitor(
             state.db,
             state.config_svc,
@@ -188,6 +221,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         state.compaction = Compaction(state.db, interval_sec=cfg.doclib.compaction_interval_sec, data_dir=data_dir)
         state.health_check = ParseServerHealthCheck(
             state.config_svc,
+            health=health,
             interval_sec=cfg.doclib.parse_server_health_check_interval_sec,
             probe_timeout_sec=cfg.doclib.parse_server_probe_timeout_sec,
             startup_grace_sec=cfg.doclib.parse_server_startup_grace_sec,
@@ -221,22 +255,41 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         state.socket_path = os.path.expanduser(cfg.doclib.uds.path)
         state.tcp_enabled = cfg.doclib.resolved_tcp_enabled
         state.tcp_host = cfg.doclib.tcp.host
-        state.config = cfg
 
     async def shutdown() -> None:
-        from .background.parse_server_health import get_health, stop_managed_parse_server
+        """释放本应用拥有的全部资源；单个组件收尾失败不能跳过其它资源。"""
+        from .background.parse_server_health import stop_managed_parse_server
 
-        health = get_health()
-        if health.managed_proc:
-            stop_managed_parse_server(
-                health.managed_proc,
-                control=health.managed_control,
-                timeout_sec=cfg.doclib.parse_server_stop_timeout_sec,
-                reason="doclib shutdown",
-                startup_in_progress=health.local_starting,
-            )
-            health.managed_proc = None
-            health.managed_control = None
+        failures: list[BaseException] = []
+
+        async def _attempt(action: Callable[[], Awaitable[None]]) -> None:
+            try:
+                await action()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - 收尾阶段的错误逐个记录，首个最终抛出
+                failures.append(exc)
+
+        # 后台任务先停：在途探测若在组件收尾期间返回，会按「托管进程不见了」重新拉起。
+        await _attempt(lambda: _cancel_background_tasks(state))
+
+        health = state.health
+        if health is not None and health.managed_proc is not None:
+            managed_proc = health.managed_proc
+            managed_control = health.managed_control
+
+            def stop_managed() -> None:
+                stop_managed_parse_server(
+                    managed_proc,
+                    control=managed_control,
+                    timeout_sec=cfg.doclib.parse_server_stop_timeout_sec,
+                    reason="doclib shutdown",
+                    startup_in_progress=health.local_starting,
+                )
+                health.managed_proc = None
+                health.managed_control = None
+
+            _record_failure(failures, stop_managed)
 
         for comp in [
             "watch",
@@ -248,25 +301,38 @@ def create_app(cfg: Config | None = None) -> FastAPI:
             "health_check",
             "telemetry_flush",
         ]:
-            c = getattr(state, comp, None)
-            if c and hasattr(c, "stop"):
-                await c.stop()
-
-        await _cancel_background_tasks(state)
+            component = getattr(state, comp, None)
+            if component is not None and hasattr(component, "stop"):
+                await _attempt(component.stop)
 
         if state.db:
-            await state.db.close()
+            await _attempt(state.db.close)
+
+        if failures:
+            logger.error("Doclib shutdown reported %d error(s); first: %s", len(failures), failures[0])
+            raise failures[0]
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-        await startup()
+        primary: BaseException | None = None
         try:
+            await startup()
             yield
+        except BaseException as exc:  # noqa: BLE001 - 退出原因保留给调用方，收尾照常执行
+            primary = exc
+        try:
+            await _await_cleanup(shutdown_and_cleanup())
+        except BaseException as cleanup_error:  # noqa: BLE001
+            if primary is None:
+                primary = cleanup_error
+        if primary is not None:
+            raise primary
+
+    async def shutdown_and_cleanup() -> None:
+        try:
+            await shutdown()
         finally:
-            try:
-                await shutdown()
-            finally:
-                _run_discovery_cleanup(state)
+            _run_discovery_cleanup(state)
 
     app.router.lifespan_context = lifespan
 
@@ -315,7 +381,10 @@ class AppState:
         self.db: Any = None
         self.fts: Any = None
         self.config_svc: Any = None
-        self.parse_svc: Any = None
+        self.ingest_svc: Any = None
+        self.parse_queue_svc: Any = None
+        self.parse_execution_svc: Any = None
+        self.health: ParseServerHealth | None = None
         self.scan_svc: Any = None
         self.search_svc: Any = None
         self.cleanup_svc: Any = None
@@ -404,6 +473,30 @@ def _log_background_task_result(name: str, task: asyncio.Task[Any]) -> None:
         )
 
 
+def _record_failure(failures: list[BaseException], action: Callable[[], Any]) -> None:
+    """同步收尾动作的错误收集：记录失败不能中断后续资源释放。"""
+    try:
+        action()
+    except Exception as exc:  # noqa: BLE001 - 收尾阶段逐条记录，首个由调用方报出
+        failures.append(exc)
+
+
+async def _await_cleanup(cleanup: Awaitable[None]) -> None:
+    """收尾不因外部取消而丢下资源：反复 shield 直到清理跑完，再把取消报错向上传播。"""
+    task = asyncio.ensure_future(cleanup)
+    cancelled = False
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            cancelled = True
+    error = None if task.cancelled() else task.exception()
+    if error is not None:
+        raise error
+    if cancelled:
+        raise asyncio.CancelledError
+
+
 async def _cancel_background_tasks(state: AppState) -> None:
     tasks = list(state.background_tasks)
     for task in tasks:
@@ -463,9 +556,10 @@ def main() -> None:
     """Entry point: python -m mineru.doclib.app"""
     configure_standard_streams()
     configure_global_log_level()
+    cfg = _startup_config()
     try:
         with doclib_home_lock():
-            _run_server(config)
+            _run_server(cfg)
     except DoclibLockUnavailable:
         raise SystemExit(build_doclib_home_owned_message()) from None
 
@@ -487,13 +581,8 @@ def _run_server(cfg: Config) -> None:
 
     app = create_app(cfg)
     server_id = app.state.doclib_state.server_id
-    log_source = (
-        get_config_source("doclib.log.level")
-        if cfg is config and cfg.doclib.log.level is not None
-        else get_config_source("log.level")
-        if cfg is config
-        else "provided"
-    )
+    # 级别来源只取决于本应用配置快照：显式的 doclib.log.level 优先，其次进程级 log.level。
+    log_source = "doclib.log.level" if cfg.doclib.log.level is not None else "log.level"
     logger.info(
         "Doclib logging configured level=%s source=%s path=%s",
         logging.getLevelName(_resolve_log_level(cfg.doclib.log)),
@@ -656,13 +745,14 @@ def _remove_owned_uds_path(uds_path: str, expected_identity: tuple[int, int]) ->
     logger.debug("Removed owned doclib UDS path=%s identity=%s", uds_path, expected_identity)
 
 
-def _resolve_log_level(log_cfg: LogConfig) -> int:
-    level = log_cfg.level or get_config().log.level
-    return getattr(logging, level.upper(), logging.INFO)
+def _resolve_log_level(log_cfg: LogConfig, *, global_level: str | None = None) -> int:
+    """显式的 doclib.log.level 优先，其次当前应用的进程级 global，最后回退 INFO。"""
+    level = log_cfg.level or global_level
+    return getattr(logging, level.upper(), logging.INFO) if level else logging.INFO
 
 
-def _setup_logging(log_cfg: LogConfig) -> None:
-    level = _resolve_log_level(log_cfg)
+def _setup_logging(log_cfg: LogConfig, *, global_level: str | None = None) -> None:
+    level = _resolve_log_level(log_cfg, global_level=global_level)
     log_path = os.path.expanduser(log_cfg.resolved_app_path)
     access_log_path = os.path.expanduser(log_cfg.resolved_access_path)
     _ensure_log_dir(log_path)

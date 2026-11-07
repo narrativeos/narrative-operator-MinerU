@@ -4,15 +4,21 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from typing import TYPE_CHECKING
 
-from ..services.parse_svc import ParseService
+if TYPE_CHECKING:
+    from ..services.parse_execution_svc import ParseExecutionService
+    from ..services.parse_queue_svc import ParseQueueService
 
 logger = logging.getLogger("mineru.parse_worker")
 
 
 class ParseWorkerPool:
-    def __init__(self, parse_svc: ParseService, num_workers: int = 2) -> None:
-        self.parse_svc = parse_svc
+    """抢占队列服务登记的任务，交给独立的执行服务，不自己拥有队列存储。"""
+
+    def __init__(self, queue_svc: ParseQueueService, execution_svc: ParseExecutionService, *, num_workers: int = 2) -> None:
+        self.queue_svc = queue_svc
+        self.execution_svc = execution_svc
         self.num_workers = num_workers
         self.running = False
         self._tasks: list[asyncio.Task] = []
@@ -32,11 +38,11 @@ class ParseWorkerPool:
 
         while self.running:
             try:
-                task = await self.parse_svc.acquire_task()
+                task = await self.queue_svc.acquire_task()
                 if task is None:
                     no_task_count += 1
                     if no_task_count == 1 or no_task_count % 20 == 0:
-                        q = await self.parse_svc.get_queue_length()
+                        q = await self.queue_svc.get_queue_length()
                         logger.debug(f"Parse worker {worker_id}: queue={q}")
                     await asyncio.sleep(0.5)
                     continue
@@ -53,7 +59,7 @@ class ParseWorkerPool:
 
             no_task_count = 0
             try:
-                success = await self.parse_svc.process_doc(task)
+                success = await self.execution_svc.process_doc(task)
                 if success:
                     processed += 1
                     if processed % 50 == 0:
@@ -69,7 +75,7 @@ class ParseWorkerPool:
                     exc_info=(type(exc), exc, exc.__traceback__),
                 )
                 try:
-                    await self.parse_svc.fail_task(task["id"], "parse_failed", str(exc)[:500])
+                    await self.execution_svc.fail_task(task["id"], "parse_failed", str(exc)[:500])
                 except Exception:
                     pass
 

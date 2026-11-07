@@ -1,4 +1,11 @@
-"""Parse service: file ingestion, parse request/acquire/process."""
+"""Parse service: file ingestion, parse request/acquire/process.
+
+遗留的复合型解析服务：同时拥有入库、队列与执行，并把任务镜像进共享队列。
+Doclib 服务入口已改组平级的 `IngestService` / `ParseQueueService` /
+`ParseExecutionService`（D-14 S1），本模块现在只被
+`tests/unittest/test_doclib_queue_integration.py` 构造；它的去留属于 D-14 S2，
+不要再为它加回隐式默认值。
+"""
 
 from __future__ import annotations
 
