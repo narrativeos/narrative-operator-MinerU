@@ -332,6 +332,16 @@ D1 不动 doclib。状态机与队列归属分两轮改，否则回归面翻倍�
    立场（要么给出与上游同形的静态 `_tiers_for_server_tiers`，要么声明这些用例属于 fork 不采
    纳的范围），不应继纭挂在一条笼统的延后理由里。
 
+### 1d 公共文件对象的名称键跟上游（已做）
+
+jobs 面原本把文件对象的名称键叫 `filename`，上游叫 `file_name`。按「跟上游、别攒差异」的方向改名：
+公共文件对象只有 `file_name` 一个名称键，不设别名。上传对象仍是 `filename`（上游也一样）。
+内部 `_FileRecord.filename` 不改——那是实现细节，不是契约。
+
+代价按位置结算，不铺开兼容层：契约快照的 `FILE_KEYS` 改名；`doclib.services.search_svc`
+两处读取容错（已持久化的历史缓存里是 `filename`，新写入是 `file_name`，这里必须两头认）。
+上游 Tasks 测试里 4 条 `KeyError: 'file_name'` 随之消失。
+
 ## 待决问题
 
 ### D1-d 翻转会让 jobs 丢掉三项 fork 现有保证（已定：选项 B，见 `mineru/tasks/journal.py`）

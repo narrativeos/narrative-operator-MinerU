@@ -102,8 +102,9 @@ UPLOAD_KEYS: frozenset[str] = frozenset(
         "file",
     }
 )
+# 名称键跟上游：公共文件对象用 file_name（上传对象仍是 filename，上游也一样）。
 FILE_KEYS: frozenset[str] = frozenset(
-    {"id", "object", "bytes", "created_at", "expires_at", "filename", "purpose", "sha256sum"}
+    {"id", "object", "bytes", "created_at", "expires_at", "file_name", "purpose", "sha256sum"}
 )
 ERROR_ENVELOPE_KEYS: frozenset[str] = frozenset({"type", "code", "message", "param"})
 MONITOR_STATE_KEYS: frozenset[str] = frozenset(

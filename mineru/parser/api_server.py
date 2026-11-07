@@ -429,7 +429,9 @@ class FileObjectModel(BaseModel):
     bytes: int
     created_at: int
     expires_at: int | None = None
-    filename: str
+    # 上游用 file_name；fork 曾经用 filename。跟上游走：公共文件对象的名称键只有一个来源，
+    # 内部记录字段保持不动（那是实现细节，不是契约）。
+    file_name: str
     purpose: FilePurpose
     sha256sum: str | None = None
 
@@ -981,7 +983,7 @@ class FileStore:
             bytes=rec.bytes,
             created_at=rec.created_at,
             expires_at=rec.expires_at,
-            filename=rec.filename,
+            file_name=rec.filename,
             purpose=rec.purpose,
             sha256sum=rec.sha256sum,
         )

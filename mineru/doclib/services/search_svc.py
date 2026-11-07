@@ -100,7 +100,7 @@ class SearchService:
                     "files": [
                         {
                             "path": file["path"],
-                            "filename": file["filename"],
+                            "filename": file.get("file_name") or file.get("filename", ""),
                             "ext": file["ext"],
                             "status": file["status"],
                         }
@@ -162,7 +162,7 @@ class SearchService:
                     {
                         "sha256": file.get("sha256", ""),
                         "title": file.get("title"),
-                        "filename": file["filename"],
+                        "filename": file.get("file_name") or file.get("filename", ""),
                         "ext": file.get("ext", ""),
                         "size_bytes": file.get("size_bytes", 0),
                         "page_count": file.get("page_count"),
