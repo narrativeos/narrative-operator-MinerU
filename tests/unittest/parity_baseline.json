@@ -1,15 +1,13 @@
 {
   "failed": [
-    "test_task_api::test_files_metadata_and_attachment_keep_logical_names[api]",
     "test_task_api::test_manifest_uploads_and_zip_only_status[api-False]",
     "test_task_api::test_manifest_uploads_and_zip_only_status[api-True]",
     "test_task_api::test_removed_lists_preserve_task_creation_query_and_cancel[api]",
     "test_task_api::test_tasks_only_routes_and_health[api]",
     "test_task_http::test_hash_preflight_sends_only_missing_file_bytes[router]",
-    "test_task_http::test_pdf_without_file_id_keeps_metadata_and_cached_results[api]",
     "test_task_http::test_router_keeps_tls_proxy_headers_on_the_public_hop_only",
     "test_task_split_responses::test_openapi_separates_operation_schemas[api]",
     "test_task_split_responses::test_split_responses_keep_ids_and_cancellation_results[api]"
   ],
-  "passed": 318
+  "passed": 320
 }

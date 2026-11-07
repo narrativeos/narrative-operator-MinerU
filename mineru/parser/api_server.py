@@ -1003,8 +1003,11 @@ class FileStore:
         return FileObjectModel(
             id=rec.id,
             bytes=rec.bytes,
-            created_at=rec.created_at,
-            expires_at=rec.expires_at,
+            # 公共契约是整数 epoch 秒，而存储侧几处时间戳**故意**留了亚秒精度（租约与
+            # 清理顺序要靠它）。所以在出口取整，而不是把内部精度削掉。
+            #  strict 模型不接受 float→int，之前这条路径直接抛 ValidationError（500）。
+            created_at=int(rec.created_at),
+            expires_at=None if rec.expires_at is None else int(rec.expires_at),
             file_name=rec.filename,
             purpose=rec.purpose,
             sha256sum=rec.sha256sum,
