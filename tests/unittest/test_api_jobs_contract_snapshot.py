@@ -414,7 +414,8 @@ def test_health_usage_and_tiers_shape(tmp_path: Path) -> None:
         health = client.get("/v1/health").json()
         assert set(health) == {"status", "version", "features"}
         assert health["status"] == "ok"
-        assert set(health["features"]) == {"webhook", "output_formats", "sources"}
+        # P3：fork 同时声明 Tasks 面能力（Router 用它做能力匹配）与 jobs 面词表。
+        assert set(health["features"]) == {"webhook", "output_formats", "sources", "task_output_formats", "task_sources"}
         # P3 依据：能力广告里目前没有 tiers/task_output_formats，客户端无法协商档位。
         assert "tiers" not in health["features"]
 

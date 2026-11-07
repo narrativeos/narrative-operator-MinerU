@@ -30,6 +30,8 @@ from pathlib import Path
 from typing import Any, Literal, cast
 from urllib.parse import unquote, urlparse, urljoin
 
+from ..utils.service_url import normalize_service_url
+
 import httpx
 from docvortex.assets import validate_image_sidecar_path
 from pydantic import ValidationError
@@ -135,7 +137,8 @@ class MinerUApiParser(DocumentParser):
         """只保存显式配置，不在构造时联网或读取文件。"""
         if ocr_mode is not None and ocr_mode not in ("auto", "txt", "ocr"):
             raise ValueError(f"Unsupported OCR mode '{ocr_mode}'")
-        self._base_url = (api_url or os.environ.get("MINERU_API_URL") or self.DEFAULT_API_URL).rstrip("/")
+        # 允许误贴成 .../v1：客户端一律按源地址拼 /v1/*。
+        self._base_url = normalize_service_url(api_url or os.environ.get("MINERU_API_URL") or self.DEFAULT_API_URL)
         self._api_key = (api_key if api_key is not None else os.environ.get("MINERU_API_KEY")) or None
         self._trust_env = should_trust_env_for_url(self._base_url)
         self.tier = validate_tier(tier) if tier is not None else None

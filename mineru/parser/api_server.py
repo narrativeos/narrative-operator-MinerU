@@ -293,10 +293,29 @@ def _http_exception_error(exc: HTTPException) -> ErrorDetail:
 # ── Health ───────────────────────────────────────────────────────────
 
 
+def _task_output_formats_for_server() -> list[str]:
+    """Tasks 面的输出能力：由本服务实际提供的 jobs 槽位反推。
+
+    Router 用它做能力匹配（``required_task_outputs ⊆ worker.features``），缺失就等于
+    「这台 upstream 什么都不能出」，直接 503。``default`` 恒定可用（markdown 一直在槽位表里）。
+    """
+    formats: list[str] = ["default"]
+    for slot in _LOCAL_PARSE_OUTPUT_FORMATS:
+        fmt = jobs_projection.OUTPUT_SLOT_TO_TASK_FORMAT.get(slot)
+        if fmt is not None and fmt not in formats:
+            formats.append(fmt)
+    return sorted(formats)
+
+
 class HealthFeatures(BaseModel):
     model_config = _PYDANTIC_CONFIG
     webhook: bool = False
     output_formats: list[OutputFormat] = Field(default_factory=lambda: list(_LOCAL_PARSE_OUTPUT_FORMATS))
+    # fork 扩展：Tasks 面的能力声明，与 output_formats / sources 同源（ADR-0041 P3）。
+    # sources 是 jobs 词表（file_id / inline / url / local），Router 等 Tasks 面向的调用方
+    # 读 task_sources（upload / url）——上传通道自 F1 起真实存在，才敢这么声明。
+    task_output_formats: list[str] = Field(default_factory=_task_output_formats_for_server)
+    task_sources: list[str] = Field(default_factory=lambda: ["upload", "url"])
     sources: list[SourceType] = Field(default_factory=lambda: list(_BASE_PARSE_SOURCES))
 
 

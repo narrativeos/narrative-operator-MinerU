@@ -15,7 +15,6 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal, cast
-from urllib.parse import urlsplit
 
 import httpx
 from loguru import logger
@@ -25,6 +24,7 @@ from ...parser.process_control import ManagedProcessControl
 from ...types import SERVER_TIERS, TIERS, ServerTier, Tier
 from ...utils.stdio import utf8_subprocess_env
 from ...utils.retention import resolve_retention_seconds
+from ...utils.service_url import normalize_service_url
 
 DEFAULT_WORKER_REFRESH_INTERVAL_SECONDS = 2.0
 DEFAULT_WORKER_STARTUP_TIMEOUT_SECONDS = 300.0
@@ -32,26 +32,8 @@ DEFAULT_WORKER_SHUTDOWN_TIMEOUT_SECONDS = 10.0
 
 
 def normalize_base_url(url: str) -> str:
-    """统一校验并规范化 HTTP base URL，保留路径前缀且禁止凭证、查询和片段。"""
-    normalized = url.strip()
-    try:
-        parts = urlsplit(normalized)
-        parsed = httpx.URL(normalized)
-        valid = (
-            parsed.scheme in {"http", "https"}
-            and bool(parsed.host)
-            and parts.username is None
-            and parts.password is None
-            and "?" not in normalized
-            and "#" not in normalized
-            and not any(char.isspace() or ord(char) < 32 for char in normalized)
-            and "\\" not in normalized
-        )
-    except (ValueError, httpx.InvalidURL):
-        valid = False
-    if not valid:
-        raise ValueError("Upstream must be an HTTP(S) base URL without credentials, query, or fragment")
-    return str(parsed).rstrip("/")
+    """统一校验并规范化 HTTP base URL；允许误贴的 ``/v1`` 前缀（见 mineru.utils.service_url）。"""
+    return normalize_service_url(url)
 
 
 def _read_tier_metadata(payload: Any) -> dict[Tier, dict[str, Any]]:
@@ -655,7 +637,10 @@ class WorkerPool:
             worker
             for worker in self.healthy_workers()
             if (tier is None or tier in worker.tiers)
-            and (required_sources or set()).issubset(set(worker.features.get("sources") or []))
+            # 上游只声明 sources（Tasks 词表）；fork 额外声明 task_sources，两边都能匹配。
+            and (required_sources or set()).issubset(
+                set(worker.features.get("task_sources") or worker.features.get("sources") or [])
+            )
             and (required_task_outputs or set()).issubset(set(worker.features.get("task_output_formats") or []))
         ]
 
