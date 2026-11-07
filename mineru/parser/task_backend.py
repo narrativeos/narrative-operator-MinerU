@@ -79,6 +79,8 @@ class ApiTaskBackend:
                 try:
                     _validate_source_policy(
                         _UrlSource(url=item.url),
+                        allow_local_source=state.allow_local_source,
+                        max_inline_bytes=state.max_inline_bytes,
                         allow_http_source=state.allow_http_source,
                     )
                 except ValueError as exc:

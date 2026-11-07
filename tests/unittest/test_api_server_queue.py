@@ -1,122 +1,168 @@
-"""V1 解析任务 API 与共享任务队列的集成测试。"""
+"""V1 解析任务 API 与任务镜像（TaskJournal）的集成测试。
+
+ADR-0041 F1 之后 jobs 的状态只在 ``TaskStore``；本文件覆盖退役前由队列承担的三项对外
+保证：准入上限（429）、排队可见性（queued_ahead）、以及与其他队列任务类型（doclib 的
+``parse``）互不干扰。
+"""
 
 from __future__ import annotations
 
-import asyncio
+import base64
+import hashlib
 from pathlib import Path
 from typing import Any
 
 import pytest
-from starlette.datastructures import State
+from starlette.testclient import TestClient
 
-from mineru.parser import api_server
+import mineru.parser.api_server as api_server
+from mineru.parser import jobs_service
+from mineru.queue import QueueStore
+from mineru.tasks.contracts import TaskFileInput, UploadTaskOptions
+from mineru.tasks.journal import RESTART_ERROR_CODE, TaskJournal
+from mineru.tasks.service import TaskRecord
 
 
-def _request(tmp_path: Path, output_formats: list[str] | None = None) -> api_server.CreateJobRequest:
-    source = tmp_path / "demo.pdf"
-    source.write_bytes(b"%PDF-1.7\n")
-    return api_server.CreateJobRequest.model_validate(
-        {
-            "files": [{"source": {"type": "local", "path": str(source)}}],
-            "tier": "standard",
-            "output_formats": output_formats or ["middle_json"],
-        }
+def _record(task_id: str, *, status: str = "pending", tier: str = "flash") -> TaskRecord:
+    options = UploadTaskOptions.model_validate({"tier": tier, "output_formats": ["default"]})
+    record = TaskRecord(
+        id=task_id,
+        backend=None,
+        options=options,
+        inputs=[TaskFileInput(file_name=f"{task_id}.pdf", sha256sum=hashlib.sha256(task_id.encode()).hexdigest(), bytes=8)],
+        directory=Path("/tmp"),
+        expires_at=0,
+        file_states=[],
     )
+    record.status = status
+    return record
 
 
-def test_create_rejects_when_queue_full(tmp_path: Path) -> None:
-    """pending 队列达到 max_pending 后, create 返回 429 queue_full。"""
-    db = str(tmp_path / "queue.db")
-    store = api_server.JobStore(concurrency=1, db_path=db, max_pending=2)
-    file_store = api_server.FileStore(tmp_path / "files")
-    store.create(_request(tmp_path), file_store)
-    store.create(_request(tmp_path), file_store)
-    with pytest.raises(api_server.ApiServerError) as excinfo:
-        store.create(_request(tmp_path), file_store)
-    assert excinfo.value.status_code == 429
-    assert excinfo.value.error.code == "queue_full"
-    assert excinfo.value.error.type == "rate_limit_error"
+def _app(tmp_path: Path, **overrides: Any) -> object:
+    from unittest import mock
+
+    with mock.patch.object(api_server, "_preflight_tier_dependencies", lambda *a, **k: None):
+        return api_server.create_app(
+            upload_dir=str(tmp_path / "api"),
+            tier="flash",
+            job_db_path=str(tmp_path / "queue.db"),
+            **overrides,
+        )
 
 
-def test_build_response_reports_queued_ahead(tmp_path: Path) -> None:
-    db = str(tmp_path / "queue.db")
-    store = api_server.JobStore(concurrency=1, db_path=db)
-    file_store = api_server.FileStore(tmp_path / "files")
-    first = store.create(_request(tmp_path), file_store)
-    second = store.create(_request(tmp_path), file_store)
-    assert store.build_response(first, access_level="anonymous").queued_ahead == 0
-    assert store.build_response(second, access_level="anonymous").queued_ahead == 1
-    second.status = "running"
-    assert store.build_response(second, access_level="anonymous").queued_ahead is None
-
-
-def test_shared_queue_isolates_task_types(tmp_path: Path) -> None:
-    """共享队列同时含 doclib parse 任务时, V1 恢复/列表只处理 parse_job。"""
-    db = str(tmp_path / "queue.db")
-    store = api_server.JobStore(concurrency=1, db_path=db)
-    parse_payload = {"v": 1, "parse_id": 9, "sha256": "x" * 64, "tier": "flash", "page_range": "1", "privacy": "local"}
-    store._queue.submit("parse", parse_payload, task_id="parse_9")
-    store._queue.submit("parse", parse_payload, task_id="parse_10")
-    # 模拟 doclib worker 已领取一个 parse 任务后进程退出
-    claimed = store._queue.claim("doclib-worker", "parse")
-    assert claimed is not None
-    assert claimed.status == "running"
-
-    # V1 重启: 恢复逻辑不得触碰其他类型的任务
-    store2 = api_server.JobStore(concurrency=1, db_path=db)
-    store2.resume_pending()
-
-    for task_id in ("parse_9", "parse_10"):
-        assert store2._queue.get(task_id).status in ("pending", "running")
-    # 未被领取的保持 pending (不会被 V1 误当作 job 重新入队)
-    other = "parse_10" if claimed.id == "parse_9" else "parse_9"
-    assert store2._queue.get(other).status == "pending"
-    jobs = store2.list_jobs(status_filter=None, limit=100, after=None, created_after=None)
-    assert jobs.data == []
-
-
-def test_pending_jobs_requeued_after_restart(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """重启后 pending 任务重新入队并执行 (payload 保留原始请求)。"""
-    db = str(tmp_path / "queue.db")
-    file_store = api_server.FileStore(tmp_path / "files")
-    state = State()
-    state.file_store = file_store
-    state.image_analysis = True
-    state.url_timeout = 60
-    state.allow_local_source = True
-    state.max_inline_bytes = 1048576
-    state.allow_http_source = False
-    state.max_url_bytes = 104857600
-    state.flash_enabled = True
-    state.vlm_config = None
-
-    ran: list[str] = []
+def _stub_parse(monkeypatch: pytest.MonkeyPatch) -> None:
+    """解析阻塞在 release 上：第一个任务占住并发名额，后续任务留在待排。"""
 
     class Result:
-        pages = []
+        pages: list[Any] = []
+        middle_json = None
 
         def to_dict(self, *, skip_defaults: bool = True) -> dict[str, Any]:
             return {"pages": []}
 
     async def fake_parse(*args: object, **kwargs: object) -> Result:
-        ran.append("parse")
         return Result()
 
     monkeypatch.setattr(api_server, "parse_async", fake_parse)
 
-    async def run() -> str:
-        store = api_server.JobStore(concurrency=1, db_path=db)
-        store.install(state)
-        rec = store.create(_request(tmp_path), file_store)
-        # 模拟进程退出: 新进程的 JobStore 恢复队列并重新入队 pending。
-        store2 = api_server.JobStore(concurrency=1, db_path=db)
-        store2.install(state)
-        store2.resume_pending()
-        await asyncio.gather(*list(store2._tasks.values()), return_exceptions=True)
-        return rec.id
 
-    job_id = asyncio.run(run())
-    assert ran == ["parse"]
-    restored = api_server.JobStore(concurrency=1, db_path=db).get(job_id)
-    assert restored.status == "completed"
-    assert api_server.JobStore(concurrency=1, db_path=db)._queue.get(job_id).status == "done"
+def test_create_rejects_when_queue_full(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """待排达到 max_pending 后，建任务返回 429 queue_full，且不会留下任务。
+
+    准入上限与排队可见性同源：都读镜像里的待排行，因此两者始终一致。
+    """
+    _stub_parse(monkeypatch)
+    app = _app(tmp_path)
+    app.state.task_journal.close()
+    journal = TaskJournal(tmp_path / "cap.db", max_pending=2)
+    app.state.task_journal = journal
+    payload = {
+        "files": [
+            {
+                "source": {
+                    "type": "inline",
+                    "name": "demo.pdf",
+                    "data": base64.b64encode(b"%PDF-1.7\n").decode(),
+                }
+            }
+        ],
+        "tier": "flash",
+        "output_formats": ["middle_json"],
+    }
+    for index in range(2):
+        record = _record(f"queued_{index}")
+        journal.reserve(record.id, record.options, record.inputs)
+    with TestClient(app) as client:
+        response = client.post("/v1/parse/jobs", json=payload)
+        assert response.status_code == 429, response.text
+        assert response.json()["error"]["code"] == "queue_full"
+        assert response.json()["error"]["type"] == "rate_limit_error"
+        # 准入被拒时不建任务，镜像里只有那两条待排记录，且状态回到 jobs 词表。
+        data = client.get("/v1/parse/jobs").json()["data"]
+        assert [item["status"] for item in data] == ["queued", "queued"]
+        assert sorted(item["job_id"] for item in data) == sorted(["queued_0", "queued_1"])
+    journal.close()
+
+
+def test_build_response_reports_queued_ahead(tmp_path: Path) -> None:
+    """排队可见性来自镜像；非待排状态不报排队数。"""
+    journal = TaskJournal(tmp_path / "queue.db")
+    try:
+        first = _record("ahead_1")
+        second = _record("ahead_2")
+        journal.reserve(first.id, first.options, first.inputs)
+        journal.reserve(second.id, second.options, second.inputs)
+        state = _app(tmp_path).state
+        state.task_journal.close()
+        state.task_journal = journal
+        assert jobs_service.queued_ahead(state, first.id) == 0
+        assert jobs_service.queued_ahead(state, second.id) == 1
+        # 已开始的执行不再有排队数（路由侧只在 queued 时取值）。
+        second.status = "running"
+        journal.update(second)
+        assert journal.queued_ahead(second.id) == 0
+    finally:
+        journal.close()
+
+
+def test_shared_queue_isolates_task_types(tmp_path: Path) -> None:
+    """共享队列同时含 doclib parse 任务时，jobs 的恢复与列表只处理 parse_job。"""
+    db = str(tmp_path / "queue.db")
+    shared = QueueStore(db)
+    parse_payload = {"v": 1, "parse_id": 9, "sha256": "x" * 64, "tier": "flash", "page_range": "1", "privacy": "local"}
+    shared.submit("parse", parse_payload, task_id="parse_9")
+    shared.submit("parse", parse_payload, task_id="parse_10")
+    claimed = shared.claim("doclib-worker", "parse")
+    assert claimed is not None and claimed.status == "running"
+
+    journal = TaskJournal(tmp_path / "queue.db")
+    try:
+        assert journal.recover() == 0
+        assert journal.list_records() == []
+        for task_id in ("parse_9", "parse_10"):
+            assert shared.get(task_id).status in ("pending", "running")
+    finally:
+        journal.close()
+        shared.close()
+
+
+def test_interrupted_jobs_are_marked_after_restart(tmp_path: Path) -> None:
+    """重启后 running 的镜像记录标成中断供查询；不再自动续跑（ADR-0041 D1-d 选项 B）。"""
+    journal = TaskJournal(tmp_path / "queue.db")
+    record = _record("job_restart")
+    journal.reserve(record.id, record.options, record.inputs)
+    record.status = "running"
+    journal.update(record)
+    journal.close()
+
+    restored = TaskJournal(tmp_path / "queue.db")
+    try:
+        assert restored.recover() == 1
+        mirror = restored.get(record.id)
+        assert mirror is not None
+        assert mirror.status == "failed"
+        assert mirror.error_code == RESTART_ERROR_CODE
+        assert mirror.is_terminal
+        assert restored.recover() == 0
+    finally:
+        restored.close()

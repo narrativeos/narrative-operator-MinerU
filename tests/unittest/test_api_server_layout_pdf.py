@@ -1,6 +1,5 @@
 """fork 扩展：layout_pdf 输出格式与 PDF 页级进度 API 行为。"""
 
-import asyncio
 import io
 from pathlib import Path
 
@@ -11,7 +10,40 @@ from pypdf import PdfReader, PdfWriter
 import mineru.parser.api_server as api_server
 from mineru.integrations.docvortex import build_metadata
 from mineru.parser import ParseResult
-from mineru.parser.api_server import CreateJobRequest, FileStore
+
+
+def _app(tmp_path: Path) -> object:
+    """翻转后的 jobs 走 HTTP：Tasks 内核 + journal，解析与翻译都被桩替换。"""
+    from unittest import mock
+
+    from starlette.testclient import TestClient
+
+    with mock.patch.object(api_server, "_preflight_tier_dependencies", lambda *a, **k: None):
+        app = api_server.create_app(
+            upload_dir=str(tmp_path / "api"),
+            tier="standard",
+            allow_local_source=True,
+            job_db_path=str(tmp_path / "queue.db"),
+        )
+    return TestClient(app)
+
+
+def _run_job_http(tmp_path: Path, payload: dict) -> tuple[object, dict, object]:
+    """建任务并轮询到终态，返回 (client, job 详情, FileStore)。"""
+    import time
+
+    with _app(tmp_path) as client:
+        created = client.post("/v1/parse/jobs", json=payload)
+        assert created.status_code == 202, created.text
+        job_id = created.json()["job_id"]
+        for _ in range(600):
+            state = client.get(f"/v1/parse/jobs/{job_id}").json()
+            if state["status"] in {"completed", "failed", "partial", "canceled"}:
+                break
+            time.sleep(0.05)
+        return client, state, client.app.state.file_store
+
+
 
 
 def _three_page_pdf() -> bytes:
@@ -95,30 +127,18 @@ def test_run_job_exposes_page_progress_and_layout_pdf(monkeypatch: pytest.Monkey
         return ParseResult(middle_json=_middle_json_with_boxes())
 
     monkeypatch.setattr("mineru.parser.api_server.parse_async", fake_parse_async)
-    file_store = FileStore(tmp_path / "api-files")
-    request = CreateJobRequest.model_validate(
+    client, state, file_store = _run_job_http(
+        tmp_path,
         {
             "files": [{"source": {"type": "local", "path": str(source)}}],
             "tier": "standard",
             "output_formats": ["middle_json", "layout_pdf"],
-        }
+        },
     )
-    rec = api_server.JobStore().create(request, file_store)
-
-    asyncio.run(
-        api_server._run_job(
-            rec,
-            request,
-            file_store,
-            image_analysis=True,
-            allow_local_source=True,
-        )
-    )
-
     assert events == [(0, 3, "prepare"), (2, 3, "inference"), (3, 3, "done")]
-    fr = rec.files[0]
-    assert fr.status == "completed"
-    assert fr.progress is None
-    assert fr.output_files is not None
-    assert fr.output_files.layout_pdf is not None
-    assert fr.output_files.layout_pdf.file_id is not None
+    assert state["status"] == "completed", state
+    fr = state["files"][0]
+    assert fr["status"] == "completed", fr
+    # 终态后不保留进行中的页级进度。
+    assert fr["progress"] is None
+    assert fr["output_files"]["layout_pdf"] is not None

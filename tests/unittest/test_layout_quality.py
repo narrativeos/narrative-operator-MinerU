@@ -1398,42 +1398,64 @@ class TestLayoutQualityV1API(unittest.TestCase):
         self.assertIn('grade', out['score'])
 
     def test_job_store_persistence_roundtrip(self):
-        """JobStore SQLite 持久化: 创建 -> 重启恢复 -> 中断任务标记 failed。"""
-        from types import SimpleNamespace
+        """任务镜像 SQLite 持久化: 创建 -> 重启恢复 -> 中断任务标记 failed。"""
+        import hashlib
+        import tempfile
+        from pathlib import Path
 
-        from mineru.parser.api_server import (
-            CreateJobRequest,
-            FileIdSource,
-            JobFileEntry,
-            JobStore,
-        )
+        from mineru.tasks.contracts import TaskFileInput, UploadTaskOptions
+        from mineru.tasks.journal import TaskJournal
+        from mineru.tasks.service import TaskRecord
 
         with tempfile.TemporaryDirectory() as tmp:
             db = os.path.join(tmp, 'jobs.sqlite')
-            req = CreateJobRequest(
-                files=[JobFileEntry(source=FileIdSource(file_id='f1'), page_range='')],
-                tier='standard',
-                output_formats=['markdown', 'layout_quality'],
+            options = UploadTaskOptions.model_validate(
+                {'tier': 'standard', 'output_formats': ['default'], 'artifact_formats': ['layout_quality']}
             )
-            fs = SimpleNamespace(
-                get_file=lambda fid: SimpleNamespace(filename='demo.pdf'))
-            store1 = JobStore(concurrency=1, db_path=db)
-            rec = store1.create(req, fs)
-            rec.status = 'running'
-            store1._persist(rec)
-            store2 = JobStore(concurrency=1, db_path=db)
-            restored = store2.get(rec.id)
-            self.assertEqual(restored.status, 'failed')
-            self.assertEqual(restored.output_formats, ['markdown', 'layout_quality'])
-            self.assertEqual(restored.files[0].name, 'demo.pdf')
+            record = TaskRecord(
+                id='job_persist',
+                backend=None,
+                options=options,
+                inputs=[TaskFileInput(file_name='demo.pdf', sha256sum=hashlib.sha256(b'demo').hexdigest(), bytes=8)],
+                directory=Path(tmp),
+                expires_at=0,
+                file_states=[],
+            )
+            journal = TaskJournal(db)
+            journal.reserve(record.id, options, record.inputs)
+            record.status = 'running'
+            journal.update(record)
+            journal.close()
+
+            restored = TaskJournal(db)
+            try:
+                self.assertEqual(restored.recover(), 1)
+                mirror = restored.get(record.id)
+                self.assertIsNotNone(mirror)
+                self.assertEqual(mirror.status, 'failed')
+                self.assertEqual(mirror.error_code, 'server_restarted')
+                self.assertEqual(mirror.payload['tier'], 'standard')
+                self.assertEqual(mirror.payload['artifact_formats'], ['layout_quality'])
+                self.assertEqual(mirror.payload['file_names'], ['demo.pdf'])
+            finally:
+                restored.close()
 
     def test_job_store_uses_ephemeral_queue_without_db(self):
-        """未指定队列库时使用临时队列: 无跨进程可见性, 进程内语义不变。"""
-        from mineru.parser.api_server import JobStore
+        """未指定队列库时落到共享队列库；显式路径按原样使用。"""
+        import tempfile
 
-        store = JobStore(concurrency=1)
-        self.assertIn('mineru_jobqueue_', store._queue.db_path)
-        self.assertTrue(os.path.exists(store._queue.db_path))
+        from mineru.queue import default_queue_db_path
+        from mineru.tasks.journal import TaskJournal
+
+        with tempfile.TemporaryDirectory() as tmp:
+            explicit = os.path.join(tmp, 'explicit.sqlite')
+            journal = TaskJournal(explicit)
+            try:
+                self.assertEqual(journal.db_path, explicit)
+                self.assertTrue(os.path.exists(journal.db_path))
+            finally:
+                journal.close()
+            self.assertEqual(TaskJournal(None).db_path, str(default_queue_db_path()))
 
 
 if __name__ == '__main__':

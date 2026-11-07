@@ -474,4 +474,10 @@ def test_jobs_and_tasks_end_to_end_endpoint_sets_are_disjoint(tmp_path: Path) ->
         paths = set(client.get("/openapi.json").json()["paths"])
     jobs_paths = {path for path in paths if "/parse/jobs" in path}
     assert jobs_paths == {"/v1/parse/jobs", "/v1/parse/jobs/{job_id}"}
-    assert not {path for path in paths if path.startswith("/v1/tasks")}
+    # F1 之后 api-server 直接挂 Tasks 面（ADR-0041），/v1/tasks* 成为 fork 服务的一部分。
+    assert {path for path in paths if path.startswith("/v1/tasks")} == {
+        "/v1/tasks",
+        "/v1/tasks/{task_id}",
+        "/v1/tasks/{task_id}/uploads/{file_id}",
+        "/v1/tasks/{task_id}/cancel",
+    }

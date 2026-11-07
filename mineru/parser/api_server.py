@@ -24,8 +24,8 @@ import time
 from contextlib import asynccontextmanager
 from copy import deepcopy
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
-from typing import Annotated, Any, AsyncIterator, Awaitable, Callable, Literal, NoReturn, TypedDict, cast
+from datetime import datetime
+from typing import Annotated, Any, AsyncIterator, Awaitable, Callable, Literal, TypedDict
 from urllib.parse import quote, urlparse
 
 import click
@@ -36,7 +36,7 @@ from fastapi import APIRouter, Body, Depends, FastAPI, HTTPException, Path, Quer
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, Field
 from starlette.datastructures import State
 from starlette.middleware.cors import CORSMiddleware
 
@@ -51,7 +51,10 @@ from ..filetypes import (
 )
 from ..model.ocr.language import PUBLIC_OCR_LANGUAGES, validate_public_ocr_lang
 from ..model.runtime.lifecycle import models_warm, unload_idle_models
-from ..queue import QueueFullError, QueueStore, QueueTask, default_queue_db_path
+from ..queue import QueueFullError, default_queue_db_path
+from ..tasks.http import build_task_router
+from ..tasks.journal import TaskJournal
+from ..tasks.service import TaskRecord, TaskStore
 from ..types import SERVER_TIERS, TIERS_BY_SERVER_TIER, DeploymentTier, PageInfo, ServerTier, Tier, select_default_quality_tier
 from ..utils.async_utils import drain_future, run_sync
 from ..model.runtime.ownership import RuntimeOwner, runtime_owner
@@ -60,6 +63,15 @@ from ..utils.stdio import configure_standard_streams
 from ..version import __version__
 from . import parse_async
 from .base import ParseResult
+from . import jobs_projection, jobs_service
+from .api_errors import (
+    _PYDANTIC_CONFIG,
+    ApiServerError,
+    ErrorDetail,
+    ErrorResponse,
+    _error_response,
+    _raise_api_error,
+)
 from .monitor_routes import MonitorDeps, build_monitor_router
 from .page_range import (
     PAGE_RANGE_DESCRIPTION,
@@ -83,9 +95,11 @@ from ..integrations.docvortex import MinerUMetadata
 from ..model.vlm.errors import is_fatal_engine_error
 from ..task_types import TaskFileState, TaskOutputFormat
 from ..tasks.contracts import TaskPagesProgress, TaskProgress
-from ..tasks.errors import raise_api_error
+from ..tasks.contracts import ErrorDetail as TasksErrorDetail
+from ..tasks.contracts import FileParseInfo as TasksFileParseInfo
+from ..tasks.errors import ApiServerError as _TasksApiServerError, raise_api_error
 from ..tasks.execution import TaskExecution, TaskInputMetadata, execution_timestamp, new_execution_id
-from .jobs_contracts import OutputFileRef, OutputFiles
+from .jobs_contracts import OutputFiles
 from .jobs_outputs import (
     OutputDeps,
     build_self_contained_zip_output,
@@ -215,60 +229,6 @@ def _env_float(name: str, default: float) -> float:
 # ═══════════════════════════════════════════════════════════════════════
 #  MODELS
 # ═══════════════════════════════════════════════════════════════════════
-
-_PYDANTIC_CONFIG = ConfigDict(extra="forbid")
-
-
-# ── Error ────────────────────────────────────────────────────────────
-
-
-class ErrorDetail(BaseModel):
-    model_config = _PYDANTIC_CONFIG
-    type: str
-    code: str | None = None
-    message: str
-    param: str | None = None
-
-
-class ErrorResponse(BaseModel):
-    model_config = _PYDANTIC_CONFIG
-    error: ErrorDetail
-
-
-class ApiServerError(Exception):
-    """Structured API error raised by parser API business logic."""
-
-    def __init__(self, status_code: int, error: ErrorDetail) -> None:
-        super().__init__(error.message)
-        self.status_code = status_code
-        self.error = error
-
-
-def _raise_api_error(
-    status_code: int,
-    *,
-    error_type: str,
-    code: str | None,
-    message: str,
-    param: str | None = None,
-) -> NoReturn:
-    raise ApiServerError(
-        status_code,
-        ErrorDetail(
-            type=error_type,
-            code=code,
-            message=message,
-            param=param,
-        ),
-    )
-
-
-def _error_response(status_code: int, error: ErrorDetail) -> JSONResponse:
-    return JSONResponse(
-        status_code=status_code,
-        content=ErrorResponse(error=error).model_dump(by_alias=True),
-    )
-
 
 def _error_type_for_status(status_code: int) -> str:
     if status_code == 401:
@@ -1258,8 +1218,21 @@ def _get_store(request: Request) -> FileStore:
     return request.app.state.file_store
 
 
-def _get_job_store(request: Request) -> JobStore:
-    return request.app.state.job_store
+def _jobs_view(request: Request, record: TaskRecord, access_level: AccessLevel) -> dict[str, Any]:
+    """jobs 详情响应：Tasks 投影 + fork 独有的 queued_ahead / model_status。"""
+    status_name = jobs_projection.TASK_TO_JOB_STATUS.get(record.status, "queued")
+    queued_ahead = jobs_service.queued_ahead(request.app.state, record.id) if status_name == "queued" else None
+    model_status: Literal["loading", "ready"] | None = None
+    if status_name == "running":
+        model_status = "ready" if models_warm() else "loading"
+    return jobs_projection.project_job(
+        record,
+        access_level=access_level,
+        queued_ahead=queued_ahead,
+        model_status=model_status,
+    )
+
+
 
 
 def _resolve_access_level(request: Request) -> AccessLevel:
@@ -1342,437 +1315,6 @@ def _validate_job_source_policy(
                 message=message,
                 param=f"files.{index}.source",
             )
-
-
-@dataclass
-class _JobRecord:
-    id: str
-    status: JobStatus = "queued"
-    created_at: str = ""
-    started_at: str | None = None
-    finished_at: str | None = None
-    tier: Tier = _DEFAULT_API_SERVER_TIER
-    output_formats: list[OutputFormat] = None  # type: ignore[assignment]
-    translate: TranslateRequest | None = None
-    progress: JobProgress = field(default_factory=JobProgress)
-    files: list[JobFileResult] = None  # type: ignore[assignment]
-    links: JobLinks | None = None
-
-    def __post_init__(self) -> None:
-        if self.files is None:
-            self.files = []
-        if self.output_formats is None:
-            self.output_formats = ["markdown"]
-
-    def to_dict(self) -> dict[str, Any]:
-        """序列化为 JSON 可存储的 dict (供 SQLite 持久化)。"""
-        return {
-            "id": self.id,
-            "status": self.status,
-            "created_at": self.created_at,
-            "started_at": self.started_at,
-            "finished_at": self.finished_at,
-            "tier": self.tier,
-            "output_formats": list(self.output_formats),
-            "translate": self.translate.model_dump() if self.translate else None,
-            "progress": self.progress.model_dump() if self.progress else None,
-            "files": [f.model_dump() for f in self.files],
-            "links": self.links.model_dump() if self.links else None,
-        }
-
-    @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "_JobRecord":
-        """从 to_dict() 的 dict 重建 _JobRecord。"""
-        return cls(
-            id=d["id"],
-            status=d["status"],
-            created_at=d["created_at"],
-            started_at=d.get("started_at"),
-            finished_at=d.get("finished_at"),
-            tier=d["tier"],
-            output_formats=d.get("output_formats") or ["markdown"],
-            translate=TranslateRequest(**d["translate"]) if d.get("translate") else None,
-            progress=JobProgress(**d["progress"]) if d.get("progress") else JobProgress(),
-            files=[JobFileResult(**f) for f in d.get("files", [])],
-            links=JobLinks(**d["links"]) if d.get("links") else None,
-        )
-
-
-# 任务状态 → 共享队列状态映射 (completed/partial 均视为 done)。
-_JOB_TO_TASK_STATUS: dict[str, str] = {
-    "queued": "pending",
-    "running": "running",
-    "completed": "done",
-    "partial": "done",
-    "failed": "failed",
-    "canceled": "canceled",
-}
-
-_TERMINAL_JOB_STATUSES: frozenset[str] = frozenset({"completed", "partial", "failed", "canceled"})
-
-
-class JobStore:
-    """解析任务存储: 进程内执行 + 共享 SQLite 队列持久化。
-
-    队列数据库 (:class:`mineru.queue.QueueStore`) 是任务状态的唯一事实源:
-    它提供 pending 上限 (429)、排队可见性, 并允许其他进程 (CLI/doclib)
-    观察与取消任务。进程内执行仍走信号量与应用租约 (:meth:`start_task`)。
-    """
-
-    def __init__(self, concurrency: int = 1, db_path: str | None = None, *, max_pending: int = 100) -> None:
-        self._jobs: dict[str, _JobRecord] = {}
-        self._requests: dict[str, CreateJobRequest] = {}
-        self._concurrency = max(1, concurrency)
-        self._semaphore = asyncio.Semaphore(self._concurrency)
-        self._started_at = JobStore._now()
-        self._tasks: dict[str, asyncio.Task[None]] = {}
-        self._closing = False
-        self.runtime_owner = RuntimeOwner()
-        self._app_state: State | None = None
-        if db_path:
-            self._queue = QueueStore(db_path, max_pending=max_pending)
-        else:
-            # 未指定队列库时使用临时队列: 进程内语义不变, 无跨进程可见性。
-            ephemeral_dir = pathlib.Path(tempfile.mkdtemp(prefix="mineru_jobqueue_"))
-            self._queue = QueueStore(ephemeral_dir / "queue.db", max_pending=max_pending)
-        self._recover_interrupted()
-
-    def _recover_interrupted(self) -> None:
-        """启动时将重启前 running 的任务标记 failed (无法安全续跑); pending 的等待 resume_pending 重新入队。"""
-        recovered = 0
-        for task in self._queue.list(limit=10_000, task_type="parse_job"):
-            if task.status != "running":
-                continue
-            rec = self._record_from_task(task)
-            if rec.status in _TERMINAL_JOB_STATUSES:
-                continue
-            rec.status = "failed"
-            rec.finished_at = rec.finished_at or self._now()
-            self._jobs[rec.id] = rec
-            self._persist(rec)
-            self._queue.fail(task.id, error_code="server_restarted", error_msg="Server restarted while the job was running")
-            recovered += 1
-        if recovered:
-            logger.info("Marked %d interrupted job(s) as failed from %s", recovered, self._queue.db_path)
-
-    def resume_pending(self) -> None:
-        """重启后重新入队 pending 任务 (payload 保留原始请求, 可重新执行)。"""
-        requeued = 0
-        for task in self._queue.list(limit=10_000, task_type="parse_job"):
-            if task.status != "pending":
-                continue
-            rec = self._record_from_task(task)
-            if rec.status in _TERMINAL_JOB_STATUSES:
-                continue
-            request = self._request_from_task(task)
-            if request is None:
-                rec.status = "failed"
-                rec.finished_at = rec.finished_at or self._now()
-                self._jobs[rec.id] = rec
-                self._persist(rec)
-                self._queue.fail(task.id, error_code="no_request", error_msg="Job payload has no request; cannot re-execute")
-                continue
-            self._jobs[rec.id] = rec
-            self._requests[rec.id] = request
-            self.start_task(rec, self.operation_for(rec, request))
-            requeued += 1
-        if requeued:
-            logger.info("Requeued %d pending job(s) from %s", requeued, self._queue.db_path)
-
-    def _job_payload(self, rec: _JobRecord) -> dict[str, Any]:
-        """任务 payload 信封: 记录 + 原始请求, 使任务在重启后可重新执行。"""
-        request = self._requests.get(rec.id)
-        return {
-            "v": 1,
-            "record": rec.to_dict(),
-            "request": request.model_dump(mode="json") if request is not None else None,
-        }
-
-    def _record_from_task(self, task: QueueTask) -> _JobRecord:
-        data = task.result if task.result is not None else task.payload
-        record = data.get("record") if isinstance(data, dict) else None
-        if not isinstance(record, dict):
-            return _JobRecord(id=task.id, status="failed")
-        return _JobRecord.from_dict(record)
-
-    def _request_from_task(self, task: QueueTask) -> CreateJobRequest | None:
-        data = task.result if task.result is not None else task.payload
-        request = data.get("request") if isinstance(data, dict) else None
-        if not isinstance(request, dict):
-            return None
-        return CreateJobRequest.model_validate(request)
-
-    def _persist(self, rec: _JobRecord) -> None:
-        self._queue.update_payload(rec.id, self._job_payload(rec), status=_JOB_TO_TASK_STATUS.get(rec.status))
-
-    def operation_for(self, rec: _JobRecord, request: CreateJobRequest) -> Callable[[], Awaitable[None]]:
-        """构造任务执行闭包 (create 路由与重启重新入队共用)。"""
-
-        async def run_job() -> None:
-            state = self._app_state
-            await _run_job(
-                rec,
-                request,
-                state.file_store,
-                image_analysis=state.image_analysis,
-                url_timeout=state.url_timeout,
-                allow_local_source=state.allow_local_source,
-                max_inline_bytes=state.max_inline_bytes,
-                allow_http_source=state.allow_http_source,
-                max_url_bytes=state.max_url_bytes,
-                flash_enabled=state.flash_enabled,
-                vlm_config=state.vlm_config,
-                job_store=self,
-            )
-
-        return run_job
-
-    def start_task(self, rec: _JobRecord, operation: Callable[[], Awaitable[None]]) -> None:
-        """保存真实后台任务及所属应用租约，排队取消也不会开始解析。"""
-        if self._closing:
-            _raise_api_error(503, error_type="engine_error", code="server_shutting_down", message="Server is shutting down")
-
-        async def run_owned() -> None:
-            """在整个任务期间传播应用租约，并直到清理完成才释放 job 名额。"""
-            token = runtime_owner.set(self.runtime_owner)
-            try:
-                async with self._semaphore:
-                    if rec.status != "canceled":
-                        await operation()
-            except asyncio.CancelledError:
-                rec.status = "canceled"
-                raise
-            finally:
-                runtime_owner.reset(token)
-
-        def finished(task: asyncio.Task[None]) -> None:
-            """回收句柄并读取异常，覆盖任务首次执行前就被取消的路径。"""
-            self._tasks.pop(rec.id, None)
-            rec.finished_at = self._now()
-            if not task.cancelled():
-                error = task.exception()
-                if error is not None:
-                    logger.error("Parse job task failed: %s", rec.id, exc_info=(type(error), error, error.__traceback__))
-                    if rec.status != "canceled":
-                        rec.status = "failed"
-            self._persist(rec)
-
-        task = asyncio.create_task(run_owned(), name=f"mineru-job-{rec.id}")
-        self._tasks[rec.id] = task
-        task.add_done_callback(finished)
-
-    async def shutdown(self) -> None:
-        """停止接单并等待所有任务清理，再释放应用持有的推理运行时。"""
-        self._closing = True
-        tasks = list(self._tasks.items())
-        for job_id, task in tasks:
-            if not task.done():
-                rec = self._jobs.get(job_id)
-                if rec is None:
-                    queued = self._queue.get(job_id)
-                    rec = self._record_from_task(queued) if queued is not None else None
-                if rec is not None and rec.status != "canceled":
-                    rec.status = "canceled"
-                    rec.finished_at = self._now()
-                    self._persist(rec)
-                    self._queue.cancel(job_id)
-                    task.cancel()
-        try:
-            await drain_future(asyncio.gather(*(task for _, task in tasks), return_exceptions=True))
-        finally:
-            from ..model.vlm.runtime import ModelSingleton
-
-            await run_sync(ModelSingleton().release_owner, self.runtime_owner)
-
-    @staticmethod
-    def _new_job_id() -> str:
-        return "job_" + secrets.token_hex(12)
-
-    @staticmethod
-    def _now() -> str:
-        return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-    def create(self, req: CreateJobRequest, file_store: FileStore) -> _JobRecord:
-        if req.tier is None:
-            raise ValueError("CreateJobRequest.tier must be resolved before job creation")
-        job_id = self._new_job_id()
-        now = self._now()
-        rec = _JobRecord(
-            id=job_id,
-            status="queued",
-            created_at=now,
-            tier=req.tier,
-            # create_job 路由已校验所有格式均在 _OUTPUT_FORMATS_LOCAL 内，此处收窄为 OutputFormat。
-            output_formats=cast("list[OutputFormat]", list(req.output_formats)),
-            translate=req.translate,
-            links=JobLinks(
-                self=f"/v1/parse/jobs/{job_id}",
-                cancel=f"/v1/parse/jobs/{job_id}",
-            ),
-        )
-        for entry in req.files:
-            name = _source_name(entry.source, file_store)
-            rec.files.append(
-                JobFileResult(
-                    file_id=entry.source.file_id if isinstance(entry.source, FileIdSource) else None,
-                    name=name,
-                    page_range=entry.page_range or "",
-                    status="queued",
-                )
-            )
-        rec.progress.total = len(rec.files)
-        self._requests[job_id] = req
-        try:
-            self._queue.submit("parse_job", self._job_payload(rec), task_id=job_id)
-        except QueueFullError as exc:
-            del self._requests[job_id]
-            _raise_api_error(429, error_type="rate_limit_error", code="queue_full", message=str(exc))
-        self._jobs[job_id] = rec
-        return rec
-
-    def get(self, job_id: str) -> _JobRecord:
-        rec = self._jobs.get(job_id)
-        if rec is None:
-            task = self._queue.get(job_id)
-            if task is not None:
-                rec = self._record_from_task(task)
-                self._jobs[job_id] = rec
-        if rec is None:
-            _raise_api_error(
-                404,
-                error_type="invalid_request_error",
-                code="job_not_found",
-                message=f"Job {job_id} not found",
-            )
-        return rec
-
-    def cancel(self, job_id: str) -> _JobRecord:
-        rec = self.get(job_id)
-        if rec.status in ("completed", "partial", "failed", "canceled"):
-            _raise_api_error(
-                409,
-                error_type="invalid_request_error",
-                code="job_already_terminal",
-                message=f"Job is {rec.status}",
-            )
-        rec.status = "canceled"
-        task = self._tasks.get(job_id)
-        if task is not None and not task.done():
-            task.cancel()
-        self._persist(rec)
-        self._queue.cancel(job_id)
-        return rec
-
-    def list_jobs(
-        self,
-        *,
-        status_filter: str | None,
-        limit: int,
-        after: str | None,
-        created_after: str | None,
-        order: str = "desc",
-    ) -> JobListResponse:
-        recs = [self._record_from_task(task) for task in self._queue.list(limit=10_000, task_type="parse_job")]
-        if status_filter:
-            allowed = set(status_filter.split(","))
-            recs = [r for r in recs if r.status in allowed]
-        if created_after:
-            recs = [r for r in recs if r.created_at >= created_after]
-        reverse = order == "desc"
-        recs.sort(key=lambda r: r.created_at, reverse=reverse)
-        start = 0
-        if after:
-            for i, r in enumerate(recs):
-                if r.id == after:
-                    start = i + 1
-                    break
-        page = recs[start : start + limit]
-        return JobListResponse(
-            data=[
-                JobListItem(
-                    job_id=r.id,
-                    status=r.status,
-                    created_at=r.created_at,
-                    file_count=len(r.files),
-                )
-                for r in page
-            ],
-            first_id=page[0].id if page else None,
-            last_id=page[-1].id if page else None,
-            has_more=(start + limit) < len(recs),
-        )
-
-    def build_response(self, rec: _JobRecord, *, access_level: AccessLevel) -> JobAsyncResponse:
-        queued_ahead = self._queue.queued_ahead(rec.id) if rec.status == "queued" else None
-        model_status: Literal["loading", "ready"] | None = None
-        if rec.status == "running":
-            model_status = "ready" if models_warm() else "loading"
-        return JobAsyncResponse(
-            job_id=rec.id,
-            status=rec.status,
-            created_at=rec.created_at,
-            started_at=rec.started_at,
-            finished_at=rec.finished_at,
-            tier=rec.tier,
-            output_formats=rec.output_formats,
-            access_level=access_level,
-            progress=rec.progress,
-            files=rec.files,
-            links=rec.links or JobLinks(self="", cancel=""),
-            queued_ahead=queued_ahead,
-            model_status=model_status,
-        )
-
-    def usage(self, access_level: AccessLevel) -> UsageResponse:
-        recs = [self._record_from_task(task) for task in self._queue.list(limit=10_000, task_type="parse_job")]
-        files_processed = sum(1 for j in recs for fr in j.files if fr.status == "completed")
-        processed_page_count = sum(
-            sum(_count_pages_in_range(fr.page_range) for fr in j.files if fr.status == "completed") for j in recs
-        )
-        return UsageResponse(
-            access_level=access_level,
-            billing_period=UsageBillingPeriod(start=self._started_at),
-            current=UsageCurrent(
-                pages_processed=processed_page_count,
-                files_processed=files_processed,
-                jobs_created=len(recs),
-            ),
-            limits=UsageLimits(
-                max_concurrent_jobs=self._concurrency,
-            ),
-        )
-
-    def install(self, app_state: State) -> None:
-        app_state.job_store = self
-        self._app_state = app_state
-
-    @property
-    def concurrency(self) -> int:
-        return self._concurrency
-
-    @property
-    def db_path(self) -> str:
-        """队列 SQLite 的路径；监控页据此确认读的是同一个库。"""
-        return str(self._queue.db_path)
-
-    def monitor_counts(self) -> dict[str, int]:
-        """监控页使用的 pending/running 计数（仅 parse_job 类型）。"""
-        pending = self._queue.pending_count("parse_job")
-        running = len(self._queue.list(status="running", task_type="parse_job", limit=10_000))
-        return {"pending": pending, "running": running}
-
-    def is_idle(self) -> bool:
-        """没有执行中或排队中的任务时为真；空闲收割器以此作为卸载前提。"""
-        if self._closing:
-            return False
-        if any(not task.done() for task in self._tasks.values()):
-            return False
-        if self._queue.pending_count("parse_job"):
-            return False
-        return not self._queue.list(status="running", task_type="parse_job", limit=1)
-
-
-# ── source helpers ───────────────────────────────────────────────────
 
 
 def _source_name(source: FileSource, file_store: FileStore | None = None) -> str:
@@ -1880,196 +1422,6 @@ def _suffix_type(filename: str) -> str:
     return "" if file_type == "unknown" else file_type
 
 
-async def _run_job(
-    rec: _JobRecord,
-    req: CreateJobRequest,
-    file_store: FileStore,
-    *,
-    image_analysis: bool,
-    url_timeout: int = 60,
-    allow_local_source: bool = False,
-    max_inline_bytes: int = _MAX_INLINE_BYTES_DEFAULT,
-    allow_http_source: bool = False,
-    max_url_bytes: int = _MAX_FILE_SIZE_BYTES_DEFAULT,
-    flash_enabled: bool = True,
-    vlm_config: VlmConfig | None = None,
-    job_store: JobStore | None = None,
-) -> None:
-    """执行解析任务，使用所属服务的 VLM 配置并记录每个文件的成功或失败。"""
-    if rec.status == "canceled":
-        return
-    rec.status = "running"
-    rec.started_at = JobStore._now()
-    if job_store is not None:
-        job_store._persist(rec)
-
-    with tempfile.TemporaryDirectory(prefix="mineru_job_") as tmpdir:
-        for i, entry in enumerate(req.files):
-            if rec.status == "canceled":
-                break
-            fr = rec.files[i]
-            try:
-                file_started = time.monotonic()
-                extracted = await _extract_bytes(
-                    entry.source,
-                    file_store,
-                    url_timeout=url_timeout,
-                    allow_local_source=allow_local_source,
-                    max_inline_bytes=max_inline_bytes,
-                    allow_http_source=allow_http_source,
-                    max_url_bytes=max_url_bytes,
-                )
-                data = extracted.data
-                suffix = pathlib.Path(fr.name).suffix
-                stype = _suffix_type(fr.name)
-                if not stype and not suffix and isinstance(entry.source, UrlSource) and extracted.media_type == "text/html":
-                    stype = "html"
-                    suffix = ".html"
-                if not stype:
-                    raise ValueError(f"Unsupported file type: {fr.name}")
-                if not flash_enabled and is_flash_only_parse_extension(stype):
-                    raise ValueError("Flash parsing is disabled in this server, but this input requires the Flash backend")
-
-                # write to temp file for parsers that require a path
-                suffix = suffix or ".pdf"
-                tmp_path = pathlib.Path(tmpdir) / f"input_{i}{suffix}"
-                tmp_path.write_bytes(data)
-
-                page_range = entry.page_range or ""
-                effective_tier = batch_effective_parse_tier(rec.tier, suffix)
-
-                source_context = None
-                if stype == "html":
-                    from docvortex.document.contracts import HtmlSourceContext
-
-                    source_context = HtmlSourceContext(
-                        source_uri=extracted.source_uri,
-                        local_resource_root=extracted.local_resource_root,
-                        transport_encoding=extracted.transport_encoding,
-                    )
-
-                # fork 扩展：PDF 页级进度写入文件记录；回调异常由管线侧兜底。
-                def _on_page_progress(current_page: int, total_pages: int, stage: str) -> None:
-                    fr.progress = FileProgress(current_page=current_page, total_pages=total_pages, stage=stage)
-                    if job_store is not None:
-                        job_store._persist(rec)
-
-                result = await parse_async(
-                    str(tmp_path),
-                    tier=effective_tier,
-                    ocr_mode=req.ocr_mode,
-                    image_analysis=image_analysis,
-                    page_range=page_range,
-                    source_context=source_context,
-                    vlm_config=vlm_config,
-                    progress_callback=_on_page_progress,
-                )
-
-                if rec.status == "canceled":
-                    break
-
-                # fork 扩展：请求翻译时，先将 OCR 结果写入 output_files 供前端即时展示，
-                # 再进入翻译阶段。翻译完成后 output_files 会被译文覆盖。
-                content_result = result
-                if rec.translate is not None:
-                    # 先写入 OCR markdown，让前端在翻译期间即可展示解析结果。
-                    if "markdown" in set(rec.output_formats):
-                        try:
-                            ocr_md = await run_sync(result.markdown)
-                            ocr_bytes = _text_utf8_bytes(ocr_md or "")
-                            ocr_sha = hashlib.sha256(ocr_bytes).hexdigest()
-                            file_store.store_blob(ocr_bytes, sha256hex=ocr_sha)
-                            ocr_fid = file_store.create_file_for_output(f"{fr.name}.md", ocr_bytes, sha256hex=ocr_sha)
-                            if fr.output_files is None:
-                                fr.output_files = OutputFiles()
-                            fr.output_files.markdown = OutputFileRef(file_id=ocr_fid, bytes=len(ocr_bytes))
-                        except Exception:
-                            logger.warning(
-                                "Failed to store intermediate OCR markdown for job_id=%s file=%r",
-                                rec.id,
-                                fr.name,
-                                exc_info=True,
-                            )
-                    # 标记进入翻译阶段，前端据此展示翻译进度。
-                    if fr.progress is not None:
-                        fr.progress.stage = "translating"
-                    else:
-                        fr.progress = FileProgress(current_page=0, total_pages=0, stage="translating")
-                    if job_store is not None:
-                        job_store._persist(rec)
-                    try:
-                        content_result = await _translate_parse_result(result, rec.translate)
-                    except ValueError as exc:
-                        raise MineruError("invalid_request", str(exc), "translate") from None
-
-                output_files = await collect_outputs(
-                    result=result,
-                    content_result=content_result,
-                    translate_requested=rec.translate is not None,
-                    output_formats=rec.output_formats,
-                    name=fr.name,
-                    job_id=rec.id,
-                    source_bytes=data,
-                    suffix=suffix,
-                    page_range=page_range,
-                    deps=OutputDeps(
-                        store=file_store,
-                        render_layout_pdf=_render_layout_pdf_bytes,
-                        render_translated_layout_pdf=_render_translated_layout_pdf_bytes,
-                        compute_layout_quality=_compute_layout_quality,
-                        build_zip=_build_self_contained_zip_output,
-                    ),
-                )
-
-                fr.status = "completed"
-                fr.page_range = _page_range_from_result_pages(result.pages)
-                fr.output_files = output_files
-                fr.progress = None
-
-                fr.parse = FileParseInfo(
-                    model_used=None,
-                    duration_ms=int((time.monotonic() - file_started) * 1000),
-                    parser_version=__version__,
-                )
-                rec.progress.completed += 1
-                if job_store is not None:
-                    job_store._persist(rec)
-
-            except Exception as exc:
-                if rec.status == "canceled":
-                    break
-                logger.exception(
-                    "Parse-server job file failed: job_id=%s file=%r tier=%s page_range=%r",
-                    rec.id,
-                    fr.name,
-                    rec.tier,
-                    fr.page_range,
-                )
-                fr.status = "failed"
-                fr.progress = None
-                if isinstance(exc, MineruError):
-                    fr.error = ErrorDetail(type=exc.type, code=exc.code, message=str(exc), param=exc.param)
-                else:
-                    fr.error = ErrorDetail(type="engine_error", code="parse_failed", message=str(exc))
-                rec.progress.failed += 1
-                if job_store is not None:
-                    job_store._persist(rec)
-
-    if rec.status != "canceled":
-        if rec.progress.failed == rec.progress.total:
-            rec.status = "failed"
-        elif rec.progress.failed > 0:
-            rec.status = "partial"
-        else:
-            rec.status = "completed"
-    rec.finished_at = JobStore._now()
-    if job_store is not None:
-        job_store._persist(rec)
-
-
-# ═══════════════════════════════════════════════════════════════════════
-#  ROUTER
-# ═══════════════════════════════════════════════════════════════════════
 
 _router = APIRouter(prefix="/v1")
 
@@ -2360,7 +1712,6 @@ async def create_job(
     body: CreateJobRequest,
     request: Request,
     file_store: FileStore = Depends(_get_store),
-    job_store: JobStore = Depends(_get_job_store),
     access_level: AccessLevel = Depends(_resolve_access_level),
 ) -> Response:
     """Create a parse job."""
@@ -2458,13 +1809,11 @@ async def create_job(
         allow_http_source=request.app.state.allow_http_source,
     )
 
-    if job_store._closing:
-        _raise_api_error(503, error_type="engine_error", code="server_shutting_down", message="Server is shutting down")
-    rec = job_store.create(body, file_store)
-    job_store.start_task(rec, job_store.operation_for(rec, body))
-    return JSONResponse(
-        content=job_store.build_response(rec, access_level=access_level).model_dump(by_alias=True), status_code=202
-    )
+    try:
+        record = await jobs_service.submit(request, body, tier=body.tier or "flash")
+    except QueueFullError as exc:
+        _raise_api_error(429, error_type="rate_limit_error", code="queue_full", message=str(exc))
+    return JSONResponse(content=_jobs_view(request, record, access_level), status_code=202)
 
 
 @_router.get(
@@ -2475,12 +1824,17 @@ async def create_job(
     tags=["Jobs"],
 )
 async def get_job(
+    request: Request,
     job_id: str = Path(description="Job ID (job_...)"),
-    job_store: JobStore = Depends(_get_job_store),
     access_level: AccessLevel = Depends(_resolve_access_level),
-) -> JobAsyncResponse:
+) -> Response:
     """Retrieve a job's current status and results."""
-    return job_store.build_response(job_store.get(job_id), access_level=access_level)
+    record, mirror = jobs_service.get_record(request.app.state, job_id)
+    if record is not None:
+        return JSONResponse(content=_jobs_view(request, record, access_level))
+    if mirror is None:
+        _raise_api_error(404, error_type="invalid_request_error", code="job_not_found", message=f"Job {job_id} not found")
+    return JSONResponse(content=jobs_projection.project_journal_job(mirror, access_level=access_level))
 
 
 @_router.get(
@@ -2490,21 +1844,23 @@ async def get_job(
     tags=["Jobs"],
 )
 async def list_jobs(
+    request: Request,
     status_filter: str | None = Query(default=None, alias="status", description="Filter by status (comma-separated)"),
     limit: int = Query(default=20, ge=1, le=100, description="Items per page"),
     after: str | None = Query(default=None, description="Pagination cursor (last_id from previous page)"),
     order: Literal["asc", "desc"] = Query(default="desc", description="Sort by created_at"),
     created_after: str | None = Query(default=None, description="ISO-8601 lower bound for created_at"),
-    job_store: JobStore = Depends(_get_job_store),
 ) -> JobListResponse:
     """List jobs for the current tenant."""
-    return job_store.list_jobs(
+    items = jobs_service.list_page(
+        request.app.state,
         status_filter=status_filter,
         limit=limit,
         after=after,
         order=order,
         created_after=created_after,
     )
+    return JobListResponse(**items)
 
 
 @_router.delete(
@@ -2515,12 +1871,12 @@ async def list_jobs(
     tags=["Jobs"],
 )
 async def cancel_job(
+    request: Request,
     job_id: str = Path(description="Job ID"),
-    job_store: JobStore = Depends(_get_job_store),
 ) -> JobCancelResponse:
     """Cancel a queued or running job."""
-    rec = job_store.cancel(job_id)
-    return JobCancelResponse(job_id=rec.id, status="canceled", canceled_at=JobStore._now())
+    canceled_at = await jobs_service.cancel(request.app.state, job_id)
+    return JobCancelResponse(job_id=job_id, status="canceled", canceled_at=canceled_at)
 
 
 # ── Usage ─────────────────────────────────────────────────────────────
@@ -2534,11 +1890,10 @@ async def cancel_job(
 )
 async def get_usage(
     request: Request,
-    job_store: JobStore = Depends(_get_job_store),
     access_level: AccessLevel = Depends(_resolve_access_level),
 ) -> UsageResponse:
     """Query current usage and limits."""
-    return job_store.usage(access_level)
+    return request.app.state.execution_store.usage(access_level)
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -2731,7 +2086,7 @@ def _start_force_exit_timer(
 _MODEL_IDLE_POLL_S = 1.0
 
 
-async def _model_idle_reaper(job_store: JobStore, idle_ttl_s: float) -> None:
+async def _model_idle_reaper(state: State, idle_ttl_s: float) -> None:
     """队列持续空闲 idle_ttl_s 秒后卸载缓存模型并归还显存。
 
     下一个请求经模型层的惰性构造路径按需重新加载；有任务在飞或排队时
@@ -2740,7 +2095,7 @@ async def _model_idle_reaper(job_store: JobStore, idle_ttl_s: float) -> None:
     idle_for = 0.0
     while True:
         await asyncio.sleep(_MODEL_IDLE_POLL_S)
-        if not job_store.is_idle():
+        if jobs_service.is_busy(state):
             idle_for = 0.0
             continue
         idle_for += _MODEL_IDLE_POLL_S
@@ -2879,8 +2234,8 @@ def create_app(
         application.state.preload_models = preload_models
         application.state.vlm_config = vlm_config
         application.state.model_preload_error = None
-        job_store: JobStore = application.state.job_store
-        token = runtime_owner.set(job_store.runtime_owner)
+        executions: ExecutionStore = application.state.execution_store
+        token = runtime_owner.set(executions.runtime_owner)
         try:
             if _preload_tier is not None:
                 logger.info("Initializing VLM client and local models for startup tier %s", _preload_tier)
@@ -2904,11 +2259,11 @@ def create_app(
                         _preload_tier,
                         preload_result.engine,
                     )
-            job_store.resume_pending()
+            jobs_service.recover(application.state)
             idle_reaper: asyncio.Task[None] | None = None
             if _model_idle_ttl_s > 0:
                 idle_reaper = asyncio.create_task(
-                    _model_idle_reaper(job_store, _model_idle_ttl_s),
+                    _model_idle_reaper(application.state, _model_idle_ttl_s),
                     name="mineru-model-idle-reaper",
                 )
             yield
@@ -2921,7 +2276,7 @@ def create_app(
                     pass
             runtime_owner.reset(token)
             try:
-                await job_store.shutdown()
+                await jobs_service.shutdown(application.state)
             finally:
                 if not upload_dir and _upload_dir.exists():
                     shutil.rmtree(_upload_dir, ignore_errors=True)
@@ -2957,7 +2312,13 @@ def create_app(
     application.state.vlm_config = vlm_config
     application.state.model_preload_error = None
     FileStore(_upload_dir).install(application.state)
-    JobStore(concurrency=concurrency, db_path=job_db_path or None).install(application.state)
+    # ADR-0041 F1：唯一状态机是 TaskStore（其下 ExecutionStore）；journal 只负责准入、
+    # 跨重启镜像与排队可见性。JobStore 退役，jobs 读写口在 jobs_service / jobs_projection。
+    executions = ExecutionStore(concurrency=concurrency)
+    executions.install(application.state)
+    # 结果保留期与 ExecutionStore 默认值一致，两侧同一份租约窗口。
+    application.state.task_store = TaskStore(retention_seconds=86400)
+    application.state.task_journal = TaskJournal(job_db_path or None, max_pending=100)
     application.add_middleware(GZipMiddleware, minimum_size=1000)
     application.add_middleware(
         CORSMiddleware,
@@ -2969,6 +2330,20 @@ def create_app(
     @application.exception_handler(ApiServerError)
     async def _api_server_error_handler(request: Request, exc: ApiServerError) -> JSONResponse:
         return _error_response(exc.status_code, exc.error)
+
+    # Tasks 内核抛的是 mineru.tasks.errors.ApiServerError（没有 type 字段），
+    # 统一在出口按状态码补上 fork 的 type，避免落到通用 500 处理器。
+    @application.exception_handler(_TasksApiServerError)
+    async def _tasks_error_handler(request: Request, exc: _TasksApiServerError) -> JSONResponse:
+        return _error_response(
+            exc.status_code,
+            ErrorDetail(
+                type=_error_type_for_status(exc.status_code),
+                code=exc.error.code,
+                message=exc.error.message,
+                param=exc.error.param,
+            ),
+        )
 
     @application.exception_handler(RequestValidationError)
     async def _request_validation_error_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
@@ -3022,6 +2397,10 @@ def create_app(
 
     application.middleware("http")(_auth_middleware)
     application.include_router(_build_v1_router())
+    # 导入环：task_backend 需要 api_server 的执行原语，故路由工厂在装配处按需引入。
+    from .task_backend import ApiTaskBackend
+
+    application.include_router(build_task_router(lambda request: ApiTaskBackend(request)))
 
     # ── 内置监控页（fork 扩展，不进入 OpenAPI）───────────────────────
     # 路由与 store 适配器在 mineru/parser/monitor_routes.py：上游没有 /monitor，单独放文件
@@ -3030,7 +2409,7 @@ def create_app(
     application.include_router(
         build_monitor_router(
             MonitorDeps(
-                store=lambda request: request.app.state.job_store,
+                store=lambda request: jobs_service.MonitorStoreView(request.app.state),
                 warm=lambda: models_warm(),
                 unload_idle=lambda: unload_idle_models(),
                 fail=_raise_api_error,
@@ -3348,10 +2727,19 @@ def _get_execution_store(request: Request) -> ExecutionStore:
     return request.app.state.execution_store
 
 
-def _validate_execution_source_policy(req: _ExecutionRequest, *, allow_http_source: bool) -> None:
-    """校验单个来源并保留 Tasks 对外错误参数的位置约定。"""
+def _validate_execution_source_policy(req: _ExecutionRequest, *, state: State) -> None:
+    """校验单个来源并保留 Tasks 对外错误参数的位置约定。
+
+    fork 的 ``_validate_source_policy`` 要求三个策略参数都显式传入，这里一次性带上，
+    避免上游内核只传 allow_http_source 造成 TypeError。
+    """
     try:
-        _validate_source_policy(req.source, allow_http_source=allow_http_source)
+        _validate_source_policy(
+            req.source,
+            allow_local_source=state.allow_local_source,
+            max_inline_bytes=state.max_inline_bytes,
+            allow_http_source=state.allow_http_source,
+        )
     except ValueError as exc:
         message = str(exc)
         code = "unsupported_source" if "source" in message else "invalid_request"
@@ -3610,10 +2998,13 @@ class ExecutionStore:
             started_at=rec.started_at,
             finished_at=rec.finished_at,
             page_range=rec.page_range,
-            parse=rec.parse.model_copy(deep=True) if rec.parse is not None else None,
+            parse=_tasks_parse_info(rec.parse, rec.request.tier),
             result_file_id=rec.result_file_id,
-            error=rec.error.model_copy(deep=True) if rec.error is not None else None,
+            error=_tasks_error_detail(rec.error),
             input_metadata=rec.input_metadata,
+            # fork 扩展：页级进度与产物槽位随快照一起出，jobs 投影才有完整视图。
+            progress=rec.progress.model_copy(deep=True) if rec.progress is not None else None,
+            output_files=rec.output_files.model_copy(deep=True) if rec.output_files is not None else None,
         )
 
     def _record_usage(self, rec: _ExecutionRecord) -> None:
@@ -3764,6 +3155,34 @@ async def _prepare_execution_input(
         rec.error = _kernel_error_detail(exc)
 
 
+def _tasks_parse_info(info: FileParseInfo | None, tier: Tier | None) -> TasksFileParseInfo | None:
+    """与错误同类问题：执行记录里的 parse 信息是 parser 侧模型。
+
+    Tasks 面要求 ``tier``，取执行请求上已解析好的档位；fork 的 jobs 契约不含该字段，
+    由投影按词表裁剪（ADR-0041 P0 快照）。
+    """
+    if info is None:
+        return None
+    return TasksFileParseInfo(
+        tier=tier or "flash",
+        duration_ms=info.duration_ms,
+        parser_version=info.parser_version,
+    )
+
+
+def _tasks_error_detail(detail: ErrorDetail | TasksErrorDetail | None) -> TasksErrorDetail | None:
+    """执行记录里的错误可能是 fork 的 api_errors.ErrorDetail（带 type）。
+
+    Tasks 面的模型只认 ``mineru.tasks.contracts.ErrorDetail``，快照是唯一的出口，
+    在这一处归一，jobs 投影再按词表补回 type。
+    """
+    if detail is None:
+        return None
+    if isinstance(detail, TasksErrorDetail):
+        return detail.model_copy(deep=True)
+    return TasksErrorDetail(code=detail.code, message=detail.message, param=detail.param)
+
+
 def _kernel_error_detail(exc: Exception) -> ErrorDetail:
     """内核失败的错误信封。
 
@@ -3843,7 +3262,16 @@ async def _run_execution(
             data = extracted.data
             # fork 扩展：jobs 词汇的产物走 collect_outputs；上游 output_formats
             # （default/docx/html/latex）继续走单一结果产物通道。
-            fork_output_formats = list(req.artifact_formats)
+            # fork 扩展：jobs 词汇的产物槽位。上游结果包在多格式时是 zip（单一 docx/html
+            # 才是裸文档），不能直接当作 jobs 的槽位文件，因此文档槽位一律由
+            # collect_outputs 生成。代价是多一种格式时文档会被渲染两次（一次进结果包）；
+            # D1 只要求唯一状态机，不要求字节只落一次。
+            doc_slots: list[str] = []
+            for fmt in req.output_formats:
+                for slot in jobs_projection.TASK_FORMAT_TO_OUTPUT_SLOTS.get(fmt, ()):
+                    if slot not in doc_slots:
+                        doc_slots.append(slot)
+            fork_output_formats = list(req.artifact_formats) + [slot for slot in doc_slots if slot not in req.artifact_formats]
             if prepared is None and isinstance(req.source, _UrlSource):
                 _validate_url_input(rec, extracted)
             suffix = pathlib.Path(req.file_name).suffix
@@ -4000,7 +3428,7 @@ async def submit_execution(
             code="invalid_request",
             message=f"Tier '{body.tier}' not available in this server",
         )
-    _validate_execution_source_policy(body, allow_http_source=request.app.state.allow_http_source)
+    _validate_execution_source_policy(body, state=request.app.state)
     if execution_store._closing:
         raise_api_error(503, code="server_shutting_down", message="Server is shutting down")
     rec = execution_store.create(body, file_store, execution_id=execution_id)

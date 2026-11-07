@@ -17,16 +17,15 @@ import binascii
 import hashlib
 import tempfile
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ..tasks.contracts import TaskFileInput, UploadTaskOptions
 from ..utils.async_utils import run_sync
-from .api_server import (
-    CreateJobRequest,
-    FileStore,
-    TranslateRequest,
-    _raise_api_error,
-)
+from .api_errors import _raise_api_error
+from .jobs_translate import TranslateRequest
+
+if TYPE_CHECKING:  # 仅类型引用：运行期不依赖 api_server，避免与路由层形成导入环
+    from .api_server import CreateJobRequest, FileStore
 from .page_range import normalize_page_range_input
 
 # jobs 输出格式 → 上游 output_formats 取值 + fork artifact_formats 槽位。

@@ -17,6 +17,10 @@ from mineru.tasks.journal import RESTART_ERROR_CODE, JOB_TASK_TYPE, TaskJournal
 from mineru.tasks.service import TaskRecord
 
 
+def _admit(journal: TaskJournal, record: TaskRecord) -> None:
+    journal.reserve(record.id, record.options, record.inputs)
+
+
 def _record(task_id: str, *, status: str = "pending", finished: bool = False) -> TaskRecord:
     options = UploadTaskOptions.model_validate({"tier": "flash", "output_formats": ["default"]})
     record = TaskRecord(
@@ -45,7 +49,7 @@ def journal(tmp_path: Path) -> TaskJournal:
 
 def test_admit_then_update_keeps_one_terminal_record(journal: TaskJournal) -> None:
     record = _record("job_a", status="pending")
-    journal.admit(record)
+    _admit(journal, record)
     assert journal.get("job_a") is not None
     assert journal.get("job_a").status == "pending"
 
@@ -67,7 +71,7 @@ def test_admit_then_update_keeps_one_terminal_record(journal: TaskJournal) -> No
 
 def test_failure_records_error_code(journal: TaskJournal) -> None:
     record = _record("job_b", status="pending")
-    journal.admit(record)
+    _admit(journal, record)
     record.status = "failed"
     record.error = {"code": "parse_failed", "message": "boom", "type": "api_error"}
     journal.update(record)
@@ -78,7 +82,7 @@ def test_failure_records_error_code(journal: TaskJournal) -> None:
 
 def test_cancel_terminates_the_mirror(journal: TaskJournal) -> None:
     record = _record("job_c", status="pending")
-    journal.admit(record)
+    _admit(journal, record)
     record.status = "canceled"
     journal.update(record)
     assert journal.get("job_c").status == "canceled"
@@ -86,18 +90,18 @@ def test_cancel_terminates_the_mirror(journal: TaskJournal) -> None:
 
 def test_abandon_removes_pending_row(journal: TaskJournal) -> None:
     record = _record("job_d", status="pending")
-    journal.admit(record)
-    journal.abandon(record.id)
+    _admit(journal, record)
+    journal.release(record.id)
     assert journal.counts()["pending"] == 0
 
 
 def test_admission_cap_is_enforced(tmp_path: Path) -> None:
     store = TaskJournal(tmp_path / "queue.db", max_pending=2)
     try:
-        store.admit(_record("cap_1"))
-        store.admit(_record("cap_2"))
+        _admit(store, _record("cap_1"))
+        _admit(store, _record("cap_2"))
         with pytest.raises(QueueFullError):
-            store.admit(_record("cap_3"))
+            _admit(store, _record("cap_3"))
     finally:
         store.close()
 
@@ -105,8 +109,8 @@ def test_admission_cap_is_enforced(tmp_path: Path) -> None:
 def test_queued_ahead_counts_records_strictly_in_front(journal: TaskJournal) -> None:
     first = _record("ahead_1")
     second = _record("ahead_2")
-    journal.admit(first)
-    journal.admit(second)
+    _admit(journal, first)
+    _admit(journal, second)
     assert journal.queued_ahead(first.id) == 0
     assert journal.queued_ahead(second.id) == 1
 
@@ -116,8 +120,8 @@ def test_restart_marks_interrupted_records_as_failed(tmp_path: Path) -> None:
     first = TaskJournal(db)
     running = _record("rst_running", status="pending")
     done = _record("rst_done", status="pending")
-    first.admit(running)
-    first.admit(done)
+    _admit(first, running)
+    _admit(first, done)
     running.status = "running"
     first.update(running)
     done.status = "completed"
@@ -141,12 +145,12 @@ def test_restart_marks_interrupted_records_as_failed(tmp_path: Path) -> None:
 
 
 def test_journal_stays_out_of_the_execution_path() -> None:
-    """journal 只做单向镜像：执行代码里不许出现它，否则就是第二套状态机。"""
+    """journal 只做单向镜像：状态机与执行链都不许读它，否则就是第二套状态机。"""
     import inspect
 
-    import mineru.parser.api_server as api_server
+    import mineru.parser.task_backend as task_backend
     import mineru.tasks.service as service
 
-    assert "journal" not in inspect.getsource(api_server).lower().replace("job_journal", "")
     assert "journal" not in inspect.getsource(service).lower()
+    assert "journal" not in inspect.getsource(task_backend).lower()
     assert JOB_TASK_TYPE == "parse_job"

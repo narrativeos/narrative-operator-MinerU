@@ -21,6 +21,7 @@ from typing import Any
 
 from ..tasks.contracts import ErrorDetail, OutputFiles, TaskProgress, UploadTaskOptions
 from ..tasks.execution import TaskExecution
+from ..tasks.journal import TERMINAL_TASK_STATUSES
 from ..tasks.service import TaskRecord
 
 # 任务状态：jobs 没有 waiting-file，等待上传在 jobs 面就是排队中。
@@ -139,7 +140,10 @@ def project_file_entries(record: TaskRecord) -> list[dict[str, Any]]:
             {
                 "file_id": item.file_id,
                 "name": item.file_name,
-                "page_range": record.options.page_range if len(record.inputs) == 1 else "",
+                # 已执行的条目以上游快照里“实际解析页范围”为准（多文件同样正确）；
+                # 仅排队中的条目回落到任务级声明。
+                "page_range": (execution.page_range if execution is not None else "")
+                or (record.options.page_range if len(record.inputs) == 1 else ""),
                 "status": file_status,
                 "parse": project_parse(execution) if state.status == "completed" else None,
                 "output_files": project_output_files(execution) if state.status == "completed" else None,
@@ -199,6 +203,37 @@ def project_job_list_item(record: TaskRecord) -> dict[str, Any]:
     }
 
 
+def project_journal_job(mirror: Any, *, access_level: str) -> dict[str, Any]:
+    """重启镜像记录的 jobs 详情；键集与 :func:`project_job` 一致，运行期字段为空。
+
+    镜像只保留接单时可固化的部分，因此 ``progress`` / ``files`` 为空，``status`` 已是终态。
+    """
+    payload = mirror.payload
+    slots: list[str] = []
+    for fmt in payload.get("output_formats") or []:
+        for slot in TASK_FORMAT_TO_OUTPUT_SLOTS.get(str(fmt), ()):
+            if slot not in slots:
+                slots.append(slot)
+    for slot in payload.get("artifact_formats") or []:
+        if slot not in slots:
+            slots.append(slot)
+    return {
+        "job_id": mirror.task_id,
+        "status": mirror.status,
+        "created_at": mirror.created_at,
+        "started_at": mirror.started_at,
+        "finished_at": mirror.finished_at,
+        "tier": payload.get("tier"),
+        "output_formats": slots,
+        "access_level": access_level,
+        "progress": None,
+        "files": [],
+        "links": {"self": f"/v1/parse/jobs/{mirror.task_id}", "cancel": f"/v1/parse/jobs/{mirror.task_id}"},
+        "queued_ahead": None,
+        "model_status": None,
+    }
+
+
 def empty_output_files() -> OutputFiles:
     """空产物集合，供创建回执在没有产物时使用。"""
     return OutputFiles()
@@ -211,6 +246,8 @@ __all__ = [
     "TASK_TO_JOB_FILE_STATUS",
     "TASK_TO_JOB_STATUS",
     "empty_output_files",
+    "TERMINAL_TASK_STATUSES",
+    "project_journal_job",
     "output_slots_for",
     "output_slots_from_options",
     "project_error",

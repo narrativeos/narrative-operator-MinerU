@@ -3,13 +3,30 @@
 from __future__ import annotations
 
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 
 from mineru.parser import api_server
+from mineru.tasks.contracts import TaskFileItem, UploadTaskOptions
+from mineru.tasks.service import TaskFileRecord, TaskRecord
+
+
+def _task_record(task_id: str, status: str = "running") -> TaskRecord:
+    """监控页只读投影用得到最小任务记录。"""
+    options = UploadTaskOptions.model_validate({"tier": "flash", "output_formats": ["default"]})
+    record = TaskRecord(
+        id=task_id,
+        backend=None,
+        options=options,
+        inputs=[TaskFileItem(file_name="a.pdf", file_id="f0", sha256sum="a" * 64, bytes=8)],
+        directory=Path("/tmp"),
+        expires_at=0,
+        file_states=[TaskFileRecord(backend=None, file_id="f0", file_name="a.pdf", status=status)],
+    )
+    record.status = status
+    return record
 from mineru.parser.api_server import create_app
 
 
@@ -56,12 +73,16 @@ def test_monitor_state_reports_queue_and_model(tmp_path: Path, monkeypatch: pyte
 def test_monitor_state_reports_loading_for_running_job(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(api_server, "models_warm", lambda: False)
     with TestClient(_app(tmp_path)) as client:
-        store: api_server.JobStore = client.app.state.job_store
-        store.create(_request_payload(tmp_path), api_server.FileStore(tmp_path / "files"))
-        assert store._queue.claim("monitor-test", "parse_job") is not None
-        state = client.get("/monitor/state").json()
-        assert state["queue"] == {"pending": 0, "running": 1}
-        assert state["model_status"] == "loading"
+        record = _task_record("job_running")
+        try:
+            client.app.state.task_store._records[record.id] = record
+            client.app.state.task_journal.reserve(record.id, record.options, record.inputs)
+            state = client.get("/monitor/state").json()
+        finally:
+            client.app.state.task_store._records.pop(record.id, None)
+    # 观察后镜像与状态机一致：待排已转执行中。
+    assert state["queue"] == {"pending": 0, "running": 1}
+    assert state["model_status"] == "loading"
 
 
 def test_monitor_data_requires_api_key(tmp_path: Path) -> None:
@@ -82,10 +103,9 @@ def test_monitor_unload_idle_and_busy(tmp_path: Path, monkeypatch: pytest.Monkey
         assert response.json() == {"vlm": 0, "local": 0}
         assert calls == [1]
 
-        store: api_server.JobStore = client.app.state.job_store
-        store._tasks["job_busy"] = SimpleNamespace(done=lambda: False)
+        client.app.state.task_store._records["job_busy"] = _task_record("job_busy")
         busy = client.post("/monitor/unload", json={})
         assert busy.status_code == 409
         assert busy.json()["error"]["code"] == "jobs_active"
         assert calls == [1]
-        store._tasks.pop("job_busy")
+        client.app.state.task_store._records.pop("job_busy")

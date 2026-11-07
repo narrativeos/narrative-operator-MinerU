@@ -21,6 +21,7 @@ from typing import Any
 
 from ..queue import QueueFullError, QueueStore, default_queue_db_path
 from ..queue.types import CANCELED, DONE, FAILED, PENDING, RUNNING, QueueTask
+from .contracts import TaskFileInput, UploadTaskOptions
 from .service import TaskRecord
 
 # 与 fork 现有 jobs 队列同名，跨重启记录因此落在同一批行上。
@@ -67,7 +68,7 @@ def _now_iso() -> str:
 
 
 def record_payload(record: TaskRecord) -> dict[str, Any]:
-    """接单时可固化的那部分 jobs 描述；运行期字段由 :meth:`TaskJournal.update` 补写。"""
+    """把任务记录的可查询部分固化成镜像载荷。"""
     return {
         "job_id": record.id,
         "status": record.status,
@@ -92,12 +93,43 @@ class TaskJournal:
         path = Path(db_path) if db_path is not None else default_queue_db_path()
         self._queue = QueueStore(str(path), max_pending=max_pending)
         self.max_pending = max_pending
+        self.db_path = str(self._queue.db_path)
 
-    def admit(self, record: TaskRecord) -> None:
-        """登记一条待排记录；超过上限抛 :class:`QueueFullError`（路由侧转 429）。"""
-        self._queue.submit(JOB_TASK_TYPE, record_payload(record), task_id=record.id)
+    def check_capacity(self) -> None:
+        """建任务前的准入检查；超限抛 :class:`QueueFullError`（路由侧转 429 queue_full）。
 
-    def abandon(self, task_id: str) -> None:
+        task_id 由 ``TaskStore.create`` 生成，所以占位只能在建成后写；容量检查因此前置，
+        超限时根本不会创建任务。检查与写入非跨进程原子，上限是软限制（与队列一致）。
+        """
+        if self._queue.pending_count(task_type=JOB_TASK_TYPE) >= self.max_pending:
+            raise QueueFullError(self._queue.pending_count(task_type=JOB_TASK_TYPE), self.max_pending)
+
+    def reserve(self, task_id: str, options: UploadTaskOptions, inputs: list[TaskFileInput]) -> None:
+        """接单前占位；超过上限抛 :class:`QueueFullError`（路由侧转 429）。
+
+        任务记录此时还不存在，所以载荷由选项与清单就地构造，后续由 :meth:`update` 补写。
+        """
+        self._queue.submit(
+            JOB_TASK_TYPE,
+            {
+                "job_id": task_id,
+                "status": "pending",
+                "created_at": _now_iso(),
+                "started_at": None,
+                "finished_at": None,
+                "tier": options.tier,
+                "ocr_mode": options.ocr_mode,
+                "output_formats": list(options.output_formats),
+                "artifact_formats": list(options.artifact_formats),
+                "file_count": len(inputs),
+                "file_names": [item.file_name for item in inputs],
+                "error_code": None,
+                "error_message": None,
+            },
+            task_id=task_id,
+        )
+
+    def release(self, task_id: str) -> None:
         """接单后同请求内即失败时回收镜像行，避免留下永不到达终态的 pending。"""
         self._queue.cancel(task_id)
 
@@ -143,6 +175,10 @@ class TaskJournal:
             error_message=payload.get("error_message") or task.error_msg,
             payload=payload,
         )
+
+    def list_records(self, *, limit: int = 1000) -> list[JournalRecord]:
+        """镜像里的记录，按创建时间倒序；用于列出重启前已结束的 jobs。"""
+        return [self.get(task.id) for task in self._queue.list(task_type=JOB_TASK_TYPE, limit=limit) if self.get(task.id)]
 
     def queued_ahead(self, task_id: str) -> int:
         """与 fork 的 ``queued_ahead`` 同义：同类型中严格排在前面的待排数。"""
@@ -215,6 +251,7 @@ __all__ = [
     "RESTART_ERROR_MESSAGE",
     "TASK_TO_QUEUE_STATUS",
     "JournalRecord",
+    "TERMINAL_TASK_STATUSES",
     "QueueFullError",
     "TaskJournal",
     "record_payload",
