@@ -44,21 +44,22 @@ fork 的处理是 ADR-0041 D1-a：
 从 `api_server.py` 消失，是**搬迁**到 `parser/api_errors.py`，不是删除——公开异常类必须只有一个，
 否则 except 分支会漏接，直接变 500。
 
-## 明确的行为差异（不是纯增量）
+## 行为差异——逐条核实后的结果
 
-第 1、3、4 行是有意的**行为**差异；第 2 行只是**默认值**差异——显式配置了就按配置的来，
-配完之后与上游行为一致。
+上一版列的「四处分歧」里有**两处是误报**，本轮对着上游树逐条 grep 核实。
 
-| # | 差异 | 上游 | fork | 依据 |
-|---|---|---|---|---|
-| 1 | 启动期 tier 校准 | 按硬件/后端算出可用 tiers | 接受同名参数但**不做启动期校准** | 内容驱动的降级会带来不可复现的 tier 选择；tier 策略保持显式 |
-| 2 | 默认可见 GPU | 不写 `CUDA_VISIBLE_DEVICES`，由引擎自行决定 | **未显式配置时**写入 `"0"`，即默认第一张卡；已设置的值（含空串）原样沿用，`--gpu` / `--local-gpus` 通过子进程环境表达 | ADR-0037。选别的卡或多张卡是配置项：`CUDA_VISIBLE_DEVICES=1`、`--gpu 2`、`--local-gpus 0,1`，行为与上游相同 |
-| 3 | 请求校验严格度 | 容忍未知字段 | `_PYDANTIC_CONFIG` strict / `extra="forbid"`，未知字段 422 | 契约漂移要当场失败，不要静默吞掉 |
-| 4 | 过期产物的读取 | 到期即由清理路径处理 | 读取口 `FileStore.get_file` **把过期 parse_output 当不存在** | 结果保留期语义；输入文件不适用（其过期是上传窗口语义） |
+| 之前写的 | 核实结果 |
+|---|---|
+| strict / `extra="forbid"` 是 fork 收紧 | **误报**。上游自己的 `tasks/contracts.py` 就是 `ConfigDict(extra="forbid")`，
+它的 `api_server.py` 同样用 `_PYDANTIC_CONFIG`。两边一致 |
+| 上游在启动期按硬件/后端算 tiers，fork 不做 | **误报**。上游 4.1.7 的 `api_server.py` 里搜不到任何
+按硬件算 tiers 的代码。这是早先版本的说法，一直没回头验 |
+| 默认只用第一张卡 | 是**默认值**差异：未设置时写入 `"0"`，已设置（含空串）原样沿用 |
+| 过期产物在读取口当不存在 | **真实**，fork-only 的额外收紧（上游 `get_file` 不判过期） |
+| jobs 实现换成投影 | **真实**，见上节（D1-a） |
 
-第 2 行容易被读成「fork 只能使用第一张卡」，那不是本意：`prefer_first_cuda_device()` 只在
-`CUDA_VISIBLE_DEVICES` **未设置**时写入默认值，其余一律原样返回。需要跨卡时给
-`CUDA_VISIBLE_DEVICES=0,1`（或 `--gpu 0,1`、`--local-gpus 0,1`）即可，与上游行为一致。
+所以真正的差异只剩两条，而且都不是「改了上游已有的对外行为」：一条是**额外加严的读取门**，
+一条是**内部实现换成投影而对外形状守住**。其余均为增量。
 
 ## fork-only 的额外保证（纯增量）
 
@@ -69,10 +70,21 @@ monitor 只读快照与 TTL 复用、vLLM flashinfer JIT 环境修正、版本�
 
 ## 已知未对齐项
 
-上游 Tasks 面测试当前 7 条失败：5 条是 jobs / `/v1/files` 的存在性（上表的替换所致，按 D1-a 保留），
-2 条待读断言（`test_hash_preflight_sends_only_missing_file_bytes[router]`、
-`test_tasks_only_routes_and_health[api]`）。逐条定性见 `tests/unittest/conftest.py` 表旁注释，
-数量由 `scripts/ci/check_tasks_parity.py` 按测试身份统计。
+上游 Tasks 面测试当前 7 条失败：
+
+- 5 条是 jobs 轮询路由与全局 `/v1/files` 的存在性（上节的实现替换所致，按 D1-a 保留）。
+- `test_tasks_only_routes_and_health[api]`（`test_task_api.py:1166`）：上游要求 OpenAPI 里
+  `/v1/uploads*` 与 `/v1/parse/jobs*` 都不存在。`/v1/parse/jobs` 是立场；但 `/v1/uploads`
+  在 fork 是**自引用**的——`api_server.py:949` 就把这个 URL 发给客户端，并且它列在
+  `api_errors.py:62` 的 Tasks 面前缀里。删它是公共 API 删除，需要决定；把它从 OpenAPI 里藏起来
+  只为测试变绿更糟（路线存在而文档不写）。**按立场保留，此处记录代价。**
+- `test_hash_preflight_sends_only_missing_file_bytes[router]`（`test_task_http.py:379`）：
+  带错误凭证的请求经 Router 应返回 401，fork 返回 **502**。症状已测到：不是 worker 的状态码被
+  改写，而是 `proxy.py:116` 把 `httpx.HTTPError` 统一包成 `upstream_unavailable`。
+  **这是可对齐的代码项**，需要带 router 日志定位那一次请求为什么走成传输错误。
+
+逐条定性见 `tests/unittest/conftest.py` 表旁注释，数量由 `scripts/ci/check_tasks_parity.py`
+按测试身份统计。
 
 ## 一处需要修正的历史表述
 
