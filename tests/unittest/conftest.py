@@ -38,14 +38,10 @@ collect_ignore = [
     "test_parser_api_status.py",
     "test_pdf_page_id.py",
     "test_resource_retention.py",
-    # P2a 已解：create_app(tiers=..., retention_seconds=...) 现在被 fork 接受。
-    # 仍延后的两点：cascade 转发在 fake upstream 上得到 503（能力匹配），
-    # 以及注册探测的其余断言——见 ADR-0041 P2。
-    "test_router_admin.py",
+    # P2：create_app(tiers=..., retention_seconds=...) 已被 fork 接受；Router 的
+    # /v1/health 现在聚合 task_sources，级联后不再把自己降成「无上传通道」（原 503）。
+    # test_router_admin / test_router_cascade 已移出跳过表。
     "test_router_balancing.py",
-    "test_router_cascade.py",
-    "test_router_route_state.py",
-    "test_router_source_cache.py",
     "test_task_api.py",
     "test_task_file_states.py",
     "test_task_http.py",
@@ -53,7 +49,6 @@ collect_ignore = [
     "test_task_response_contract.py",
     "test_task_split_responses.py",
     "test_task_tiers.py",
-    "test_v1_router.py",
     "test_vlm_app_and_parser_snapshot_configuration.py",
 ]
 
@@ -80,7 +75,6 @@ SYNC_DEFERRED_SKIPS: dict[str, list[str]] = {
         "test_task_split_responses",
         "test_task_tiers",
         "test_tier_recommendation",
-        "test_v1_router",
         "test_vlm_remote",
     ],
     "ADR-0039 延后项：doclib 采用上游 ingest / queue / execution 拆分": [
