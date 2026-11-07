@@ -69,6 +69,7 @@ powershell -ExecutionPolicy Bypass -File .\setup.ps1 --help
 | `.\setup.ps1 api` | 启动 V1 解析 API（默认 8401）；NVIDIA 时同时启动 lmdeploy VLM 服务，CPU 时 VLM 内联 llama.cpp |
 | `.\setup.ps1 vlm` | 启动 OpenAI 兼容 VLM 服务（默认 8402，**需要 NVIDIA/lmdeploy**） |
 | `.\setup.ps1 all` | NVIDIA：VLM 服务 + Web UI；CPU：仅 Web UI（VLM 内联） |
+| `.\stop.ps1` | 停掉**本 checkout** 拉起的服务；不需要 .venv，别的 checkout 不受影响 |
 | `.\setup.ps1 status` | 探测各服务端口与 `/v1/health`，不启动进程 |
 | `.\setup.ps1 install` | 只建环境、装依赖并打印版本 |
 

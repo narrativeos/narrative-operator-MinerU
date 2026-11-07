@@ -36,7 +36,9 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Final
 
 # 服务端口表。定义在 mineru.monitor.services（监控页与 status 共用），但 launch.py 需要能在
@@ -82,7 +84,18 @@ MODE_HELP: dict[str, str] = {
     "status": "探测服务端口与 /v1/health，不启动进程",
     "monitor": "只读监控页（服务 / 模型状态 / GPU / 任务队列），参数透给 mineru-kit monitor",
     "install": "确认环境与依赖，打印版本后退出",
+    "stop": "停掉**本 checkout** 拉起的服务进程，不碰别的 checkout；不需要 .venv",
 }
+
+# 服务进程的命令行特征：launcher 固定用 `-m mineru.kit.main <service>` 拉起子进程，
+# 而解释器路径就在本 checkout 的 .venv 里，两个条件合起来足以把同一台机器上
+# 另一个 checkout 的服务区分开——停止不能靠端口猜，也不能按进程名扫全部。
+KIT_PROCESS_MARKER: Final = "mineru.kit.main"
+# 先 TERM 后 KILL 之间的等待；vLLM 这类子进程需要时间自己退出。
+STOP_GRACE_SECONDS: Final = 15.0
+
+# 不拉起服务的 mode：只读或纯环境操作，与 MODE_SERVICES / MODE_PORT_TARGET 无关。
+NON_LAUNCH_MODES: frozenset[str] = frozenset({"status", "install", "monitor", "stop"})
 
 # VLM 推理引擎取值。inline 是 fork 特有取值：不拉独立 VLM 服务，由 api-server/webui
 # 内联运行 llama.cpp（Windows / 无 NVIDIA 环境，参见 ADR-0038 与 docs/zh/usage/windows_setup.md）。
@@ -523,6 +536,113 @@ def _describe(options: Options) -> None:
         print(f"[info] {gpu_note}", flush=True)
 
 
+# ---------------------------------------------------------------------------- 停止
+
+
+def parse_process_table(text: str) -> list[tuple[int, str]]:
+    """解析进程表，同时接受 `ps` 的空格分隔与 Windows 的 `pid|命令行`。"""
+    table: list[tuple[int, str]] = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        pid_text, sep, args = line.partition("|") if "|" in line else line.partition(" ")
+        if not sep:
+            continue
+        try:
+            table.append((int(pid_text.strip()), args.strip()))
+        except ValueError:
+            continue
+    return table
+
+
+def is_service_process(args: str, checkout: Path) -> bool:
+    """只认本 checkout 拉起的服务进程：两个条件缺一不可。
+
+    只看 `mineru.kit.main` 会把同一台机器上其他 checkout 的服务一起杀掉；只看路径会把
+    一个无关的命令行里碰巧写了这个路径的进程杀了。停止走错一个字节就是别人的任务丢了。
+    """
+    if KIT_PROCESS_MARKER not in args:
+        return False
+    marker = str(checkout.resolve()).rstrip("/\\")
+    return f"{marker}/" in args or f"{marker}{os.sep}" in args
+
+
+def read_process_table() -> list[tuple[int, str]]:
+    """读取系统进程表；拿不到就报错，而不是默默当作“没在跑”。"""
+    if os.name == "nt":
+        query = "Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId)|$($_.CommandLine)\" }"
+        completed = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", query], capture_output=True, text=True, check=False
+        )
+    else:
+        completed = subprocess.run(["ps", "-eo", "pid=,args="], capture_output=True, text=True, check=False)
+    if completed.returncode != 0:
+        raise LauncherError(f"无法读取进程表（{completed.stderr.strip() or 'ps 不可用'}）")
+    return parse_process_table(completed.stdout)
+
+
+def stop_services(
+    checkout: Path,
+    *,
+    grace: float = STOP_GRACE_SECONDS,
+    table: list[tuple[int, str]] | None = None,
+    signal_fn: Callable[[int, bool], None] | None = None,
+) -> int:
+    """本 checkout 的服务全部停下；本来就没在跑也算成功。
+
+    `signal_fn` / `table` 是给测试的注入口，不是运行时注册——真实调用一律走默认实现。
+    """
+    rows = table if table is not None else read_process_table()
+    targets = [(pid, args) for pid, args in rows if is_service_process(args, checkout)]
+    signal_process = signal_fn or _signal_process
+    if not targets:
+        print("[stop] 本 checkout 没有在跑的服务，什么也没做。", flush=True)
+        return 0
+    for pid, args in targets:
+        print(f"[stop] TERM {pid}  {' '.join(args.split()[:5])}", flush=True)
+        signal_process(pid, terminate=True)
+    # 先确认是否真的还活着，再决定要不要 KILL——不看就发 KILL 会把已经退出的进程
+    # 也算成"没响应"，日志里就多出一条假的强制记录。
+    deadline = time.monotonic() + grace
+    alive = {pid for pid, _ in targets}
+    while alive:
+        alive = {pid for pid in alive if _process_alive(pid)}
+        if not alive or time.monotonic() >= deadline:
+            break
+        time.sleep(POLL_INTERVAL_SECONDS)
+    for pid in sorted(alive):
+        print(f"[stop] KILL {pid}（{grace:g}s 内没退出）", flush=True)
+        signal_process(pid, terminate=False)
+    print(f"[stop] 已停止 {len(targets)} 个进程。", flush=True)
+    return 0
+
+
+def _process_alive(pid: int) -> bool:
+    if os.name == "nt":
+        listed = subprocess.run(["tasklist", "/FI", f"PID eq {pid}"], capture_output=True, text=True, check=False).stdout
+        return str(pid) in listed
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _signal_process(pid: int, *, terminate: bool) -> None:
+    """TERM / KILL 的平台差子集中在这里；调用方不需要知道 Windows 用 taskkill。"""
+    try:
+        if os.name == "nt":
+            command = ["taskkill", "/PID", str(pid), "/T"] + ([] if terminate else ["/F"])
+            subprocess.run(command, capture_output=True, check=False)
+        else:
+            os.kill(pid, signal.SIGTERM if terminate else signal.SIGKILL)
+    except (ProcessLookupError, PermissionError, OSError) as exc:
+        print(f"[stop] 跳过 {pid}：{exc}", file=sys.stderr, flush=True)
+
+
 def main(argv: list[str] | None = None) -> int:
     raw = list(sys.argv[1:] if argv is None else argv)
     if raw and raw[0] in PASS_THROUGH_MODES:
@@ -535,6 +655,9 @@ def main(argv: list[str] | None = None) -> int:
             return exc.code
         return 0 if exc.code is None else 2
 
+    if options.mode == "stop":
+        # 停止不依赖 mineru 包与任何已装依赖：根目录就是进程归属的依据。
+        return stop_services(Path(__file__).resolve().parents[2])
     if options.mode == "status":
         return print_status(options)
     if options.mode == "install":

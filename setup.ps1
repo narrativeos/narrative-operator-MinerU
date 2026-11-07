@@ -7,7 +7,9 @@
   （单一实现，模式与选项与 Linux / macOS 完全一致）。
 
     .\setup.ps1                       # 默认 api：VLM 服务 + V1 解析 API
-    .\setup.ps1 api|webui|vlm|router|all|status|install
+    .\setup.ps1 api|webui|vlm|router|all|status|install|stop
+
+  停服务用 .\stop.ps1（不需要 .venv，只停本 checkout 拉起的服务）。
     .\setup.ps1 --help
 
   VLM 引擎由 launch.py 静态决定：有 nvidia-smi → lmdeploy/vllm（auto）；无 NVIDIA →
@@ -37,11 +39,11 @@ $MineruKit = Join-Path $VenvDir "Scripts\mineru-kit.exe"
 
 function Write-Info([string]$Message) { Write-Host "[setup] $Message" }
 
-# status / --help 是只读请求，不创建环境也不装依赖。
+# status / stop / --help 是只读或纯环境请求，不创建环境也不装依赖。
 $ReadOnly = $false
 $SkipInstall = if ($env:MINERU_SKIP_INSTALL) { $true } else { $false }
 foreach ($arg in $Arguments) {
-  if ($arg -in @("status", "--help", "-h")) { $ReadOnly = $true; $SkipInstall = $true }
+  if ($arg -in @("status", "stop", "--help", "-h")) { $ReadOnly = $true; $SkipInstall = $true }
 }
 
 function Find-Uv {

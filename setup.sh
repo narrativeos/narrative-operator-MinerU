@@ -2,7 +2,9 @@
 # MinerU 本地一键启动（Linux / macOS）：首次运行建环境并装依赖，之后只启动服务。
 #
 #   ./setup.sh                 # 默认 api：VLM 服务 + V1 解析 API
-#   ./setup.sh api|webui|vlm|router|all|status|install
+#   ./setup.sh api|webui|vlm|router|all|status|install|stop
+#
+# 停服务用 ./stop.sh（不需要 .venv，只停本 checkout 拉起的服务）。
 #   ./setup.sh --help
 #
 # 本脚本只管环境与依赖，服务编排全部在 mineru/kit/launch.py（单一实现）。
@@ -27,7 +29,7 @@ READ_ONLY=0
 skip_install="${MINERU_SKIP_INSTALL:-0}"
 for arg in "$@"; do
   case "$arg" in
-    status | --help | -h) READ_ONLY=1; skip_install=1 ;;
+    status | stop | --help | -h) READ_ONLY=1; skip_install=1 ;;
   esac
 done
 

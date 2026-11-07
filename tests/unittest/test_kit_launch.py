@@ -61,7 +61,9 @@ def value_of(command_flags: list[str], option: str) -> str:
 
 
 def test_mode_tables_are_consistent() -> None:
-    assert set(launch.MODE_SERVICES) == set(launch.MODE_HELP) - {"status", "install", "monitor"}
+    # 例外表来自生产侧常量，测试不再自己硬编一份（否则加一个只读 mode 就得改两处）。
+    assert set(launch.MODE_SERVICES) == set(launch.MODE_HELP) - launch.NON_LAUNCH_MODES
+    assert launch.NON_LAUNCH_MODES <= set(launch.MODE_HELP)
     assert set(launch.MODE_SERVICES) == set(launch.MODE_PORT_TARGET)
     assert set(launch.PASS_THROUGH_MODES) <= set(launch.MODE_HELP)
     for mode, names in launch.MODE_SERVICES.items():
@@ -69,6 +71,47 @@ def test_mode_tables_are_consistent() -> None:
         assert set(names) <= set(launch.DEFAULT_PORTS), mode
         assert launch.MODE_PORT_TARGET[mode] in names, mode
     assert set(launch.DEFAULT_PORTS) == set(launch.HEALTH_PATHS) == set(launch.PORT_ENV_NAMES)
+
+
+def test_parse_process_table_accepts_both_dialects() -> None:
+    """POSIX 的 `pid args` 与 Windows 的 `pid|命令行` 都要能读。"""
+    table = launch.parse_process_table("  12 api-server --port 8401\n34|python -m mineru.kit.main router\nbroken line\n")
+    assert table == [(12, "api-server --port 8401"), (34, "python -m mineru.kit.main router")]
+
+
+def test_is_service_process_requires_marker_and_this_checkout(tmp_path: Path) -> None:
+    """两个特征缺一不可，否则另一台 checkout 的服务会被误杀。"""
+    checkout = tmp_path / "mineru"
+    checkout.mkdir()
+    mine = f"{checkout}/.venv/bin/python -m mineru.kit.main api-server --port 8401"
+    other = "/srv/other-checkout/.venv/bin/python -m mineru.kit.main api-server --port 8401"
+    assert launch.is_service_process(mine, checkout)
+    assert not launch.is_service_process(other, checkout)
+    # 命令行里只是提到了这个路径，但不是 mineru-kit 进程。
+    assert not launch.is_service_process(f"tail -f {checkout}/server.log", checkout)
+
+
+def test_stop_services_is_quiet_and_clean_when_nothing_runs(tmp_path: Path) -> None:
+    called: list[tuple[int, bool]] = []
+    assert launch.stop_services(tmp_path, table=[], signal_fn=lambda pid, terminate: called.append((pid, terminate))) == 0
+    assert called == []
+
+
+def test_stop_services_signals_only_this_checkout(tmp_path: Path) -> None:
+    """命中的一律 TERM；别的 checkout 一个字节都不碰。"""
+    checkout = tmp_path / "mineru"
+    checkout.mkdir()
+    mine = f"{checkout}/.venv/bin/python -m mineru.kit.main api-server --port 8401"
+    foreign = "/srv/other/.venv/bin/python -m mineru.kit.main api-server --port 8402"
+    signals: list[tuple[int, bool]] = []
+    code = launch.stop_services(
+        checkout,
+        grace=0.0,
+        table=[(999_999, mine), (999_998, foreign)],
+        signal_fn=lambda pid, terminate: signals.append((pid, terminate)),
+    )
+    assert code == 0
+    assert signals == [(999_999, True)]
 
 
 def test_launch_module_imports_only_stdlib() -> None:

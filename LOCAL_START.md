@@ -113,7 +113,25 @@ $env:MINERU_GPU = "1"; powershell -ExecutionPolicy Bypass -File .\setup.ps1 all
 ./setup.sh vlm          # 只启动 OpenAI 兼容 VLM 服务
 ./setup.sh all          # VLM 服务 + Web UI
 ./setup.sh install      # 只装环境，不启动
+./setup.sh stop         # 停掉本 checkout 拉起的服务（等价于 ./stop.sh）
 ```
+
+## 3.1 停止服务
+
+后台启动的服务、或者忘了开在哪个终端的，用根目录的停止入口：
+
+```bash
+./stop.sh               # Linux / macOS
+.\stop.ps1             # Windows
+```
+
+- **只停本 checkout**：进程必须同时带 `-m mineru.kit.main` 和本仓库路径两个特征，
+  同一台机器上另一个 checkout 的服务不会被牵连。
+- **不需要 `.venv`**：launcher 只用标准库，环境装坏了也能停。
+- 没有在跑的东西时正常退出 0；先 `TERM`，15 秒没退再 `KILL`。
+- 前台 `./setup.sh` 用 `Ctrl+C` 停就够了，这个入口是为后台准备的。
+
+进程归属判定只有一份实现，在 `mineru/kit/launch.py`；shell 脚本不写任何服务逻辑。
 
 双卡机器上只占用一张卡（默认 GPU 0，另一张留给其他服务）：
 
