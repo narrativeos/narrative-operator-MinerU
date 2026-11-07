@@ -66,6 +66,32 @@ Tasks 面按实际输出构造声明 `task_output_formats`、`parse.tier` 报告
 按 surface 选择错误体形状、下载 MIME 与 `Content-Disposition` 对齐并支持单段 Range/206/416、
 monitor 只读快照与 TTL 复用、vLLM flashinfer JIT 环境修正、版本标签 `+narrative`。
 
+## office 用例偶发失败：追捕记录（未定位）
+
+`test_pdf_analyze_visual_blocks.py::test_doc_analyze_office_returns_model_json_without_pdf_processing`
+在 xdist 全量里偶发 `StopIteration`（先后见过 `[ppt]`、`[odt]`），单独跑该文件全绿。
+
+已排除：`stage_timer`（无人设 `MINERU_PROFILE_STAGES`，office 链上也没有它）、docvortex 的
+perf_counter（都在 PDF 路径）、环境变量继承与 setenv 泄漏。生产侧 `analysis/office.py:39,41`
+正好读两次表，是确定的。
+
+计时桩已改成会带调用栈失败（`_PerfBudget`，预算仍是 2 次）。之后跑了约 48 轮全量
+（每轮 4370 passed，约 51 秒一次）：**桩一次也没开枪，office 用例一次也没红过。**
+期间出现过 1 次别的失败，但那轮**不是**桩报告的——它的身份和消息**丢了**，因为循环把每轮
+日志写到同一个文件名，只在匹配到桩的标记时才留存。这是探针毁掉自己证据的第三次，写法上要
+避免：每轮独立文件名，任何非零失败都留存，不是只按预期标记留存。
+
+重跑配方（每轮约 1 分钟，失败轮自动留存）：
+
+    for i in $(seq 1 40); do
+      .venv/bin/python -m pytest tests/unittest -q -n 8 --no-cov --tb=long \
+        --junitxml=/tmp/f_$i.xml >/tmp/f_$i.log 2>&1
+      grep -l "perf_counter 被调用" /tmp/f_$i.log
+    done
+
+观测频率约 1/50，所以要把样本拉到几百轮才谈得上定位。桩已经armed——真撞的时候，它会自己
+报出多按一次表的那个调用点。
+
 ## Router 默认不认证，是上游设计还是 fork 漏改
 
 真实服务 smoke 里 `GET /v1/usage` 经 Router 直接返回 200，查下来**不是 fork 的漏改，是上游
