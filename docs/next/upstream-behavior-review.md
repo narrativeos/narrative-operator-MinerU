@@ -66,6 +66,43 @@ Tasks 面按实际输出构造声明 `task_output_formats`、`parse.tier` 报告
 按 surface 选择错误体形状、下载 MIME 与 `Content-Disposition` 对齐并支持单段 Range/206/416、
 monitor 只读快照与 TTL 复用、vLLM flashinfer JIT 环境修正、版本标签 `+narrative`。
 
+## D-14 开工前测量：doclib 的 queue / execution 拆分只差接线
+
+把 conftest 里 doclib 那组 8 个文件临时解禁跑一遍：**45 passed / 33 failing**。
+
+失败聚类几乎全是**签名漂移**，不是语义分歧：
+
+| 数量 | 消息 | 位置 |
+|---|---|---|
+| 23 | `DoclibServer.__init__() missing 2 required keyword-only arguments: 'config' and 'health'` | `app.py:46` |
+| 3 | 模块上没有 `load_doclib_server_config` | `app.py` |
+| 3 | `_setup_logging` / `_resolve_log_level` 不认 `global_level` | `app.py:659,664` |
+| 2 | `ParseWorkerPool.__init__() got multiple values for argument 'num_workers'` | `app.py:181` |
+
+**顺手查出一个真实缺陷**：doclib server 的入口在树里就是坏的，不是"测试没跟上"。
+
+```
+app.create_app()  → NameError: name 'config' is not defined
+app.main()        → NameError: name 'config' is not defined
+```
+
+`create_app` 在 `cfg is None` 时读模块级 `config`（不存在），而 `DoclibServer` 早已改成
+`(state, *, config, health, title)`——**新形状已经落地，老调用点没跟着改**。这条被那组 skip
+盖住了：能被它抓到的测试正好全在跳过表里。
+
+拆分本身其实**已经做完**：`parse_queue_svc.py`（455 行）、`parse_execution_svc.py`（599 行）都在树里，
+`ParseWorkerPool` 的测试也已经按 `(queue_svc, execution_svc, num_workers=…)` 调用。缺的是接线：
+
+- `create_app` / `main`：换成 `load_doclib_server_config()`，构造 `DoclibServer(state, config=…, health=…)`；
+- `_setup_logging` / `_resolve_log_level` 增加 `global_level`，语义是**显式的 `doclib.log.level` 优先**，
+  其次进程级 global，再默认；
+- `app.py:181` 的 `ParseWorkerPool(state.parse_svc, …)` 改成传两个 svc；`parse_svc` 目前仍自己持有
+  `QueueStore`（`parse_svc.py:41,275` 等 6 处），这部分是真正要搬的；
+- `mineru/queue` 退化为可选后端。
+
+切片顺序按代价来：S1 入口与日志签名（小，能一次解掉 29 条并修掉 NameError）→ S2 pool 与
+`parse_svc` 的队列所有权（大）→ S3 抬 `mineru/queue` 为可选。S1 之后剩下的就该只是 S2 的量。
+
 ## office 用例偶发失败：追捕记录（未定位）
 
 `test_pdf_analyze_visual_blocks.py::test_doc_analyze_office_returns_model_json_without_pdf_processing`
