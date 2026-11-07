@@ -238,9 +238,49 @@ D1 不动 doclib。状态机与队列归属分两轮改，否则回归面翻倍�
 - 监控的采集与判定仍然只有 `mineru.monitor` 一套（ADR-0036）；D1 P1 只需在那里加一个
   TaskStore 计数适配器，状态词表已有一处定义与现有测试钉住。
 
+## P1 翻转的执行清单（F1，一个原子提交）
+
+前置件全部就位且各自带测试：内核（`api_server.py` 内 `ExecutionStore`）、fork 执行期扩展、
+只读投影 `jobs_projection.py`、写方向 `jobs_bridge.py`、三项保证 `tasks/journal.py`。
+剩下的确实只是装配，但**必须一次做完**，所以这里把每一处落点写死。
+
+装配形态（实测确认，避免下次重新摸索）：
+
+* 调用链已经是一条：`TaskStore` → `ApiTaskBackend`（`task_backend.py`）→ `ExecutionStore`。
+  因此翻转**不新增**状态机，只把 jobs 路由从 `JobStore` 挪到这条链上。
+* 服务门面不需要新写：`ExecutionStore` 已经带 `runtime_owner`、`_record_usage`、`shutdown`、
+  并发信号量（`api_server.py` 内 3393 行起）。`JobStore` 里那套 `runtime_owner` / `usage` /
+  `is_idle` / `_closing` 是重复的一份，翻转时**删除**而不是搬运。
+
+改动点：
+
+1. `create_app`：构造 `TaskStore(retention)` + `TaskJournal(job_db_path, max_pending)` +
+   `ExecutionStore`；`include_router(build_task_router(...))`；`runtime_owner` 与
+   `_model_idle_reaper` 改用 `ExecutionStore` 那份；`job_store.resume_pending()` →
+   `journal.recover()`（语义已定：恢复成中断记录，不续跑）。
+2. 4 条 jobs 路由：`create` 走 `jobs_bridge`（先 `journal.reserve` 拿准入，超限 `QueueFullError`
+   → `429 queue_full`；再 `TaskStore.create`；失败 `journal.release`）；`get` 先查 `TaskStore`
+   未命中再查 journal（跨重启可查）；`list` 合并两者按 created_at 倒序；`cancel` 走
+   `TaskStore.cancel` + `journal.update`，已终态 409，未知 404。
+3. 投影出口：`jobs_projection.project_job*` 替换 `JobStore.build_response`；
+   `queued_ahead` 由 `journal.queued_ahead` 提供（其余情况 null）。
+4. 监控：`monitor_routes` 的队列计数读 `journal.counts()`，其余仍读共享 snapshot。
+5. 删除 `JobStore` / `_JobRecord` / `_run_job`，`mineru.queue` 在 api-server 侧只剩
+   `TaskJournal` 用到的 `QueueStore`（doclib 不受影响，ADR-0041 D1-b 不变）。
+
+受影响测试（实测计数）：`tests/` 内 49 处引用，7 个文件 —
+`test_api_server_queue.py`、`test_api_server_layout_pdf.py`、`test_api_server_translate.py`、
+`test_api_server_monitor.py`、`test_model_lifecycle.py`、`test_flash_html.py`、
+`test_layout_pdf_output.py`。用到的入口只有 `JobStore(...)`、`job_store.create`、
+`job_store._jobs`、`job_store.build_response`、`api_server._run_job`：前者随门面消失，
+`_run_job` 的直接调用要改成走 HTTP 路由（translate / layout_pdf 两个文件是主要改写点）。
+
+出口判据：契约快照 + 投影 + bridge + kernel + journal 五套测试全绿；全量全绿；
+`test_tasks_kernel_seam.py` 的缺符号集合为空；真实 round trip 与 master 字节一致。
+
 ## 待决问题
 
-### D1-d 翻转会让 jobs 丢掉三项 fork 现有保证（P1 翻转的阻断项）
+### D1-d 翻转会让 jobs 丢掉三项 fork 现有保证（已定：选项 B，见 `mineru/tasks/journal.py`）
 
 前置切片（内核落地、fork 执行期扩展、只读投影、写方向映射）都已进分支并全绿。真要把
 api-server 翻到 Tasks 内核时，实测发现 fork 的 jobs 比上游 Tasks 多三项**对外可见**的保证，
