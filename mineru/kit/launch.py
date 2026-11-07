@@ -354,6 +354,39 @@ class Service:
     port: int
 
 
+# 启动器自己会传的 flag。用户用 --extra 再传同一个时，**用户的显式取值赢**——但这件事
+# 必须显式做，不能指望「typer 恰好取最后一个」：那依赖子命令解析器的偶然行为，而且日志里
+# 会出现 `--local-gpus 0 --local-gpus none` 这种自相矛盾的命令行，读的人无法判断真实生效值。
+MANAGED_FLAGS: dict[str, tuple[str, ...]] = {
+    "vlm": ("--engine", "--host", "--port", "--data-parallel-size", "--gpu-memory-utilization"),
+    "api": ("--host", "--port", "--vlm-server-url", "--tier"),
+    "webui": ("--server-name", "--server-port", "--enable-api", "--max-pages"),
+    "router": ("--host", "--port", "--local-gpus"),
+}
+
+
+def merge_extra_args(name: str, args: list[str], extra: list[str]) -> tuple[list[str], list[str]]:
+    """合入透传参数，返回最终命令行与「覆盖了什么」的说明。"""
+    managed = MANAGED_FLAGS.get(name, ())
+    supplied = {token for token in extra if token.startswith("-")}
+    merged: list[str] = []
+    notes: list[str] = []
+    index = 0
+    while index < len(args):
+        token = args[index]
+        if token in managed and token in supplied:
+            index += 1
+            if index < len(args) and not args[index].startswith("-"):
+                notes.append(f"{token} {args[index]} → 由 --extra 指定")
+                index += 1
+            else:
+                notes.append(f"{token} → 由 --extra 指定")
+            continue
+        merged.append(token)
+        index += 1
+    return [*merged, *extra], notes
+
+
 def _kit_command(args: list[str]) -> list[str]:
     """固定用当前解释器的模块入口，避免 venv PATH 差异。"""
     return [sys.executable, "-m", "mineru.kit.main", *args]
@@ -393,7 +426,9 @@ def build_services(options: Options, ports: dict[str, int]) -> list[Service]:
             if options.gpu_pinned and options.gpu != "none":
                 args += ["--local-gpus", options.gpu]
         if name == primary and options.extra:
-            args += list(options.extra)
+            args, notes = merge_extra_args(name, args, list(options.extra))
+            for note in notes:
+                print(f"[info] {name}: {note}", flush=True)
         services.append(
             Service(name=name, args=_kit_command(args), env=build_environment(options, extra_env), port=ports[name])
         )

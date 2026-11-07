@@ -73,6 +73,31 @@ def test_mode_tables_are_consistent() -> None:
     assert set(launch.DEFAULT_PORTS) == set(launch.HEALTH_PATHS) == set(launch.PORT_ENV_NAMES)
 
 
+def test_merge_extra_args_lets_explicit_value_win_without_duplicating() -> None:
+    """--extra 与启动器自己那份冲突时只留一条，并且要说清覆盖了什么。"""
+    args, notes = launch.merge_extra_args("router", ["router", "--local-gpus", "0", "--port", "8500"], ["--local-gpus", "none"])
+    assert args == ["router", "--port", "8500", "--local-gpus", "none"]
+    assert notes == ["--local-gpus 0 → 由 --extra 指定"]
+
+
+def test_merge_extra_args_keeps_launcher_args_when_extra_is_unrelated() -> None:
+    args, notes = launch.merge_extra_args("api", ["api-server", "--port", "8401"], ["--url-source", "allow-all"])
+    assert args == ["api-server", "--port", "8401", "--url-source", "allow-all"]
+    assert notes == []
+
+
+def test_merge_extra_args_handles_flags_without_value() -> None:
+    """布尔 flag 后面紧跟的是下一个 flag，不能把别人的值当自己的值吃掉。"""
+    args, notes = launch.merge_extra_args("webui", ["webui", "--enable-api", "--max-pages", "80"], ["--enable-api"])
+    assert args == ["webui", "--max-pages", "80", "--enable-api"]
+    assert notes == ["--enable-api → 由 --extra 指定"]
+
+
+def test_every_service_names_its_managed_flags() -> None:
+    """静态映射：新加服务的启动器参数必须同时登记，否则 --extra 去重会静默失效。"""
+    assert set(launch.MANAGED_FLAGS) == {"vlm", "api", "webui", "router"}
+
+
 def test_parse_process_table_accepts_both_dialects() -> None:
     """POSIX 的 `pid args` 与 Windows 的 `pid|命令行` 都要能读。"""
     table = launch.parse_process_table("  12 api-server --port 8401\n34|python -m mineru.kit.main router\nbroken line\n")
