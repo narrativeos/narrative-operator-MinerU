@@ -300,6 +300,16 @@ class QueueStore:
 
     # ── observation ────────────────────────────────────────────────
 
+    def delete(self, task_id: str) -> bool:
+        """Delete one task row.  Returns True when a row was removed."""
+        conn = self._connect()
+        try:
+            cursor = conn.execute("DELETE FROM tasks WHERE id=?", (task_id,))
+            conn.commit()
+            return cursor.rowcount > 0
+        finally:
+            conn.close()
+
     def get(self, task_id: str) -> QueueTask | None:
         conn = self._connect()
         try:

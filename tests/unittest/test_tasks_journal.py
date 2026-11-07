@@ -8,6 +8,8 @@ journal 只被单向写入：这里验证的是「跨重启可查」「准入 42
 from __future__ import annotations
 
 import hashlib
+import time
+import time as time_module
 from pathlib import Path
 
 import pytest
@@ -21,7 +23,12 @@ def _admit(journal: TaskJournal, record: TaskRecord) -> None:
     journal.reserve(record.id, record.options, record.inputs)
 
 
-def _record(task_id: str, *, status: str = "pending", finished: bool = False) -> TaskRecord:
+def _finished_iso(offset_seconds: int = 0) -> str:
+    """相对当前时刻的终态时间戳，测试不依赖日历。"""
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time_module.time() + offset_seconds))
+
+
+def _record(task_id: str, *, status: str = "pending", finished: bool = False, finished_at: str | None = None) -> TaskRecord:
     options = UploadTaskOptions.model_validate({"tier": "flash", "output_formats": ["default"]})
     record = TaskRecord(
         id=task_id,
@@ -34,7 +41,7 @@ def _record(task_id: str, *, status: str = "pending", finished: bool = False) ->
     )
     record.status = status
     if finished:
-        record.finished_at = "2026-07-29T10:00:05Z"
+        record.finished_at = finished_at or _finished_iso()
     return record
 
 
@@ -154,3 +161,53 @@ def test_journal_stays_out_of_the_execution_path() -> None:
     assert "journal" not in inspect.getsource(service).lower()
     assert "journal" not in inspect.getsource(task_backend).lower()
     assert JOB_TASK_TYPE == "parse_job"
+
+
+def test_expired_terminal_mirror_is_collected(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """镜像必须跟 TaskStore 一起到期，否则 jobs 面能查到早已过期的任务。"""
+    import time as time_module
+
+
+    journal = TaskJournal(tmp_path / "queue.db", retention_seconds=60)
+    record = _record("job-expired", status="completed", finished=True)
+    _admit(journal, record)
+    journal.update(record)
+    assert journal.get(record.id) is not None
+
+    real_time = time_module.time
+    monkeypatch.setattr(time_module, "time", lambda: real_time() + 61)
+
+    assert journal.collect_expired() == 1
+    assert journal.get(record.id) is None
+    assert journal.list_records() == []
+    journal.close()
+
+
+def test_unexpired_and_unfinished_mirrors_survive(tmp_path: Path) -> None:
+    """未到期终态与未终态的行都不能被回收——回收只在队列侧终态时间戳越界时发生。"""
+    journal = TaskJournal(tmp_path / "queue.db", retention_seconds=3600)
+    fresh = _record("job-fresh", status="completed", finished=True, finished_at=_finished_iso(300))
+    running = _record("job-running", status="running")
+    for record in (fresh, running):
+        _admit(journal, record)
+        journal.update(record)
+
+    assert journal.collect_expired() == 0
+    assert {item.task_id for item in journal.list_records()} == {"job-fresh", "job-running"}
+    journal.close()
+
+
+def test_without_retention_journal_keeps_rows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """不配保留期就等于不回收（与 TaskStore 的 retention_seconds=0 语义一致）。"""
+    from mineru.tasks import journal as journal_module
+
+    journal = TaskJournal(tmp_path / "queue.db")
+    record = _record("job-keep", status="failed", finished=True, finished_at=_finished_iso(-10**6))
+    _admit(journal, record)
+    journal.update(record)
+
+    real_time = journal_module.time.time
+    monkeypatch.setattr(journal_module.time, "time", lambda: real_time() + 10**9)
+    assert journal.collect_expired() == 0
+    assert journal.get(record.id) is not None
+    journal.close()

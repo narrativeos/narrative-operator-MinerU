@@ -15,7 +15,9 @@ Tasks 内核是内存态，而 fork 的 jobs 一直有三项对外保证：跨�
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +32,8 @@ RESTART_ERROR_CODE = "server_restarted"
 RESTART_ERROR_MESSAGE = "Server restarted while the job was running"
 
 # Tasks 状态 → 队列状态。终态用队列自身的终态，便于队列侧统计。
+TERMINAL_QUEUE_STATUSES = frozenset({DONE, FAILED, CANCELED})
+
 TASK_TO_QUEUE_STATUS: dict[str, str] = {
     "waiting-file": PENDING,
     "pending": PENDING,
@@ -89,9 +93,16 @@ def record_payload(record: TaskRecord) -> dict[str, Any]:
 class TaskJournal:
     """jobs 记录的镜像写入、准入与重启恢复。"""
 
-    def __init__(self, db_path: str | Path | None = None, *, max_pending: int = 100) -> None:
+    def __init__(
+        self,
+        db_path: str | Path | None = None,
+        *,
+        max_pending: int = 100,
+        retention_seconds: int | None = None,
+    ) -> None:
         path = Path(db_path) if db_path is not None else default_queue_db_path()
         self._queue = QueueStore(str(path), max_pending=max_pending)
+        self._retention_seconds = retention_seconds
         self.max_pending = max_pending
         self.db_path = str(self._queue.db_path)
 
@@ -161,6 +172,7 @@ class TaskJournal:
         self._queue.update_payload(record.id, payload, status=TASK_TO_QUEUE_STATUS.get(record.status, PENDING))
 
     def get(self, task_id: str) -> JournalRecord | None:
+        self.collect_expired()
         task = self._queue.get(task_id)
         if task is None or task.type != JOB_TASK_TYPE:
             return None
@@ -177,6 +189,7 @@ class TaskJournal:
         )
 
     def list_records(self, *, limit: int = 1000) -> list[JournalRecord]:
+        self.collect_expired()
         """镜像里的记录，按创建时间倒序；用于列出重启前已结束的 jobs。"""
         return [self.get(task.id) for task in self._queue.list(task_type=JOB_TASK_TYPE, limit=limit) if self.get(task.id)]
 
@@ -203,8 +216,40 @@ class TaskJournal:
             changed += 1
         return changed
 
+    def collect_expired(self) -> int:
+        """按保留期回收终态镜像行，返回删除条数。
+
+        ``TaskStore`` 的记录会到期，镜像不会自动跟上：不回收的话镜像表无上限增长，
+        jobs 面还能查到早已过期的任务（Tasks 面此时已经 404，两个面对外不一致）。
+        到期判据优先取镜像 payload 里的 ``finished_at``（TaskStore 写入的任务终态时间），
+        没有再退回队列自身的 ``done_at``。只用 ``done_at`` 是不够的：镜像的行不一定被 worker
+        领取过，没进入过 running 就没有 done_at，这类终态行会永远留着。未到期或非终态的行原样保留。
+        """
+        if not self._retention_seconds:
+            return 0
+        cutoff_ms = int(time.time() * 1000) - self._retention_seconds * 1000
+        removed = 0
+        for task in self._queue.list(task_type=JOB_TASK_TYPE, limit=10_000):
+            finished_ms = _finished_ms(task)
+            if task.status in TERMINAL_QUEUE_STATUSES and finished_ms is not None and finished_ms <= cutoff_ms:
+                removed += int(self._queue.delete(task.id))
+        return removed
+
     def close(self) -> None:
         self._queue.close()
+
+
+def _finished_ms(task: QueueTask) -> int | None:
+    """终态时刻（epoch 毫秒）：先看镜像写的 finished_at，再退回队列的 done_at。"""
+    raw = task.payload.get("finished_at") if isinstance(task.payload, dict) else None
+    if isinstance(raw, str):
+        try:
+            return int(datetime.strptime(raw, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp() * 1000)
+        except ValueError:
+            pass
+    elif isinstance(raw, (int, float)):
+        return int(raw * 1000) if raw < 10**12 else int(raw)
+    return task.done_at
 
 
 def _first_started_at(record: TaskRecord) -> str | None:

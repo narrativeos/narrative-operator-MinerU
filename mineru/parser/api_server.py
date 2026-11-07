@@ -2415,7 +2415,7 @@ def create_app(
     executions = ExecutionStore(concurrency=concurrency, retention_seconds=retention)
     executions.install(application.state)
     application.state.task_store = TaskStore(retention_seconds=retention)
-    application.state.task_journal = TaskJournal(job_db_path or None, max_pending=100)
+    application.state.task_journal = TaskJournal(job_db_path or None, max_pending=100, retention_seconds=retention)
     application.add_middleware(GZipMiddleware, minimum_size=1000)
     application.add_middleware(
         CORSMiddleware,
