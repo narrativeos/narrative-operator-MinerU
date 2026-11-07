@@ -71,10 +71,19 @@ SYNC_DEFERRED_SKIPS: dict[str, list[str]] = {
     #
     # test_v1_router 与 router 系列已复核转绿并移出本表。
     # 剩余 8 条已定位到三条根：
-#   (a) 真实缺口：F1 之后有两把保留期时钟——TaskStore.record.retention_epoch 与
-#       ExecutionStore 的 `_ExecutionRecord`。上游测试拨 TaskStore 那把，过期后
-#       GET /v1/tasks/{id} 应 404，fork 仍由执行快照答 200。结果详情同理。
-#       修法：Tasks 详情以 TaskStore 记录存在与否为准，执行快照只做补全。
+#   (a) 真实缺口：保留期过后 GET /v1/tasks/{id} 仍 200。已排除三项：详情路由确实走
+#       TaskStore.lookup（tasks/http.py:224，lookup 先 collect_expired）；两个 store 默认
+#       保留期是 86400 不是 0；测试对 time.time() 的 monkeypatch 对 service.py 有效；
+#       record.operation.done() 也满足（测试先 await 过）。上一轮写的「详情应改为以
+#       TaskStore 记录为准」是错的修法——它已经以它为准。剩下的候选只有一个：请求时的
+#       task_store 是否就是测试改 retention_seconds 的那个实例（tasks/service.py:148
+#       只有一个 TaskStore 类，无子类覆盖）——已证伪：探针确认请求路径上的 TaskStore
+#       就是 app.state.task_store 同一对象，retention_seconds=86400，未知 id 正常 404。
+#       五个假设均排除，这个 200 仍未解释——不要继续推理，得在真实请求里看分支。
+#       新发现（fork 独有）：tasks/journal.py 完全没保留期——无 retention / collect_expired，
+#       只有 recover() 把 running 标 failed。journal 镜像行因此永不过期：一是表无上限
+#       增长，二是 jobs 面能查到早已过期的任务。上游无 journal，这缝是 fork 自己的
+#       （D1-d 选项 B 当时只约束了「不驱动执行」，没要求镜像也要到期）。
 #   (b) fork 立场：`GET /v1/parse/jobs/{task_id}` 上游断言 404（该面已删），fork 按
 #       D1-a 长期保留 jobs 只读投影——这条差异**要保留**，不该为了绿而删表面。
 #       同族：`GET /v1/files` 上游断言 404（全局枚举已删），fork 的 jobs 投影和客户端靠它。
