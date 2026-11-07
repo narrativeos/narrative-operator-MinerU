@@ -310,6 +310,28 @@ D1 不动 doclib。状态机与队列归属分两轮改，否则回归面翻倍�
 出口判据：契约快照 + 投影 + bridge + kernel + journal 五套测试全绿；全量全绿；
 `test_tasks_kernel_seam.py` 的缺符号集合为空；真实 round trip 与 master 字节一致。
 
+## P2 复核：Tasks 面差异分桶
+
+解开 7 个上游 Tasks 测试文件的跳过后实跑：**217 passed / 111 failed**。按失败原因聚美后，
+111 条其实只归为两类，而且一类占绝对多数：
+
+| _bucket_ | 条数 | 代表断言 | 定性 |
+|---|---|---|---|
+| **结果包 (zip)** | ≈76 | `'application/octet-stream' == 'application/zip'`、`quality_tier_unavailable: No worker supports requested task formats` | **还没做** |
+| tier 协商 / 启动校准 | ≈8 | `api_server has no attribute '_tiers_for_server_tiers'`、档位列表顺序差 | **fork 立场**（不做硬件推断） |
+| Files 词表 | 4 | `KeyError: 'file_name'`（fork 是 `filename`） | 真实漂移，小 |
+| `features.sources` 词表 | 1 | `{'file_id','inline','url'} == {'upload','url'}` | 已由 `task_sources` 隔开门 | 
+| 其余 | ≈20 | 流式读取守卫、OpenAPI `delete` 操作、计数 | 待细看 |
+
+两个结论：
+
+1. **zip 结果包是单项最大的缺口，也是前面那个 503 的同一条根。** fork 的 Tasks 面现在只能交
+   单个文件，多个输出格式时上游交的是 zip 结果包。`mineru/utils/zip_utils.py:zip_directory` 已经
+   在 jobs 路径用了，缺的是内核路径的结果包构造与 MIME。补上它预计能一次清掉三分之二的失败。
+2. tier 协商那一桶不是「没做完」，而是 fork 有意不做启动校准与硬件推断。这部分应该写成明确
+   立场（要么给出与上游同形的静态 `_tiers_for_server_tiers`，要么声明这些用例属于 fork 不采
+   纳的范围），不应继纭挂在一条笼统的延后理由里。
+
 ## 待决问题
 
 ### D1-d 翻转会让 jobs 丢掉三项 fork 现有保证（已定：选项 B，见 `mineru/tasks/journal.py`）
