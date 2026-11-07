@@ -617,8 +617,12 @@ class UsageCurrent(BaseModel):
 
 class UsageLimits(BaseModel):
     model_config = _PYDANTIC_CONFIG
-    max_pages_per_file: int = 1000
-    max_file_size_bytes: int = _MAX_FILE_SIZE_BYTES_DEFAULT
+    # 这两个**不作声明**：本服务不执行按页或按文件大小的一次性上限。URL 下载预算另有
+    # 一个真实存在的开关（max_url_bytes），要报就该报那个。此前这里写着 1000 页与 200 MB，
+    # 是把「一个常量的值」当成「服务承诺的上限」广播出去了——Router 那边同一个字段一直报
+    # None（kit/router/app.py），fork 自己两个面都不一致。
+    max_pages_per_file: int | None = None
+    max_file_size_bytes: int | None = None
     max_files_per_job: int = _MAX_FILES_PER_JOB_DEFAULT
     max_concurrent_jobs: int = 1
     max_file_retention_days: int | None = None
