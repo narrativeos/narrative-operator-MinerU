@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+
 import pytest
 
 
@@ -50,6 +52,20 @@ collect_ignore = [
     "test_task_tiers.py",
     "test_vlm_app_and_parser_snapshot_configuration.py",
 ]
+
+PARITY_PROBE_ENV = "MINERU_PARITY_PROBE"
+
+# 上游 Tasks 面的延后文件：门禁按这些文件统计失败位置。
+PARITY_PROBE_MODULES: tuple[str, ...] = (
+    "test_task_api",
+    "test_task_file_states",
+    "test_task_http",
+    "test_task_outputs",
+    "test_task_response_contract",
+    "test_task_split_responses",
+    "test_task_tiers",
+    "test_native_server_contract",
+)
 
 SYNC_DEFERRED_SKIPS: dict[str, list[str]] = {
     # ADR-0039 D5：理由必须具体。P1 之后实测复核（2026-07-29）——
@@ -137,11 +153,17 @@ SYNC_DEFERRED_SKIPS: dict[str, list[str]] = {
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
     """按 ADR-0039 的延后清单给相关测试打上 skip，保留可 grep 的理由。"""
     reasons = {module: reason for reason, modules in SYNC_DEFERRED_SKIPS.items() for module in modules}
+    # 上游对齐门禁（scripts/ci/check_tasks_parity.py）用这个开关把 Tasks 面的延后文件
+    # **放开来跑**，然后按「失败位置集合」与基线比对。跳过表是给人看的长期状态，
+    # 门禁要的是每次都能重新数一遍——靠人临时删表项去核对，就是这几轮里出过错的做法。
+    probing = os.environ.get(PARITY_PROBE_ENV) == "1"
     for item in items:
         module_module = getattr(item, "module", None)
         if module_module is None:
             continue
         module = module_module.__name__.rsplit(".", 1)[-1]
+        if probing and module in PARITY_PROBE_MODULES:
+            continue
         reason = reasons.get(module)
         if reason is not None:
             item.add_marker(pytest.mark.skip(reason=reason))
