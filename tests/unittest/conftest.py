@@ -38,6 +38,9 @@ collect_ignore = [
     "test_parser_api_status.py",
     "test_pdf_page_id.py",
     "test_resource_retention.py",
+    # P2a 已解：create_app(tiers=..., retention_seconds=...) 现在被 fork 接受。
+    # 仍延后的两点：cascade 转发在 fake upstream 上得到 503（能力匹配），
+    # 以及注册探测的其余断言——见 ADR-0041 P2。
     "test_router_admin.py",
     "test_router_balancing.py",
     "test_router_cascade.py",

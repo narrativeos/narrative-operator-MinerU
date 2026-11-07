@@ -36,6 +36,9 @@ def normalize_service_url(url: str) -> str:
             and bool(parsed.host)
             and not parsed.username
             and not parsed.password
+            and "?" not in normalized  # 空查询也拒：`http://h?` 会让来源判定与上游分叉
+            and "#" not in normalized
+            and "@" not in normalized  # httpx 会把空 userinfo 抹平，必须在原文上拒
             and not parsed.query
             and not parsed.fragment
             and not any(char.isspace() or ord(char) < 32 for char in normalized)

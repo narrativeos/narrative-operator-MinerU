@@ -55,7 +55,16 @@ from ..queue import QueueFullError, default_queue_db_path
 from ..tasks.http import build_task_router
 from ..tasks.journal import TaskJournal
 from ..tasks.service import TaskRecord, TaskStore
-from ..types import SERVER_TIERS, TIERS_BY_SERVER_TIER, DeploymentTier, PageInfo, ServerTier, Tier, select_default_quality_tier
+from ..types import (
+    SERVER_TIERS,
+    TIERS,
+    TIERS_BY_SERVER_TIER,
+    DeploymentTier,
+    PageInfo,
+    ServerTier,
+    Tier,
+    select_default_quality_tier,
+)
 from ..utils.async_utils import drain_future, run_sync
 from ..model.runtime.ownership import RuntimeOwner, runtime_owner
 from ..utils.logger import configure_global_log_level
@@ -108,6 +117,7 @@ from .jobs_outputs import (
     render_layout_pdf_bytes,
     render_translated_layout_pdf_bytes,
 )
+from collections.abc import Collection
 from .jobs_translate import TranslateRequest, require_translate_credentials, translate_parse_result
 from .payload_bytes import (
     json_utf8_bytes,
@@ -1953,6 +1963,30 @@ def _request_tiers_for_server_tier(tier: ServerTier, *, no_flash: bool, no_advan
     ]
 
 
+def _declared_request_tiers(enabled: list[Tier], declared: Collection[Tier] | None) -> list[Tier]:
+    """把显式声明的请求档位限制在本进程已启用的集合内。
+
+    ``tiers`` 声明的是「这台服务对外接受哪些 tier」，不能越过 ``tier`` 与
+    ``--no-flash`` / ``--no-advanced`` 得出的能力上限。越界就在启动时立刻报错，
+    而不是等某次请求撞上 400 才知道配置写错了。
+    """
+    if declared is None:
+        return enabled
+    wanted = set(declared)
+    unknown = sorted(str(tier) for tier in wanted if tier not in TIERS)
+    if unknown:
+        raise ValueError(f"Unknown request tier(s): {', '.join(unknown)}")
+    if not wanted:
+        raise ValueError("tiers must contain at least one request tier")
+    beyond = [tier for tier in TIERS if tier in wanted and tier not in set(enabled)]
+    if beyond:
+        raise ValueError(
+            f"Tiers {', '.join(beyond)} are not served by this server; raise the server tier or drop "
+            "no_flash / no_advanced, or omit tiers to use the server default"
+        )
+    return [tier for tier in TIERS if tier in wanted]
+
+
 def _runtime_options_for_server_tiers(tiers: list[Tier]) -> dict[Tier, ParserRuntimeOptions]:
     """为展开后的请求 tier 生成独立 runtime，API server 只允许 tier 决定 backend/effort。"""
     return {tier: runtime_options_for_tier(tier) for tier in tiers}
@@ -2143,6 +2177,7 @@ def create_app(
     *,
     upload_dir: str = "",
     tier: ServerTier | None = None,
+    tiers: Collection[Tier] | None = None,
     no_flash: bool = False,
     no_advanced: bool = False,
     concurrency: int = 1,
@@ -2158,6 +2193,7 @@ def create_app(
     model_idle_ttl_s: float | None = None,
     vlm_config: VlmConfig | None = None,
     job_db_path: str = "",
+    retention_seconds: int | None = None,
 ) -> FastAPI:
     """Create a FastAPI application implementing the MinerU v1 REST API.
 
@@ -2165,6 +2201,13 @@ def create_app(
     ----------
     upload_dir:
         Directory for uploaded files and parse artifacts.
+    tiers:
+        Exact request tiers this server accepts.  Must stay inside the ceiling
+        implied by ``tier`` / ``no_flash`` / ``no_advanced``; a wider declaration
+        fails at startup instead of surprising a client at request time.
+    retention_seconds:
+        Result lease window for both the Tasks store and the execution store.
+        Defaults to the execution store's own default when not given.
     tier:
         Server capability ceiling. ``"flash"`` exposes Flash, ``"basic"``
         exposes Flash and Basic, and ``"standard"`` exposes all request tiers.
@@ -2208,7 +2251,9 @@ def create_app(
     """
     upload_dir = upload_dir or ""
     tier = _normalize_server_tier(tier)
-    server_tiers = _request_tiers_for_server_tier(tier, no_flash=no_flash, no_advanced=no_advanced)
+    server_tiers = _declared_request_tiers(
+        _request_tiers_for_server_tier(tier, no_flash=no_flash, no_advanced=no_advanced), tiers
+    )
     tier_runtime_options = _runtime_options_for_server_tiers(server_tiers)
     default_tier = select_default_quality_tier(tier_runtime_options)
     effort = effort_for_tier(tier)
@@ -2333,10 +2378,11 @@ def create_app(
     FileStore(_upload_dir).install(application.state)
     # ADR-0041 F1：唯一状态机是 TaskStore（其下 ExecutionStore）；journal 只负责准入、
     # 跨重启镜像与排队可见性。JobStore 退役，jobs 读写口在 jobs_service / jobs_projection。
-    executions = ExecutionStore(concurrency=concurrency)
+    # 结果保留期两侧共用同一个租约窗口（不传则沿用执行存储的默认值）。
+    retention = retention_seconds if retention_seconds is not None else ExecutionStore().retention_seconds
+    executions = ExecutionStore(concurrency=concurrency, retention_seconds=retention)
     executions.install(application.state)
-    # 结果保留期与 ExecutionStore 默认值一致，两侧同一份租约窗口。
-    application.state.task_store = TaskStore(retention_seconds=86400)
+    application.state.task_store = TaskStore(retention_seconds=retention)
     application.state.task_journal = TaskJournal(job_db_path or None, max_pending=100)
     application.add_middleware(GZipMiddleware, minimum_size=1000)
     application.add_middleware(

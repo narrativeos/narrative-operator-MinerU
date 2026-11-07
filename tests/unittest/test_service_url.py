@@ -26,7 +26,10 @@ def test_service_url_keeps_mount_prefixes() -> None:
     assert normalize_service_url("http://host/v1/api") == "http://host/v1/api"
 
 
-@pytest.mark.parametrize("bad", ["http://u:p@host/", "http://host/x?a=1", "http://host/x#f", "ftp://host/", "  "])
+@pytest.mark.parametrize(
+    "bad",
+    ["http://u:p@host/", "http://@host/", "http://host/x?a=1", "http://host/x#f", "http://host?", "http://host#", "ftp://host/", "  "],
+)
 def test_service_url_rejects_unusable_forms(bad: str) -> None:
     with pytest.raises(ValueError):
         normalize_service_url(bad)
