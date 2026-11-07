@@ -1723,7 +1723,7 @@ async def get_file_content(
     """Download parse-output content."""
     rec = store.get_file(file_id)
     data = store.read_file_data(file_id)
-    disposition = f"attachment; filename*=UTF-8''{quote(rec.filename)}"
+    disposition = _content_disposition(rec.filename)
     return Response(content=data, media_type=_download_media_type(rec.filename), headers={"Content-Disposition": disposition})
 
 
@@ -1740,6 +1740,18 @@ _DOWNLOAD_MEDIA_TYPES: dict[str, str] = {
     ".md": "text/markdown",
     ".tex": "text/x-tex",
 }
+
+
+def _content_disposition(filename: str) -> str:
+    """ASCII 文件名用上游那份朴素写法，非 ASCII 才上 RFC 5987 的 filename*。
+
+    一律发 `filename*=UTF-8''…` 在纯 ASCII 名字上也能下载，但对不上上游的响应头，
+    以后按响应头做断言或比对的用例都会白差一条。
+    """
+    if filename.isascii():
+        escaped = filename.replace("\\", "\\\\").replace('"', '\\"')
+        return f'attachment; filename="{escaped}"'
+    return f"attachment; filename*=UTF-8''{quote(filename)}"
 
 
 def _download_media_type(filename: str) -> str:
