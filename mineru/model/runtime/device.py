@@ -13,7 +13,9 @@ from typing import Final, Literal
 # 通过 getattr(torch, name) 探测可用性的附加加速后端，按优先级排列；xpu 为 Intel GPU 原生后端。
 PROBE_TORCH_DEVICE_APIS: tuple[str, ...] = ("xpu", "gcu", "musa", "mlu", "sdaa")
 
-# 服务默认只用第一张卡，多卡机器上其余显卡留给其他进程。
+# 未显式配置时的默认可见设备：第一张卡。这是**默认值**而不是限制——已经设置
+# CUDA_VISIBLE_DEVICES（包括空串）时原样沿用，选别的卡或多张卡都是配置项。
+# 与启动器的 DEFAULT_GPU 保持一致，由 test_service_default_gpu.py 钉住。
 DEFAULT_CUDA_VISIBLE_DEVICE: Final = "0"
 
 
