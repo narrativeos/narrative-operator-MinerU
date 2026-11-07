@@ -238,6 +238,38 @@ D1 不动 doclib。状态机与队列归属分两轮改，否则回归面翻倍�
 - 监控的采集与判定仍然只有 `mineru.monitor` 一套（ADR-0036）；D1 P1 只需在那里加一个
   TaskStore 计数适配器，状态词表已有一处定义与现有测试钉住。
 
+## P1 翻转结果（F1 已落地）
+
+出口判据全部达成。落地时暴露的事必须记录，因为它们推翻了清单里的假设：
+
+* **镜像写入时机**：``TaskStore`` 没有状态变更回调，journal 的镜像在「有人观察」时写入
+  （jobs 详情、列表与监控页都是轮询入口，写入有界）。队列侧终态是粘性的，迟到的非终态写不会
+  把状态往回带，重复写幂等。**准入上限与 ``queued_ahead`` 同源**（都读镜像的待排行），
+  因此两者永不矛盾。
+* **重复的模型类是真 bug**：fork 侧 ``api_server.ErrorDetail`` / ``FileParseInfo`` 与
+  ``mineru.tasks.contracts`` 的同名模型是两个类。``GET /v1/tasks/{id}`` 在真实运行时直接 500
+  （pydantic 要求 tasks 侧模型）。归一在唯一出口 ``ExecutionStore.snapshot()``：错误与 parse
+  信息转成 tasks 模型，``tier`` 从执行请求补，jobs 投影再按词表裁掉。错误信封同样收敛到
+  ``mineru/parser/api_errors.py`` 一个类——否则 jobs 路由抛出的类不会被异常处理器匹配。
+* **文档型产物的代价**：上游结果包在多格式时是 zip，不能当 jobs 的槽位文件，因此文档槽位一律
+  由 ``collect_outputs`` 生成——多格式时文档被渲染两次（一次进结果包）。D1 只要求唯一状态机，
+  不要求字节只落一次；要省这次渲染得改上游产物模型，另开决策。
+* **``page_range`` 不再是已知语义差**：条目直接取上游快照里「实际解析页范围」，多文件同样正确；
+  只有排队中的条目回落到任务级声明。P0 差异表里那条作废。
+* **``/v1/tasks*`` 成为 fork 服务的一部分**：契约快照的路径集合按四路径更新。
+* **来源策略校验的 fork 签名**：``_validate_source_policy`` 要求三个策略参数都显式传入，
+  内核路径原先只传 ``allow_http_source``，任何任务一提交就 ``task_submission_failed``。
+* **真实 round trip**：13 页样例 ``status=completed``、``page_range=1-13``、
+  ``parser_version=4.1.7+narrative``、markdown≈636219、middle_json≈96498，``/v1/tasks/{id}``
+  与 ``/monitor/state`` 同时正常。同一构建两次运行 636219，另一轮 636210（与翻转前记录的 master
+  值相同）——**引擎侧存在运行间抖动，不能对外承诺逐字节一致**，跨表面一致性只断言结构与计数。
+* 退役：``JobStore`` / ``_JobRecord`` / ``_run_job`` 已从 ``api_server.py`` 删除（约 -700 行），
+  api-server 侧 ``mineru.queue`` 只剩 ``TaskJournal`` 用到的 ``QueueStore``。
+
+测试面：契约快照 + 投影 + 写方向 + 内核 + journal 五套全绿；7 个受影响测试文件已改写
+（``_run_job`` 直调改走 HTTP；``JobStore`` 白盒断言改走 journal / ``_jobs_view`` /
+``jobs_service.is_busy``）。分支全量 **4234 passed / 0 failed / 907 skipped**。
+
 ## P1 翻转的执行清单（F1，一个原子提交）
 
 前置件全部就位且各自带测试：内核（`api_server.py` 内 `ExecutionStore`）、fork 执行期扩展、
