@@ -53,6 +53,22 @@ collect_ignore = [
     "test_vlm_app_and_parser_snapshot_configuration.py",
 ]
 
+# 门禁给出的 8 条失败身份，逐条读过断言（旧结论建立在只数一个文件的漏测之上，作废）：
+#
+# 【fork 立场，保持不修】5 条
+#   test_task_api:234 ×2 —— 上游断言 GET /v1/parse/jobs/{task_id} 404，该面在上游已删。
+#   test_task_api:1151  —— 上游断言 GET /v1/files 404，全局枚举在上游已删。
+#   test_split_responses:79 —— 404 对 405，同一族「上游删了这条路由」。
+#   test_split_responses:141、test_openapi_separates_operation_schemas ——
+#     OpenAPI 里 DELETE /v1/files 的存在性。
+#   依据 D1-a：jobs 面作为长期只读投影保留。为绿删表面正好违背已定立场。
+#
+# 【待查】3 条
+#   test_task_http::test_router_keeps_tls_proxy_headers_on_the_public_hop_only
+#   test_task_http::test_hash_preflight_sends_only_missing_file_bytes[router]
+#   test_task_api::test_tasks_only_routes_and_health[api]
+#   前两条都在 router 部署上：一跳/多跳的头部处理，与「只补缺失分片」的预检语义。
+#
 PARITY_PROBE_ENV = "MINERU_PARITY_PROBE"
 
 # 上游 Tasks 面的延后文件：门禁按这些文件统计失败位置。
