@@ -43,7 +43,8 @@ fork api-server 的公开面：`/v1/health`、`/v1/models`、`/v1/models/{model}
   形状转换，不维护第二套记录、第二套存储、第二套配额。
 - 监控页与 `mineru-kit monitor` 的队列计数从 `mineru/queue` 切到 `TaskStore`，来源仍然唯一
   （ADR-0036 的约束不变）。
-- `mineru/queue` 继续服务 doclib 与批处理，直到 D2 收口；不因 D1 提前退役。
+- `mineru/queue` 继续服务 doclib 与批处理，直到 D2 收口；不因 D1 提前退役。（D2=D-14 已收口：
+  doclib 已不用共享队列，它只剩下 jobs 侧的 journal 存储与运维 CLI。）
 - 不做双内核开关。两套路由可以同时存在，但只能有一个状态机；配置项只用于选择暴露哪些路由，
   不用于选择内核。
 
@@ -379,4 +380,5 @@ api-server 翻到 Tasks 内核时，实测发现 fork 的 jobs 比上游 Tasks �
 
 - 上游同步方向重新一致：Router、客户端、doclib 与 api-server 说同一种异步协议。
 - jobs 表面长期保留（D1-a），但只是一个只读投影；进度只有 `TaskStore` 一个来源。
-- `mineru/queue` 的职责收窄到 doclib 与批处理，D2 收口时再决定是否退役。
+- `mineru/queue` 的职责收窄到 doclib 与批处理，D2 收口时再决定是否退役。（D-14 S2/S3 的结果：
+  doclib 已退出，退役问题变成 jobs 侧要不要无队列模式——backlog D-18。）

@@ -13,6 +13,14 @@
 例外是 doclib：它用 `parses` 表自己排队，不接入本队列（§5）。doclib 的代码不再导入本模块，
 因此队列后端开不开、文件在不在，都不影响 doclib 工作。
 
+引用面是收在一起的（D-14 S3）：除本包以外只有三个模块可以导入 `mineru.queue` ——
+`mineru/tasks/journal.py`（jobs 的镜像存储与准入）、`mineru/kit/commands/queue.py`（运维 CLI）、
+`mineru/monitor/snapshot.py`（CLI 本机快照的只读回退）。`api_server` 以前直接从这里面取
+`QueueFullError` 和默认库路径，现在两者都从 `mineru.tasks.journal` 拿（`default_job_db_path()`），
+所以整个服务侧只有 journal 一个模块引用队列——换后端或抬成可选后端只需改那一个文件。
+`tests/unittest/test_tasks_architecture.py` 按这份清单做静态门禁，防上游同步把
+`from ..queue import …` 重新带回 api-server，也防新代码把共享队列当第二个状态机接上。
+
 队列本身只负责**存储、排序、领取、终结**；`payload` 是提交方拥有的不透明 JSON 对象，队列不理解其内容。
 
 ```
@@ -121,6 +129,10 @@
 ### 独立 worker
 
 `WorkerPool` 提供通用的"领取-执行-终结"循环（`TaskHandler` 回调），可被任何进程用于消费指定类型的任务。
+
+> 现状（D-14 S3 核实）：`claim` / `reclaim_stale` / `WorkerPool` 目前**没有生产调用方**——
+> api-server 的执行已走 `TaskStore`（ADR-0041 F1），doclib 走 `parses` 表。它们作为批处理接入点
+> 保留（有 `test_queue_worker.py` 看着），但不属于任何服务启动路径；不要把它当作现役队列证据。
 
 ## 6. 迁移
 

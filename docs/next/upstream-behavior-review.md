@@ -188,10 +188,28 @@ app.main()        → NameError: name 'config' is not defined
 **本轮后的上游差异计数**（`git diff --numstat sync/upstream-4.1.7 -- mineru`）：新增 18、改动 14、
 **删除 1**。这是 fork 第一次删除上游文件，原因是上游仍从这里启动 doclib 而 fork 不走这条路。
 
-### 剩下的 S3
+### S3 落地记录：引用面收进一条缝，D-14 结束
 
-把 `mineru/queue` 抬为可选后端。今天它仍是 Tasks 日志（跨重启的 jobs 记录）、V1 api_server 与
-monitor 快取的硬依赖；doclib 这一侧已经不需要它了（见 [队列规范](queue.md)）。
+机器核实的引用面（除 `mineru/queue/` 自身）只有四处：`tasks/journal.py`、`parser/api_server.py`、
+`kit/commands/api_server.py`、`kit/commands/queue.py`，加上 `monitor/snapshot.py` 的函数内惰性导入。
+
+- 把 `api_server`（上游冲突面积最大的文件）和 `kit api-server` 里的 `from ..queue import
+  QueueFullError, default_queue_db_path` 改成从 `mineru.tasks.journal` 取：journal 新增
+  `default_job_db_path()` 并把已有的 `QueueFullError` 显式导出。抛的还是同一个类，所以 429
+  `queue_full` 与现有测试的异常相等关系没变（真实入口探测：默认路径仍解析到
+  `$MINERU_HOME/queue.db`，显式 `--job-db-path` 仍原样使用）。
+- 新增静态门禁（`test_tasks_architecture.py`）：除本包外引用 `mineru.queue` 的模块必须恰好等于
+  {`tasks/journal.py`, `kit/commands/queue.py`, `monitor/snapshot.py`}。这条替「口头上的可选后端」
+  撑住边界：上游同步想重新接上时会当场红，而不是靠人记住。
+- 队列那半（`claim` / `reclaim_stale` / `WorkerPool`）核实为**无生产调用方**：执行在 `TaskStore`，
+  doclib 在 `parses` 表。保留作为批处理接入点（`test_queue_worker.py` 看着），不退役也不当作现役队列。
+- 诚实结论：**D-14 的「可选后端」只对 doclib 与不走 jobs API 的入口成立**。对 jobs 路径它仍是
+  硬依赖——ADR-0041 D1-d 选了「复用 `QueueStore`、不新增存储实现」，本轮不逆着那个决定偷偷加
+  一层后端抽象。要不要一个无队列的 jobs 模式是产品决定，记为 backlog D-18。
+
+**验收**：全量 **4456 passed / 828 skipped**（新增一条门禁用例），Tasks 门禁 no drift；服务侧对
+`mineru.queue` 的引用从 2 个模块降到 0，doclib 仍是 0。D-14 到此结束；遗留的产品决策在
+D-17（doclib 待排上限）与 D-18（jobs 无队列模式）。
 
 ## office 用例偶发失败：追捕记录（未定位）
 

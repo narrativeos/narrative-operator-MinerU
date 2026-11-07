@@ -106,8 +106,11 @@ fork 的 `_parse_result_from_job` 随上游删除，远端解析客户端改为 
 1. 采用上游 api_server（Tasks、tier 协商、启动校准），把 fork 的 jobs 面改为 Tasks 之上的
    兼容层或删除；同一轮恢复 `api_client` 的 jobs/Tasks 轮询一致性，关闭 D4 缺口。
 2. doclib 切到 `parse_queue_svc` + `parse_execution_svc`，`mineru/queue` 退化为可选后端。
-   前半已在 D-14 S1/S2 完成（入口接线已做，旧的复合服务已删除，`mineru/doclib` 不再导入
-   `mineru.queue`）；后半——把共享队列抬成可选后端——仍待做（它仍是 Tasks 日志与 V1 的依赖）。
+   D-14 S1/S2/S3 已收口：入口已接线，旧的复合服务已删除，`mineru/doclib` 对 `mineru.queue`
+   的引用为零并有静态门禁；服务侧的引用也收进了 `mineru/tasks/journal.py` 一条缝。
+   诚实边界：对 jobs 路径共享队列仍是硬依赖（ADR-0041 D1-d：复用 `QueueStore`，不新增存储
+   实现），所以「可选」只对 doclib 与不走 jobs API 的入口成立；要不要无队列的 jobs
+   模式已记为 backlog D-18。
 3. webui/gradio 采用上游结构，保留平台标记的 `mlx-vlm` 与 ADR-0038 的引擎选择。
 4. DocVortex：无收口动作，按 D6 由 fork 长期维护；只在 DocVortex 发版时 rebase 补丁并抬 git pin。
 5. 删除 `tests/unittest/conftest.py` 中对应的 skip/ignore 条目。
