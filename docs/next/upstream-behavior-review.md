@@ -98,6 +98,16 @@ app.main()        → NameError: name 'config' is not defined
   其次进程级 global，再默认；
 - `app.py:181` 的 `ParseWorkerPool(state.parse_svc, …)` 改成传两个 svc；`parse_svc` 目前仍自己持有
   `QueueStore`（`parse_svc.py:41,275` 等 6 处），这部分是真正要搬的；
+- **5 处 `get_health()` 调用的是已经不存在的符号**（`app.py:57,227`、`parse_svc.py:1247,1269` 等）。
+  `background/parse_server_health.py` 里没有 `get_health`，也没有模块级单例——健康状态已经改成
+  **每个应用持有一个 `ParseServerHealth`**（见 `parse_server_state.py` 的类说明）。实测：
+
+      from mineru.doclib.background.parse_server_health import get_health
+      → ImportError: cannot import name 'get_health'
+
+  其中一处就在 `create_app` 的 `startup()` 里，也就是说 **doclib server 连启动都会 ImportError**；
+  另外两处在 doclib 解析路径的探测分支上。这些调用点是旧「模块单例」设计的残留，属于 D-14
+  要一并收的接线活，不是新 bug。
 - `mineru/queue` 退化为可选后端。
 
 切片顺序按代价来：S1 入口与日志签名（小，能一次解掉 29 条并修掉 NameError）→ S2 pool 与
