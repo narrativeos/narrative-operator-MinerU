@@ -1,11 +1,38 @@
 # fork 与上游 4.1.7 的行为差异审查
 
-对照 `sync/upstream-4.1.7`（= 上游 `21d6eea0`）逐文件比对，只回答一个问题：
+> **比对基准的更正（先读这一条）**：本页早先的所有版本把 `sync/upstream-4.1.7` 当上游用，那是
+> 错的——它的顶点 `21d6eea0` 是 **fork 侧提交**（父提交 `00b9b594` 也是 fork 的，祖先里才包含
+> 上游 `fe086b3a`），内容是「合并上游 4.1.7 ＋按 ADR-0039 保留 fork 立场」的产物。用它做基准，
+> 量出来的是「fork 在同步之后自己改了什么」，不是「fork 与上游差什么」。
+>
+> 真上游基准：`upstream/master`（当前 `8cd08422`），4.1.7 的发布提交是 `fe086b3a`。
+> 两个口径的差别是量级上的：`mineru/` 下 **vs 真上游：新增 38 / 改动 49 / 删除 0**；
+> vs 那条 fork 侧合并分支：新增 11 / 改动 22 / 删除 1。
+>
+> 因此本文件早先某些「上游也如此」的归类需要重读；已核实的错判列在下面「错判修正」一节。
+
+对照上游 `fe086b3a`（`chore(release): prepare MinerU 4.1.7`）逐文件比对，只回答一个问题：
 **fork 相对上游，是加东西，还是改了上游已有的行为。**
 
-比对方法：`git diff --numstat sync/upstream-4.1.7 HEAD -- mineru`，再按「上游是否存在该文件」
-分类，并对两边都有的文件比对顶层符号集合与路由路径字面量。工具输出全部落盘
-（`/tmp/ns.txt`），结论按符号与路径给出，不靠印象。
+比对方法：`git diff --name-status fe086b3a master -- mineru`，再按「上游是否存在该文件」分类，
+并对两边都有的文件比对顶层符号集合与路由路径字面量。结论按符号与路径给出，不靠印象；
+**不得用 `sync/upstream-4.1.7` 代替上游**。
+
+## 错判修正
+
+用真上游 `fe086b3a` 重测后推翻的四条（都己在对应小节改写，这里集中列出以免以讹传论）：
+
+| 早先的说法 | 机器重测的结果 |
+|---|---|
+| 「`mineru/queue` 是 fork 也在用的上游模块」 | 真上游**没有 `mineru/queue`**，它是 fork 独有模块（引入提交 `fbcc5257`） |
+| 「4.1.7 同步把复合 `ParseService` 带回来了」 | 真上游**没有 `doclib/services/parse_svc.py`**；它是 fork 自有文件（`0a7bb5c9` 引入、`680d56ee` 拆出队列与执行）。「把它带回树里」的是一次 fork 侧合并，不是上游 |
+| 「上游 doclib 有共享队列提供的待排上限」 | 上游 doclib 用 `parses` 表排队，**本来就没有待排上限**（上游 `parse_queue_svc.py` 无 `max_pending`/`pending_count`）——fork 在这一点上与上游一致 |
+| 「上游 jobs 是队列即状态机，一份代码两种语义」 | 上游 api_server 是 Tasks 原生（`include_router(build_task_router(...))`），**无 `JobStore`、无 `/v1/parse/jobs`**；`JobStore` 与 `resume_pending` 都是 fork 自己的旧实现 |
+
+两条止得住的结论：上游 doclib 启动恢复就是 `UPDATE parses SET status=failed WHERE status=parsing`
+且不动 pending（与 D-14 S1 的立场一致）；上游 `create_app` 用 `resolve_server_tiers(tiers, vlm_config=…)`
+做 auto 启动校准，`_preload_server_models` 不接 `language`（OCR 语言在请求级）——这两条是 P3
+真正的 fork↔上游行为差，见 backlog D-13。
 
 ## 上游同步时的固定动作
 
@@ -78,18 +105,20 @@ fork 的处理是 ADR-0041 D1-a：
 
 ## 行为差异——逐条核实后的结果
 
-上一版列的「四处分歧」里有**两处是误报**，本轮对着上游树逐条 grep 核实。
+上一版列的「四处分歧」里有一处是误报，本轮改以真上游 `fe086b3a` 为基准逐条 grep 核实。
 
 | 之前写的 | 核实结果 |
 |---|---|
 | strict / `extra="forbid"` 是 fork 收紧 | **误报**。上游自己的 `tasks/contracts.py` 就是 `ConfigDict(extra="forbid")`，它的 `api_server.py` 同样用 `_PYDANTIC_CONFIG`。两边一致 |
-| 上游在启动期按硬件/后端算 tiers，fork 不做 | **误报**。上游 4.1.7 的 `api_server.py` 里搜不到任何按硬件算 tiers 的代码。这是早先版本的说法，一直没回头验 |
+| 上游启动期按硬件算 tiers、fork 不做 | **真实差异**（早先把它判成误报是错的：当时在上游侧 grep，用的却是 fork 侧合并分支）。真上游 `api_server.py:1823` 调 `resolve_server_tiers(tiers, vlm_config=…)`，而 `server_tiers.resolve_server_tiers` 在 tiers 为空时走 `recommend_tiers` 做硬件初选；fork 的 `_normalize_server_tier` 把 `auto` 归一为产品默认上限（注释里明写「本 fork 的 API server 不做硬件推断」）。这正是 `test_tier_recommendation` 那 12 条延后用例卡的地方，也是 ADR-0041 P3 的内容 |
 | 默认只用第一张卡 | 是**默认值**差异：未设置时写入 `"0"`，已设置（含空串）原样沿用 |
+| 启动期预加载模型的签名多一个 `language` | **真实差异**（新核实）。上游是 `_preload_server_models(tier, *, vlm_config=None)`（`fe086b3a:1742`），OCR 语言在请求级；fork 多了必填 kwarg（`api_server.py:2284`）。这是 `test_vlm_remote::test_remote_preflight_and_preload` 卡住的原因，属 ADR-0041 P3「OCR 语言移到请求级」那一项 |
 | 过期产物在读取口当不存在 | **真实**，fork-only 的额外收紧（上游 `get_file` 不判过期） |
 | jobs 实现换成投影 | **真实**，见上节（D1-a） |
 
-所以真正的差异只剩两条，而且都不是「改了上游已有的对外行为」：一条是**额外加严的读取门**，
-一条是**内部实现换成投影而对外形状守住**。其余均为增量。
+所以真正的差异有三条，且都不是「改了上游已有的对外行为」：一条是**额外加严的读取门**，
+一条是**内部实现换成投影而对外形状守住**，一条是**auto 不做硬件校准**（fork 有意不做，但它是
+行为差异，不能当误报划掉——见 backlog D-13 的 P3）。其余均为增量。
 
 ## fork-only 的额外保证（纯增量）
 
@@ -184,10 +213,11 @@ app.main()        → NameError: name 'config' is not defined
 
 **决定：删除 `mineru/doclib/services/parse_svc.py`（1815 行）**，不保留委托壳，也不加路径别名。
 
-- 这不是新增的发明：结构优化轮的记录已经写过「删除旧 `ParseService` / `parse_svc.py`，没有保留
-  委托壳或私有路径别名」（`docs/archive/reviews/architecture-optimization-status.md` 第七批）。
-  是 **4.1.7 同步把它带回来了**：上游自己仍在 `app.py` 里组装它，而那份 `app.py` 又调着已不存在
-  的 `get_health()`——上游处在半迁移状态，fork 不重复那份半成品。
+- 归因更正（见开头「错判修正」）：文件**不是上游带回来的**。上游从来没有它；它是 fork 自己的
+  实现（`0a7bb5c9` 引入），在 `680d56ee`「拆分 doclib 队列与执行」后没删干净，又在 fork 侧的
+  合并里活了下来。上游 doclib 一直就是 `ParseQueueService` + `ParseExecutionService`。所以本
+  切片是**删掉 fork 自己多余的一份实现**，不是「不重复上游的半成品」；结构优化轮早已删过它
+  （archive 第七批），那一轮的方向本来就是向上游结构收敛。
 - 删前机器核实它是死代码：除 `tests/unittest/test_doclib_queue_integration.py` 外，仓库内没有任何
   生产模块或测试引用它；顶层 29 个符号里除 8 个私有 helper 外都在 `core/` 或平级服务里有归口；
   `mineru/doclib/services/__init__.py` 也没导出它。那 7 个用例断言的全是 QueueStore 镜像语义
@@ -202,14 +232,15 @@ app.main()        → NameError: name 'config' is not defined
   转换边界用例解除跳过（入口又只剩 `core/middle_json.py`），并新增一条静态门禁：`mineru/doclib`
   下任何模块不得导入 `mineru.queue`。前者从 skip 变 pass，后者既防镜像以另一种形式回来，也防
   上游同名文件在下次同步时重新接上。
-- 代价（真实行为差异）：复合服务经共享队列 `max_pending=100` 提供的 doclib **待排上限**与
-  `queue_full` 错误码一起消失；上游的 `parses` 表排队本来也没这个上限。要不要把准入收回来是
-  产品决定，已记为 backlog D-17，不让它消失在删除线里。
-- 同步提示：下次上游同步会在该路径上遇到 delete/modify。默认保持删除，并确认新代码没引用它；
-  不要为了消除冲突把它带回来。
+- 代价：复合服务经共享队列 `max_pending=100` 提供的 doclib **待排上限**与 `queue_full` 错误码
+  一起消失。上游没有 `mineru/queue`，它的 `parses` 表排队本来就没这个上限——**删掉它是回到上游
+  语义，不是偏离上游**（这条推翻了早先的写法）。要不要加准入记为 backlog D-17。
+- 同步提示：上游没有这个路径，所以下次同步不会在这里遇到 delete/modify。要盯的是上游
+  `parse_queue_svc.py` / `parse_execution_svc.py` 的行为变动（它们才是上游文件）。
 
-**本轮后的上游差异计数**（`git diff --numstat sync/upstream-4.1.7 -- mineru`）：新增 18、改动 14、
-**删除 1**。这是 fork 第一次删除上游文件，原因是上游仍从这里启动 doclib 而 fork 不走这条路。
+**本轮后的差异计数**：旧口径（vs fork 侧合并分支 `sync/upstream-4.1.7`）新增 18、改动 14；新口径
+（vs 真上游 `fe086b3a`）新增 38、改动 49、**删除 0**。早先那句「fork 第一次删除上游文件」作废：
+`doclib/services/parse_svc.py` 在真上游树里不存在，删的是 fork 自己的死文件。
 
 ### S3 落地记录：引用面收进一条缝，D-14 结束
 
@@ -222,13 +253,17 @@ app.main()        → NameError: name 'config' is not defined
   `queue_full` 与现有测试的异常相等关系没变（真实入口探测：默认路径仍解析到
   `$MINERU_HOME/queue.db`，显式 `--job-db-path` 仍原样使用）。
 - 新增静态门禁（`test_tasks_architecture.py`）：除本包外引用 `mineru.queue` 的模块必须恰好等于
-  {`tasks/journal.py`, `kit/commands/queue.py`, `monitor/snapshot.py`}。这条替「口头上的可选后端」
-  撑住边界：上游同步想重新接上时会当场红，而不是靠人记住。
+  {`tasks/journal.py`, `kit/commands/queue.py`, `monitor/snapshot.py`}。`mineru/queue` 是 **fork 独有
+  模块**（上游 4.1.7 树里没有），所以这条防的不是上游重新接线，而是 fork 内部改动或合并解决
+  冲突时把队列重新接成第二个状态机。
 - 队列那半（`claim` / `reclaim_stale` / `WorkerPool`）核实为**无生产调用方**：执行在 `TaskStore`，
   doclib 在 `parses` 表。保留作为批处理接入点（`test_queue_worker.py` 看着），不退役也不当作现役队列。
 - 诚实结论：**D-14 的「可选后端」只对 doclib 与不走 jobs API 的入口成立**。对 jobs 路径它仍是
   硬依赖——ADR-0041 D1-d 选了「复用 `QueueStore`、不新增存储实现」，本轮不逆着那个决定偷偷加
   一层后端抽象。要不要一个无队列的 jobs 模式是产品决定，记为 backlog D-18。
+- 对照上游（新口径）：上游**根本没有 `mineru/queue`**，也没有 jobs 面（真上游 api_server 里
+  `parse/jobs` 出现 0 次，只挂 `build_task_router`）。所以「jobs 依赖队列」完整属于 fork 自有
+  形状，不是对上游行为的偏离；上游在这一带的形状就是纯内存 Tasks。
 
 **验收**：全量 **4456 passed / 828 skipped**（新增一条门禁用例），Tasks 门禁 no drift；服务侧对
 `mineru.queue` 的引用从 2 个模块降到 0，doclib 仍是 0。D-14 到此结束；遗留的产品决策在
@@ -251,13 +286,16 @@ jobs 投影          : pending          ← /v1/parse/jobs 永远显示 pending
 三个后果串起来就是事故：非终态 → `collect_expired()` 永不回收 → 继续计入 `pending_count` →
 **反复重启会把 429 准入越吃越死直至永远 429**，同时 jobs 面挂着一条不会动的 pending。
 
-- 上游两条路都避开了：B 方案（`JobStore`）用 `resume_pending()` 真的重跑，payload 无法重建时标
-  `failed(no_request)`；A 方案（纯内存 Tasks）根本没有这些行。
+- 对照更正：上游**没有这条问题**——它没有 jobs 面也没有镜像行，TaskStore 就是内存态。「用
+  `resume_pending()` 真的重跑、payload 重建不出就标 `failed(no_request)`」那套是 **fork 自己的旧
+  实现**（F1 之前的 `JobStore`），不是上游的做法。早先把它当上游对照，是因为拿错了基准。
 - fork 的收法跟已有立场一致（恢复不续跑）：启动扫非终态行，`running` 与 `pending` 都标
   `failed(server_restarted)`，错码同一个、描述分开（`RESTART_ERROR_MESSAGE_QUEUED`）。不选 resume：
   镜像 payload 只存选项与文件名，本来也重建不出原始请求。
 - **doclib 相反且是对的**：那边 `parsing` 行标中断、`pending` 行保持 pending——parses 行就是队列
-  本身，重启后 worker 会接着领取。两张表的 pending 不是同一种东西，不能互相“对齐”。
+  本身，重启后 worker 会接着领取。这不是 fork 自创：上游 4.1.7 的 `app.py` 就是
+  `UPDATE parses SET locked_at = NULL, status = failed WHERE status = parsing`，同样不动 pending。
+  两张表的 pending 不是同一种东西，不能互相「对齐」。
 - 测试校准：`test_api_server_queue.py::test_create_rejects_when_queue_full` 原先在启动前写待排行，
   新语义下会被启动扫描吃掉→202。改成启动后再写（它测的是准入，不是恢复）；新增
   `test_restart_marks_queued_records_as_failed` 钉住新语义：两行变 failed、名额回到可用、二次

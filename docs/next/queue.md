@@ -8,10 +8,14 @@
 
 ## 1. 定位
 
-`mineru.queue` 是 MinerU 的**进程无关持久任务队列**：任意数量的进程（V1 API server、Tasks 日志、独立 worker、CLI）可以提交、领取、观察同一个队列数据库。它是排队工作的**唯一事实来源**（single source of truth）——任务的生命周期（等待、领取、运行、终结）由队列承载，而不是各消费方各自的表。
+`mineru.queue` 是 **fork 独有模块**（上游 MinerU 4.1.7 树里没有 `mineru/queue`；引入提交 `fbcc5257`）：
+一个**进程无关的持久任务队列**，任意数量的进程（Tasks 日志、独立 worker、CLI）可以提交、领取、
+观察同一个队列数据库。对接入它的消费方来说，它是任务生命周期的**唯一事实来源**——生命周期由
+队列承载，而不是各消费方各自的表。
 
-例外是 doclib：它用 `parses` 表自己排队，不接入本队列（§5）。doclib 的代码不再导入本模块，
-因此队列后端开不开、文件在不在，都不影响 doclib 工作。
+例外是 doclib：它用 `parses` 表自己排队，不接入本队列（§5）——这一点与上游一致，上游 doclib
+也是 `ParseQueueService` + `ParseExecutionService` 直接对 `parses` 表排队。doclib 的代码不导入本
+模块，因此队列后端开不开、文件在不在，都不影响 doclib 工作。
 
 引用面是收在一起的（D-14 S3）：除本包以外只有三个模块可以导入 `mineru.queue` ——
 `mineru/tasks/journal.py`（jobs 的镜像存储与准入）、`mineru/kit/commands/queue.py`（运维 CLI）、

@@ -16,6 +16,12 @@ D1-c（fork 独有表面独立且移出冲突热点文件，已实现）。整�
 | 层 | fork 在用的 | 上游带来的（未接线） |
 |---|---|---|
 | api-server | `mineru/parser/api_server.py`（3314 行，jobs 内核，直接依赖 `mineru/queue`） | `mineru/tasks/{contracts,errors,execution,http,service}.py`（1224 行，`TaskStore`）、`mineru/task_types.py` |
+
+> 上表「上游」列的基准更正：那一列当时是从 fork 侧合并分支 `sync/upstream-4.1.7` 读来的。真上游
+> 4.1.7（`fe086b3a`）的 `api_server.py` 是 Tasks 原生：`include_router(build_task_router(ApiTaskBackend))`，
+> **没有 `JobStore`／`_run_job`，没有 `/v1/parse/jobs`（全文出现 0 次），也不导入 `mineru.queue`**。
+> 本 ADR 的结论不受影响（jobs 面作为 fork 独有表面长期保留＝D1-a），但「上游也有这套」的读法
+> 不对：jobs 面、`mineru/queue`、`mineru/tasks/journal.py` 三项都是 fork 独有。
 | 客户端 | 跟随上游，Tasks 轮询（D4） | `mineru/parser/task_backend.py`、`task_outputs.py`、`server_tiers.py` |
 | Router | `mineru/kit/router/tasks.py` 已经全部说 `/v1/tasks` | — |
 | Doclib | `parse_queue_svc.py`、`parse_execution_svc.py`、`parse_policy.py`、`parse_errors.py`（D-14 S1/S2 已接线；旧的 `doclib/services/parse_svc.py` + `mineru/queue` 镜像已删除） | — |
@@ -177,6 +183,13 @@ Router 契约清单（upstream 必须暴露什么）：`GET /v1/health`（200 �
 
 1. 采用上游 `server_tiers` / `hardware_advice` / `startup_probe`；OCR 语言移到请求级，
    启动期 `--language` 的去留按 ADR-0022／0024 复核。
+
+   > 按真上游 `fe086b3a` 重测后本条的开工点变了：`mineru/parser/server_tiers.py` **已与上游逐字节
+   > 一致**，而且里面的 `resolve_server_tiers` 就是「tiers 为空 → `recommend_tiers` 做硬件初选」。
+   > 缺的不是模块，而是接线：fork 的 `create_app` 走自己的 `_normalize_server_tier`（`auto` → `standard`）
+   > 从不调它。`hardware_advice.py` 与 `startup_probe.py` 两个文件名**在两边树里都不存在**，那是早先
+   > 的推测，不要再按它们找入口。另一条是 preload 签名：上游 `_preload_server_models(tier, *,
+   > vlm_config=None)`，fork 多一个必填 `language`。
 2. 兼容层的 tier 语义与之对齐（`standard` 上限仍接受 `advanced`，见 ADR-0040 之前的 ADR-0024）。
 3. 删除 `test_server_tiers`、`test_tier_recommendation`、`test_hardware_*`、`test_parser_api_ocr`、
    `test_vlm_remote` 条目。
