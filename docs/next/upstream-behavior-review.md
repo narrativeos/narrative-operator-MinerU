@@ -7,6 +7,28 @@
 分类，并对两边都有的文件比对顶层符号集合与路由路径字面量。工具输出全部落盘
 （`/tmp/ns.txt`），结论按符号与路径给出，不靠印象。
 
+## 上游同步时的固定动作
+
+按顺序做，每条都有可跑的命令或可 grep 的位置。跳过任何一条，后面几轮就会以「行为静默改变」
+的形式还债——D-14 S2 就是这个坑自己踩出来的（同步把已删的复合服务带了回来，没人发现）。
+
+1. **重新数一遍差异面**：`git diff --numstat sync/upstream-4.1.7 -- mineru`，按「上游有无该文件」
+   分类，再对两边都有的文件比顶层符号与路由字面量。结论写进本页，不靠记忆。
+2. **处理 delete/modify**：`mineru/doclib/services/parse_svc.py` 默认保持删除（结构优化轮删过、
+   D-14 S2 又删一次），合完 grep 一遍确认新代码没引用它。不要为了消除冲突把它带回来。
+3. **跑三条门禁**：`scripts/ci/check_tasks_parity.py`（Tasks 面失败位置与基线比对）、
+   `test_doclib_architecture.py` 的 doclib→`mineru.queue` 禁令、`test_tasks_architecture.py` 的队列
+   消费者清单。它们都防「上游结构重新接线」，红了就是引用面变了。
+4. **检查跳过表**：`tests/unittest/conftest.py` 的 `collect_ignore` 与 `SYNC_DEFERRED_SKIPS`。上游
+   结构接入后应删条目，并整组跑一次拿**真实通过数**（D-14 S1 那轮是这么发现「八个模块其实
+   只差接线」的），不要按条目估工作量。
+5. **重启语义对表**：若上游改了 jobs／tasks 的恢复路径，对照 `mineru/tasks/journal.py::recover`
+   的非终态扫描与 `mineru/doclib/app.py` 的启动恢复。两边的 pending 含义不同（jobs 侧镜像行没有
+   执行体→标中断；doclib 侧 pending 行就是队列→保持 pending），不要互相「对齐」。
+6. **重查 fork-only 增量**：下面「fork-only 的额外保证」那节逐条确认仍然存在（跨重启记录、429
+   准入、`queued_ahead`、`task_output_formats` 等）。它们不会被上游删掉，但会被上游的结构性
+   改动架空。
+
 ## 总量
 
 > 下表是那一轮审查时的计数。之后的 D-13 P1 与 D-14 S1/S2 改了文件集合，各轮自己的机器计数
