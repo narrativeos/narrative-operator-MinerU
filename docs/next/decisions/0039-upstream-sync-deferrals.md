@@ -18,6 +18,10 @@ DocVortex 依赖已顺带解决：fork 分支 `8d737559`（上游 `v0.6.15` + �
 
 ### D1 api-server 保留 fork 的 jobs 实现
 
+> 状态：**jobs 面的保留立场仍成立，实现已换**——由 ADR-0041 D1-a 定为「Tasks 之上的
+> 只读投影」，P1 把 jobs 路由翻到 Tasks 内核，P2 把 Router 的建模翻译成 `POST /v1/tasks`，
+> P3 接入 tier 协商与启动校准。本节的「不接入」仅对当时那一轮成立。
+
 `mineru/parser/api_server.py` 取 fork 版本：`/v1/parse/jobs`、`/v1/uploads`、`/v1/files`、
 `/monitor` 全部保留。上游 `7f250e23 feat(api)!: make Tasks the only asynchronous parsing
 API` 引入的 `/v1/tasks`、Tasks 状态机、启动校准（startup calibration）、tier 协商与
@@ -50,6 +54,11 @@ fork api-server 当前不可用**（已复现：`503 upstream_unavailable`；三
 
 ### D4 客户端跟随上游，jobs 轮询出现已知缺口
 
+> 状态：**已关闭**（ADR-0041 P2）。`--remote-url` / `MinerUApiParser` 指向 fork api-server
+> 已可用：Router 侧把 jobs 建模翻译成 `POST /v1/tasks`，能力公告按实现落地为
+> `features.parse_sources`（jobs 通道）＋`features.sources`（Tasks 通道），不是下文预想的
+> `features.async_api`。
+
 `mineru/parser/api_client.py` 与 `mineru/parser/__init__.py` 取上游版本，因为 fork 版客户端
 缺少上游 `mineru.parser` 导出所需的 `ApiTaskStatus`，保留 fork 版会让包导入失败。代价是
 fork 的 `_parse_result_from_job` 随上游删除，远端解析客户端改为 Tasks 轮询；在 D1 未收口前，
@@ -59,8 +68,10 @@ fork 的 `_parse_result_from_job` 随上游删除，远端解析客户端改为 
 2026-11-06 决定：该缺口**随 D1 一起收**，不在本轮做过渡垫片。
 
 后续修正（ADR-0041 D1-a）：jobs 表面已定为长期保留，因此能力公告从「重复决策」变成必需
-——`/v1/health` 需要显式声明服务端支持的异步表面（`features.async_api`），客户端据此选路。
-仍按原计划留在 D1 的 P2 做，本轮不提前加。
+——服务端要能显式声明自己支持哪条异步表面。实际落地用的是
+`features.parse_sources`（jobs 通道）与 `features.sources`（Tasks 通道）两个字段，
+而不是这里预想的 `features.async_api`；用户文档见 `docs/{zh,en}/usage/http_api.md` 的
+「异步表面」一节。
 
 ### D5 延后项的测试按模块声明跳过
 

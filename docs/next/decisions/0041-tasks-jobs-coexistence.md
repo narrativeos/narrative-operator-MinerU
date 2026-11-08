@@ -201,11 +201,16 @@ Router 契约清单（upstream 必须暴露什么）：`GET /v1/health`（200 �
    选型上，启用前得先给它隔离设备选型的 fixture。`test_api_model_ownership` 剩一条文件内
    skip，属 D2 的 native 会话归属。
 
-### P4 收尾
+### P4 收尾 — ✅ 已完成（2026-07-29）
 
-- 更新 ADR-0039：D1／D4 标为已被 ADR-0041 关闭。
-- 文档：双语 api 用户文档补 jobs↔Tasks 对照，`LOCAL_START.md` 与 `docs/next/cli/mineru-kit.md`
-  的 router 段落改为可用状态。
+- 更新 ADR-0039：D1／D4 标为已被 ADR-0041 关闭。D1 的保留立场不变但实现已换（只读投影）；
+  D4 的缺口随 P2 关闭，且能力公告按实现写回 `features.parse_sources`，不是当时预想的
+  `features.async_api`。
+- 文档：双语 `usage/http_api.md` 补「异步表面：Tasks 与 jobs 对照」，内容全为实测（
+  `job_id` 就是 `task_id`；列表只覆盖进行中记录；429／`queued_ahead`／跨重启记录只在
+  jobs 面）。`LOCAL_START.md` 与 `docs/next/cli/mineru-kit.md` 的 router 段落 grep 过了：
+  两边都**没有**「对接 fork api-server 不可用」这类断言（LOCAL_START 里的「不可用」说的是
+  Windows 无 NVIDIA 时的 `vlm` 模式），因此无需改动。
 - 版本号抬到当时上游基线并保留 `+narrative`（ADR-0040）。**已核**：上游 `master` 仍是
   `4.1.7`，基线无需抬；`mineru/version.py` 已是 `4.1.7+narrative`（`d7b0b41a`），包元数据、
   `mineru --version`、`/v1/health`、telemetry 与 `parser_version` 均从这一处取。

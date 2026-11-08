@@ -37,6 +37,24 @@ ModelJson 仅在解析内部使用，API、SDK、CLI 和 Gradio 均不输出模�
 
 客户端原样使用结果链接：本地/Router 返回 Files 地址，SaaS 可返回对象存储签名地址。只为 API 同源请求附加 API Key，每次重定向重新判断；签名失效可重新查询结果链接。
 
+## 异步表面：Tasks 与 jobs 对照
+
+上游唯一的异步入口是 Tasks：`POST /v1/tasks` 建任务、`GET /v1/tasks/{task_id}` 轮询、
+`POST /v1/tasks/{task_id}/cancel` 取消，另有逐文件上传与结果下载。
+
+本 fork 额外保留 jobs 表面：`POST /v1/parse/jobs`、`GET /v1/parse/jobs/{job_id}`、`GET /v1/parse/jobs`（列表）、
+`/v1/uploads` 与 `GET /v1/files`。它是 Tasks 之上的**只读投影**：任务状态只有一份，由 Tasks 内核持有，
+jobs 不维护第二个状态机。`job_id` 就是 `task_id`，`GET /v1/tasks/{job_id}` 与 `GET /v1/parse/jobs/{job_id}`
+查的是同一个任务，只是状态词表不同（jobs 回执用 `queued`，Tasks 用 `pending`／`running`／`completed`／`partial`）。
+
+只有 jobs 面提供的三件事：队列已满时提交返回 429；回执带 `queued_ahead`；跨重启仍能查到记录。
+服务重启时未结束的任务标为中断（`server_restarted`），不自动续跑。列表只覆盖进行中的记录，
+已结束的按 `job_id` 直查。
+
+服务端支持哪个表面看 `GET /v1/health`：`features.sources` 是 Tasks 的输入通道（`upload`／`url`），
+`features.parse_sources` 是 jobs 的输入通道（`file_id`／`url`／`inline`，开放本机源时含 `local`）。
+两者词表不同，客户端据此选路，不靠试错。
+
 ## 示例客户端与迁移
 
 两个 shell 示例入口都复用标准库 Python Tasks 客户端。`RESULT_DIR` 指定逐文件目录；`OUTPUT_FORMATS` 默认为 default，`SEND_HASH=0` 可关闭预检 hash。

@@ -28,6 +28,26 @@ Task and file listing endpoints have been removed. POST `/v1/tasks/{task_id}/can
 
 Use returned result URLs directly. Local servers and Router return Files URLs; SaaS may return signed storage URLs. Attach the API key only to same-origin API requests and reevaluate credentials at every redirect. Query the task again when a result signature expires.
 
+## Async surfaces: Tasks and jobs
+
+Upstream exposes one async entry point, Tasks: `POST /v1/tasks` to create, `GET /v1/tasks/{task_id}` to poll,
+`POST /v1/tasks/{task_id}/cancel` to cancel, plus per-file upload and result download.
+
+This fork additionally keeps the jobs surface: `POST /v1/parse/jobs`, `GET /v1/parse/jobs/{job_id}`,
+`GET /v1/parse/jobs` (listing), `/v1/uploads` and `GET /v1/files`. It is a **read-only projection** on top of
+Tasks: task state exists once, owned by the Tasks kernel, and jobs keeps no second state machine. A `job_id` *is*
+the `task_id`, so `GET /v1/tasks/{job_id}` and `GET /v1/parse/jobs/{job_id}` describe the same task — only the status
+vocabulary differs (jobs receipts report `queued`, Tasks report `pending`／`running`／`completed`／`partial`).
+
+Three behaviours exist only on the jobs surface: admission returns 429 when the queue is full, the receipt carries
+`queued_ahead`, and records survive a restart. Tasks that had not finished when the server stopped are marked
+interrupted (`server_restarted`) and are not resumed automatically. The listing covers in-progress records only;
+query finished ones by `job_id`.
+
+Which surface a server supports is announced by `GET /v1/health`: `features.sources` lists the Tasks input channels
+(`upload`, `url`) and `features.parse_sources` lists the jobs input channels (`file_id`, `url`, `inline`, plus `local`
+when local sources are enabled). The two vocabularies are different on purpose, so clients can route without probing.
+
 ## Client and migration
 
 Both shell examples delegate to the standard-library Python Tasks client. RESULT_DIR selects the per-file destination. OUTPUT_FORMATS defaults to default. SEND_HASH=0 disables the optional preflight hash. Resume with TASK_ID and the same input order.
