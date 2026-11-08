@@ -152,10 +152,15 @@ def test_api_cli_merges_vlm_without_mutating_global(monkeypatch: pytest.MonkeyPa
     assert seen["vlm_config"] == VlmConfig(server_url=url, api_key="", model="global-model", http_timeout=9, max_concurrency=7)
     assert settings.server_url == "http://global.test/"
     assert settings.api_key == "global-key"
-    assert dict(os.environ) == previous_env
+    # 日志级别是唯一故意写回环境的例外：`configure_global_log_level` 会同步写 `LOGURU_LEVEL`，
+    # 让之后 spawn 的子进程（doclib parse server / DocVortex worker）继承同一级别。
+    # 本用例要保证的是 VLM 配置不泄到全局配置与环境，不是「一个环境变量也不许动」。
+    previous_env.setdefault("LOGURU_LEVEL", None)
+    assert {key: value for key, value in os.environ.items() if key != "LOGURU_LEVEL"} == {
+        key: value for key, value in previous_env.items() if key != "LOGURU_LEVEL"
+    }
 
 
-@pytest.mark.skip(reason="ADR-0039 D1: 上游 create_app(tiers=...) 能力协商未接入，本轮保留 fork 的 tier 启动模型")
 def test_vlm_app_and_parser_snapshot_configuration(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """应用及解析器捕获独立副本，显式空配置完整覆盖全局远程设置。"""
     monkeypatch.setattr(api_server, "ensure_tier_runtime_dependencies", lambda tier, **kwargs: None)

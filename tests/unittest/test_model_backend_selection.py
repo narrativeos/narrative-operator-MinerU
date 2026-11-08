@@ -161,7 +161,6 @@ def test_explicit_missing_engine_reports_dependency(monkeypatch: pytest.MonkeyPa
         ("onnx", "llama-cpp", "mineru_llama_cpp"),
     ],
 )
-@pytest.mark.skip(reason="ADR-0039 D1/D2: 上游 create_app(tiers=...) 结构尚未接入，本轮保留 fork 启动签名")
 def test_standard_dependency_errors_survive_startup_wrappers(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, small_backend: str, engine: str, missing_module: str
 ) -> None:

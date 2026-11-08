@@ -35,10 +35,8 @@ collect_ignore = [
     "test_flash_ofd.py",
     "test_gradio_task_cancellation.py",
     "test_kit_gradio_image_names.py",
-    "test_native_server_contract.py",
     "test_parse_result_assets.py",
     "test_parser_api_contract.py",
-    "test_parser_api_status.py",
     "test_pdf_page_id.py",
     "test_resource_retention.py",
     # P2：create_app(tiers=..., retention_seconds=...) 已被 fork 接受；Router 的
@@ -50,7 +48,6 @@ collect_ignore = [
     "test_task_outputs.py",
     "test_task_response_contract.py",
     "test_task_split_responses.py",
-    "test_task_tiers.py",
     "test_vlm_app_and_parser_snapshot_configuration.py",
 ]
 
@@ -92,16 +89,26 @@ PARITY_PROBE_MODULES: tuple[str, ...] = (
     "test_task_outputs",
     "test_task_response_contract",
     "test_task_split_responses",
-    "test_task_tiers",
-    "test_native_server_contract",
 )
 
 SYNC_DEFERRED_SKIPS: dict[str, list[str]] = {
-    # ADR-0039 D5：理由必须具体。P1 之后实测复核（2026-07-29）——
-    # test_task_api / test_task_outputs / test_task_tiers / test_task_http /
-    # test_task_response_contract / test_task_split_responses / test_task_file_states
-    # 解除跳过 = 217 passed / 111 failed，fork 移植的内核尚未与上游 Tasks 面行为等价，
-    # 理由**未过期**；test_v1_router 与 router 系列已复核转绿并移出本表。
+    # ADR-0039 D5：理由必须具体。P1 之后实测复核（2026-07-29）——test_task_api /
+    # test_task_outputs / test_task_http / test_task_response_contract /
+    # test_task_split_responses / test_task_file_states 解除跳过 = 217 passed /
+    # 111 failed，fork 移植的内核尚未与上游 Tasks 面行为等价，理由**未过期**；
+    # test_v1_router 与 router 系列已复核转绿并移出本表。
+    #
+    # P3（上游 tier 协商 + 启动校准 + 请求级 OCR 语言）落地后再复核：test_task_tiers /
+    # test_native_server_contract / test_parser_api_status / test_tier_recommendation /
+    # test_vlm_remote / test_parser_api_ocr 解跳过实测全绿，已整组移出本表。仍红的三个：
+    # test_hardware_info 7 条 —— `mineru-kit hardware ... --help` 把 fastapi / mineru.parser
+    #   拖进来了，重依赖没有按需惰性；
+    # test_hardware_recommendation 1 条 —— standard 上限是否含 advanced：fork 按 ADR-0024
+    #   含，上游不含，这是立场差异不是接线；
+    # test_server_tiers —— 65 条里 16 红，且**会挂在真实 ONNX 设备选型上**（单跑 600s 不
+    #   退出）。它假设 create_app 不碰设备；启用前要先给它隔离设备选型的 fixture。
+    # test_api_model_ownership 里还剩一条文件内 skip：它要的是跳应用的 native
+    # 会话归属（ADR-0039 D2），不是档位协商。
     #
     # 第五轮之后剩 7 处，按**失败行号集合**跟踪（按总数比会因 xdist 参数化分布不
     # 同而造出假回归）：
@@ -145,11 +152,8 @@ SYNC_DEFERRED_SKIPS: dict[str, list[str]] = {
         "test_file_parse",
         "test_hardware_info",
         "test_hardware_recommendation",
-        "test_native_server_contract",
         "test_parse_result_assets",
         "test_parser_api_contract",
-        "test_parser_api_ocr",
-        "test_parser_api_status",
         "test_pdf_page_id",
         "test_resource_retention",
         "test_server_tiers",
@@ -159,9 +163,6 @@ SYNC_DEFERRED_SKIPS: dict[str, list[str]] = {
         "test_task_outputs",
         "test_task_response_contract",
         "test_task_split_responses",
-        "test_task_tiers",
-        "test_tier_recommendation",
-        "test_vlm_remote",
     ],
     # ADR-0039 D2 / D-14 的 doclib 拆分已接线（入口与日志签名、每应用一个健康对象、
     # 入库/队列/执行平级组装、ParseWorkerPool 按两个服务构造），那 8 个模块实测

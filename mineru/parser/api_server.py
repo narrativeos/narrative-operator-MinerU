@@ -94,6 +94,7 @@ from .page_range import (
     format_page_range as _compact_page_numbers,
 )
 from .process_control import ManagedProcessControlWatcher
+from .server_tiers import model_tier_for_server_tiers, resolve_server_tiers
 from .tier import (
     ParserRuntimeOptions,
     TierDependencyError,
@@ -118,7 +119,7 @@ from .jobs_outputs import (
     render_layout_pdf_bytes,
     render_translated_layout_pdf_bytes,
 )
-from collections.abc import Collection, Iterator
+from collections.abc import Collection, Iterator, Sequence
 from .jobs_translate import TranslateRequest, require_translate_credentials, translate_parse_result
 from .payload_bytes import (
     json_utf8_bytes,
@@ -2103,11 +2104,23 @@ def _build_v1_router() -> APIRouter:
     return _router
 
 
+def _server_tier_for_request_tiers(tiers: Sequence[Tier]) -> ServerTier:
+    """从已开放的请求级档位反推服务级上限，只给 `state.tier` 与兼容字段用。
+
+    模型准备不再拿它反推（那是 `model_tier_for_server_tiers` 的职责）。`advanced` 不改变
+    模型准备，所以含 `standard` 或 `advanced` 的集合上限就是 `standard`。
+    """
+    if "standard" in tiers or "advanced" in tiers:
+        return "standard"
+    return "basic" if "basic" in tiers else "flash"
+
+
 def _normalize_server_tier(tier: str | None) -> ServerTier:
     """规范化 API server 的单个启动能力档位。
 
-    上游 CLI 允许 `auto`（按硬件推荐档位）。本 fork 的 API server 不做硬件推断，`auto` 归一
-    为产品默认上限，其余取值与 `SERVER_TIERS` 一致。
+    `auto` 归一为产品默认上限，仅用于**不跑启动校准**的路径（显式 `tiers=` 列表等）；
+    真正的 `auto` 在 `create_app` 里走 `resolve_server_tiers()` 的本次启动校准，跟上游同形。
+    其余取值与 `SERVER_TIERS` 一致。
     """
     if tier is not None and not isinstance(tier, str):
         raise ValueError("Server tier must be a single value: auto, flash, basic, standard, or advanced")
@@ -2218,9 +2231,13 @@ def _model_ids_and_tiers_for_server_tiers(tiers: list[Tier]) -> tuple[list[str],
     return model_ids, tier_infos
 
 
-def _preflight_tier_dependencies(tier: ServerTier, vlm_config: VlmConfig | None = None) -> None:
-    """远程 VLM 仅预检本地 Hybrid 依赖，避免要求安装本地 VLM serving 引擎。"""
-    if tier == "flash":
+def _preflight_tier_dependencies(tier: DeploymentTier | None, vlm_config: VlmConfig | None = None) -> None:
+    """远程 VLM 仅预检本地 Hybrid 依赖，避免要求安装本地 VLM serving 引擎。
+
+    `tier` 是按实际开放档位算出的**模型档位**（`model_tier_for_server_tiers`），不是服务级上限：
+    只开放 `flash` 时为 `None`，不应去预检 VLM / Hybrid 依赖。
+    """
+    if tier is None:
         return
     settings = vlm_config if vlm_config is not None else get_config().model.vlm
     if tier == "standard":
@@ -2267,7 +2284,7 @@ def _classify_model_preload_error(exc: Exception) -> tuple[str, str]:
     return "model_preload_failed", message
 
 
-def _preload_local_models(language: str) -> None:
+def _preload_local_models() -> None:
     # TODO: fix import
     from ..model.runtime.contracts import AtomicModelName
     from ..model.runtime.hybrid import HybridLocalModelContextSingleton
@@ -2276,25 +2293,39 @@ def _preload_local_models(language: str) -> None:
     manager = context.atom_model_manager
     manager.get_atom_model(atom_model_name=AtomicModelName.TableOrientationCls)
     manager.get_atom_model(atom_model_name=AtomicModelName.TableCls)
-    manager.get_atom_model(atom_model_name=AtomicModelName.WirelessTable, lang=language)
-    manager.get_atom_model(atom_model_name=AtomicModelName.WiredTable, lang=language)
+    # 表格模型的语言必须跟 `HybridLocalModelContext` 的运行时缓存键一致（它自
+    # `get_wireless_table_model` / `get_wired_table_model` 里写死 `lang="ch"`）。把启动期的
+    # `--language` 传进来会预热一个运行时永远不会要的变体：多占一份显存，真正要用的那个仍是冷的。
+    manager.get_atom_model(atom_model_name=AtomicModelName.WirelessTable, lang="ch")
+    manager.get_atom_model(atom_model_name=AtomicModelName.WiredTable, lang="ch")
     manager.get_atom_model(atom_model_name=AtomicModelName.OCR, lang="seal")
 
 
-def _preload_server_models(tier: DeploymentTier, *, language: str, vlm_config: VlmConfig | None = None) -> _ModelPreloadResult:
-    """使用与实际解析相同的 VLM 客户端，并预加载本地 Hybrid 模型。"""
+def _preload_server_models(
+    tier: DeploymentTier,
+    *,
+    vlm_config: VlmConfig | None = None,
+) -> _ModelPreloadResult:
+    """使用与实际解析相同的 VLM 客户端，并预加载本地 Hybrid 模型。
+
+    不接 `language`：模型预热用的语言由运行时缓存键定，不是启动参数（上游同形）。
+    """
     if tier == "basic":
-        _preload_local_models(language)
+        _preload_local_models()
         return _ModelPreloadResult(tier=tier, engine="hybrid-local")
 
     from ..model.vlm.client import get_vlm_predictor
 
     _predictor, engine = get_vlm_predictor(vlm_config)
-    _preload_local_models(language)
+    _preload_local_models()
     return _ModelPreloadResult(tier=tier, engine=engine)
 
 
 _SHUTDOWN_FORCE_EXIT_SEC = 30.0
+
+# 启动期 OCR 语言提示的默认值。它只是被**接受**并校验（兼容旧启动参数），不再进入模型预热：
+# 预热用的语言由运行时缓存键定（见 `_preload_local_models`）。
+_DEFAULT_OCR_LANGUAGE = "ch"
 
 
 def _start_force_exit_timer(
@@ -2365,7 +2396,7 @@ def create_app(
     max_url_bytes: int = _MAX_FILE_SIZE_BYTES_DEFAULT,
     allow_http_source: bool = False,
     api_key: str | None = None,
-    language: str = "ch",
+    language: str = _DEFAULT_OCR_LANGUAGE,
     image_analysis: bool = True,
     preload_models: bool = False,
     model_idle_ttl_s: float | None = None,
@@ -2411,6 +2442,9 @@ def create_app(
         to access list endpoints and advanced output formats.
     language:
         Hybrid medium OCR language hint; accepted by other efforts for compatibility.
+        It is validated and published on app state only: model warm-up does not read it
+        (the table models are keyed by the runtime cache key), and OCR language is a
+        request-level concern.
     image_analysis:
         Whether image analysis is enabled for Hybrid backends.
     preload_models:
@@ -2428,15 +2462,31 @@ def create_app(
         as-is.  The queue database is the single source of truth for job state.
     """
     upload_dir = upload_dir or ""
+    vlm_config = (vlm_config if vlm_config is not None else get_config().model.vlm).model_copy(deep=True)
+    calibrating = tier is None or str(tier).strip().lower() == "auto"
     tier = _normalize_server_tier(tier)
-    server_tiers = _declared_request_tiers(
-        _request_tiers_for_server_tier(tier, no_flash=no_flash, no_advanced=no_advanced), tiers
-    )
+    if calibrating and tiers is None:
+        # auto 且未声明 `tiers`：按本次启动的实测能力开放档位。显式 `tier=` 上限或显式
+        # `tiers=` 列表都是人工声明，不跑校准（上游同形）。
+        calibrated = resolve_server_tiers(None, vlm_config=vlm_config)
+        server_tiers = [
+            item
+            for item in calibrated
+            if (not no_flash or item != "flash") and (not no_advanced or item != "advanced")
+        ]
+        if not server_tiers:
+            raise ParseServerStartupError("at least one tier must be exposed")
+        tier = _server_tier_for_request_tiers(server_tiers)
+    else:
+        server_tiers = _declared_request_tiers(
+            _request_tiers_for_server_tier(tier, no_flash=no_flash, no_advanced=no_advanced), tiers
+        )
     tier_runtime_options = _runtime_options_for_server_tiers(server_tiers)
     default_tier = select_default_quality_tier(tier_runtime_options)
-    effort = effort_for_tier(tier)
-    vlm_config = (vlm_config if vlm_config is not None else get_config().model.vlm).model_copy(deep=True)
-    _preflight_tier_dependencies(tier, vlm_config)
+    # 模型准备看实际开放的档位，不看上限：只开放 flash 时不应预检 VLM / 预加载 Hybrid 模型。
+    model_tier = model_tier_for_server_tiers(server_tiers)
+    effort = effort_for_tier(model_tier or "flash")
+    _preflight_tier_dependencies(model_tier, vlm_config)
     _api_key: str | None = api_key or None
     _upload_dir = pathlib.Path(upload_dir) if upload_dir else pathlib.Path(tempfile.mkdtemp(prefix="mineru_"))
     _upload_dir.mkdir(parents=True, exist_ok=True)
@@ -2447,9 +2497,7 @@ def create_app(
     language = validate_public_ocr_lang(language)
 
     _model_ids, _tiers = _model_ids_and_tiers_for_server_tiers(server_tiers)
-    _preload_tier: DeploymentTier | None = None
-    if preload_models and tier != "flash":
-        _preload_tier = tier
+    _preload_tier: DeploymentTier | None = model_tier if preload_models else None
     if model_idle_ttl_s is None:
         model_idle_ttl_s = _env_float("MINERU_MODEL_IDLE_TTL_S", 0.0)
     _model_idle_ttl_s = max(0.0, float(model_idle_ttl_s))
@@ -2458,6 +2506,8 @@ def create_app(
     async def _lifespan(application: FastAPI) -> AsyncIterator[None]:
         application.state.upload_dir = _upload_dir
         application.state.tier = tier
+        application.state.model_tier = model_tier
+        application.state.server_tiers = tuple(server_tiers)
         application.state.default_tier = default_tier
         application.state.flash_enabled = not no_flash
         application.state.tier_runtime_options = tier_runtime_options
@@ -2485,7 +2535,6 @@ def create_app(
                     preload_result = await run_sync(
                         _preload_server_models,
                         _preload_tier,
-                        language=language,
                         vlm_config=vlm_config,
                     )
                 except Exception as exc:
@@ -2535,6 +2584,8 @@ def create_app(
     )
     application.state.upload_dir = _upload_dir
     application.state.tier = tier
+    application.state.model_tier = model_tier
+    application.state.server_tiers = tuple(server_tiers)
     application.state.default_tier = default_tier
     application.state.flash_enabled = not no_flash
     application.state.tier_runtime_options = tier_runtime_options
@@ -2768,7 +2819,7 @@ def _build_server_log_config(log_level: str) -> dict[str, Any]:
 )
 @click.option(
     "--language",
-    default="ch",
+    default=_DEFAULT_OCR_LANGUAGE,
     type=str,
     metavar="[" + "|".join(_API_SERVER_LANGUAGES) + "]",
     help="Hybrid medium OCR language hint; accepted by other efforts for compatibility.",

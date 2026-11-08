@@ -7,5 +7,5 @@
     "test_task_split_responses::test_openapi_separates_operation_schemas[api]",
     "test_task_split_responses::test_split_responses_keep_ids_and_cancellation_results[api]"
   ],
-  "passed": 322
+  "passed": 237
 }

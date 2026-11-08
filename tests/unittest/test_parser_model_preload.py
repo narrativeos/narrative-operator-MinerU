@@ -10,7 +10,6 @@ import mineru.parser.api_server as api_server
 from mineru.config import VlmConfig
 
 
-@pytest.mark.skip(reason="ADR-0039 D1: 上游把 OCR 语言移到请求级，fork 仍在启动期配置 language")
 def test_preload_local_models_initializes_conditional_model_families(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[tuple[str, str | None]] = []
 
@@ -43,7 +42,6 @@ def test_preload_local_models_initializes_conditional_model_families(monkeypatch
     ]
 
 
-@pytest.mark.skip(reason="ADR-0039 D1: 上游把 OCR 语言移到请求级，fork 仍在启动期配置 language")
 def test_preload_basic_models_initializes_only_local_models(monkeypatch: pytest.MonkeyPatch) -> None:
     local_calls: list[str] = []
     monkeypatch.setattr(api_server, "_preload_local_models", lambda: local_calls.append("local"))
@@ -54,7 +52,6 @@ def test_preload_basic_models_initializes_only_local_models(monkeypatch: pytest.
     assert local_calls == ["local"]
 
 
-@pytest.mark.skip(reason="ADR-0039 D1: 上游把 OCR 语言移到请求级，fork 仍在启动期配置 language")
 def test_preload_standard_models_initializes_platform_engine_and_local_models(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[object] = []
     monkeypatch.setattr(api_server, "_preload_local_models", lambda: calls.append("local"))
@@ -79,7 +76,6 @@ def test_preload_standard_models_initializes_platform_engine_and_local_models(mo
     assert calls == [("vlm", "lmdeploy-engine", None, None), "local"]
 
 
-@pytest.mark.skip(reason="ADR-0039 D1: 上游把 OCR 语言移到请求级，fork 仍在启动期配置 language")
 def test_local_preload_and_parse_reuse_llama_predictor(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """本地预加载与解析共用同步引擎缓存，llama 参数循环不能覆盖模型缓存键。"""
     from unittest.mock import MagicMock
