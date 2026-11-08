@@ -2,6 +2,36 @@
 
 This document records the release history of MinerU, including major capability changes, compatibility updates, and notable fixes.
 
+## 4.1.7+narrative
+
+This entry is the narrative fork built on the MinerU 4.1.7 baseline. The version string lives in exactly one place,
+`mineru/version.py`; package metadata, `mineru --version`, `/v1/health`, telemetry and the `parser_version` field in
+result metadata all read that single value, and the `+narrative` local label marks the artifact as fork-built.
+Differences from upstream 4.1.7:
+
+- **Async parsing runs on the Tasks kernel**: task state is owned by the Tasks kernel. `/v1/parse/jobs`,
+  `/v1/uploads` and `/v1/files` are kept as a read-only projection on top of Tasks; cross-restart records, 429
+  admission and `queued_ahead` come from the job journal.
+- **Router mode works again**: `mineru-kit router` creates parse jobs through `POST /v1/tasks`, and
+  `--remote-url` is functional again.
+- **Doclib is detached from the shared queue**: parsing is queued solely in Doclib's own `parses` table, and no
+  Doclib code depends on `mineru.queue`. On restart, `parsing` rows become `failed(server_restarted)` and unlock,
+  while `pending` rows stay queued and are consumed by workers. The submit point performs no queue-cap rejection,
+  so overload shows up as a longer queue; Doclib no longer emits `queue_full`.
+- **The shared queue is now an optional backend**: `mineru/queue` keeps only three seams — the job-journal mirror,
+  operational queue commands, and monitoring snapshots. Production parsing code no longer imports it.
+- **Startup tiers**: omitting `--tier` is equivalent to `--tier auto` and exposes the tiers measured by this
+  process's device selection (measured once per process). An explicit `--tier` ceiling or an exact `tiers`
+  collection skips selection. Dependency preflight and model preloading follow the tiers actually exposed, so a
+  flash-only server no longer prepares VLM or Hybrid models. On weaker hardware the exposed tiers may be lower than
+  before; pass `--tier standard` to pin the behaviour.
+- **OCR language**: model warm-up no longer reads the startup `--language` (the table models are warmed as `ch`,
+  matching the runtime cache key they are fetched with). `--language` is still accepted by `mineru-api`,
+  `mineru-kit api-server` and `mineru-kit webui`; the parsing language is expressed per request.
+- **Compatibility**: `parser_version` and telemetry only record the version and are never part of a cache key, so
+  the version bump does not invalidate existing parse caches. Readability of previously stored intermediate results
+  follows the existing path; this release changes no result protocol.
+
 ## 4.1.7
 
 - **Local document library authentication:** Doclib requires a persistent bearer token. The SDK reads local credentials automatically, while direct HTTP integrations must send the token. Credential files use private POSIX permissions or native macOS/Windows ACL protection.

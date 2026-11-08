@@ -206,7 +206,11 @@ Router 契约清单（upstream 必须暴露什么）：`GET /v1/health`（200 �
 - 更新 ADR-0039：D1／D4 标为已被 ADR-0041 关闭。
 - 文档：双语 api 用户文档补 jobs↔Tasks 对照，`LOCAL_START.md` 与 `docs/next/cli/mineru-kit.md`
   的 router 段落改为可用状态。
-- 版本号抬到当时上游基线并保留 `+narrative`（ADR-0040）。
+- 版本号抬到当时上游基线并保留 `+narrative`（ADR-0040）。**已核**：上游 `master` 仍是
+  `4.1.7`，基线无需抬；`mineru/version.py` 已是 `4.1.7+narrative`（`d7b0b41a`），包元数据、
+  `mineru --version`、`/v1/health`、telemetry 与 `parser_version` 均从这一处取。
+  本轮补上双语 changelog 的 `4.1.7+narrative` 条目——以前元数据里有号、发布历史里只有
+  `## 4.1.7`，排查时说不清这版相对上游改了什么。
 
 ## 风险与对策
 

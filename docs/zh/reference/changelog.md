@@ -2,6 +2,28 @@
 
 本文档记录 MinerU 项目的版本更新历史、主要能力演进和重要兼容性变动。
 
+## 4.1.7+narrative
+
+本条目是 narrative fork 在 MinerU 4.1.7 基线上的产物。版本号只写在 `mineru/version.py` 一处，包元数据、
+`mineru --version`、`/v1/health`、telemetry 与结果元数据里的 `parser_version` 均取同一值；`+narrative` 后缀
+用于产物定责。相对上游 4.1.7 的差异：
+
+- **异步解析改走 Tasks 内核**：任务状态由 Tasks 内核持有；`/v1/parse/jobs`、`/v1/uploads` 与 `/v1/files` 作为
+  Tasks 之上的只读投影保留，跨重启记录、429 准入与 `queued_ahead` 由作业日志提供。
+- **Router 模式恢复可用**：`mineru-kit router` 的解析任务改由 `POST /v1/tasks` 创建，`--remote-url` 重新生效。
+- **Doclib 与共享队列解绑**：解析排队只以 Doclib 自己的 `parses` 表为准，Doclib 代码不再依赖 `mineru.queue`。
+  服务重启把 `parsing` 记录标为 `failed(server_restarted)` 并解锁，`pending` 记录保持排队并由 worker 继续消费。
+  提交点不做排队上限拒绝，过载表现为排队变长；Doclib 不再产生 `queue_full` 错误。
+- **共享队列退为可选后端**：`mineru/queue` 只保留作业日志镜像、运维命令与监控三条引用缝，解析任务的生产
+  代码不再引用它。
+- **启动档位**：省略 `--tier` 等价于 `auto`，按本次启动的设备选型开放档位（本进程内只量一次）；显式 `--tier`
+  上限或 `tiers` 精确集合不跑选型。依赖预检与模型预加载按**实际开放**的档位执行，只开放 flash 时不再
+  准备 VLM 与 Hybrid 模型。弱机器上开放档位可能低于旧版；需要固定行为请写 `--tier standard`。
+- **OCR 语言**：模型预热不再读取启动期 `--language`（表格模型按运行时缓存键预热 `ch`，与推理时取的变体一致）。
+  `--language` 在 `mineru-api`、`mineru-kit api-server` 与 `mineru-kit webui` 仍被接受，解析语言在请求级表达。
+- **兼容性**：`parser_version` 与 telemetry 只记录版本，**不参与缓存键**，抬版本号不会使已有解析缓存失效；
+  旧版中间结果的可读性按原路径处理，本版本不改动结果协议。
+
 ## 4.1.7
 
 - **本机文档库认证**：Doclib 要求持久化 bearer token，SDK 自动读取本机凭证，直接调用 HTTP 接口时须携带 token。凭证文件通过 POSIX 私有权限或 macOS、Windows 原生 ACL 保护。
