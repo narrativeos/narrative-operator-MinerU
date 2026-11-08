@@ -7,8 +7,8 @@ Tasks 内核是内存态，而 fork 的 jobs 一直有三项对外保证：跨�
 * 唯一的运行状态仍然只在 ``TaskStore``；journal 只被单向写入，任何执行决策都不读它。
 * 存储复用 ``mineru.queue.QueueStore``（fork 已有的 SQLite 队列存储），因此不新增存储实现，
   也不再往 ``api_server.py`` 这类上游冲突热点里塞持久化代码。
-* 重启恢复的语义与 fork 现状一致：重启前 ``running`` 的记录标成
-  ``failed(server_restarted)``（无法安全续跑）供查询；**不**做 pending 重排续跑。
+* 重启恢复的语义与 fork 现状一致：重启前未终结的记录（``running`` 与还没开始的 ``pending``）
+  都标成 ``failed(server_restarted)``（无法安全续跑）供查询；**不**做 pending 重排续跑。
 
 准入上限是软限制（与 ``QueueStore.submit`` 一致，检查与写入非跨进程原子）。
 """
@@ -30,6 +30,8 @@ from .service import TaskRecord
 JOB_TASK_TYPE = "parse_job"
 RESTART_ERROR_CODE = "server_restarted"
 RESTART_ERROR_MESSAGE = "Server restarted while the job was running"
+# 还没开始的作业不能写成“was running”；错码同一个，只是描述分开。
+RESTART_ERROR_MESSAGE_QUEUED = "Server restarted before the job started"
 
 # Tasks 状态 → 队列状态。终态用队列自身的终态，便于队列侧统计。
 TERMINAL_QUEUE_STATUSES = frozenset({DONE, FAILED, CANCELED})
@@ -203,17 +205,28 @@ class TaskJournal:
         return {"pending": int(rows.get(PENDING, 0)), "running": int(rows.get(RUNNING, 0))}
 
     def recover(self) -> int:
-        """启动时把重启前 ``running`` 的记录标成 ``failed(server_restarted)``。"""
+        """启动时把重启前未终结的镜像记录标成 ``failed(server_restarted)``。
+
+        非终态行必须扫干净：``TaskStore`` 是内存态，重启后镜像里没有任何行还有执行体。只扫
+        ``running`` 是不够的——留下的 ``pending`` 行在 jobs 面会永远显示 pending，因为不是终态所以
+        :meth:`collect_expired` 永不回收，又继续计入 ``pending_count``，于是反复重启会把
+        ``max_pending`` 的准入名额越吃越少直至始终 429。两类都标中断而不重排。
+
+        扫描范围是整个队列文件，与上游 ``JobStore._recover_interrupted`` 同形：多进程共用同一份
+        jobs 库时，后启动的那个会把先启动者尚未终结的记录一并标断（jobs 默认部署是单进程）。
+        """
         changed = 0
-        for task in self._queue.list(status=RUNNING, limit=10_000, task_type=JOB_TASK_TYPE):
-            self._queue.fail(task.id, error_code=RESTART_ERROR_CODE, error_msg=RESTART_ERROR_MESSAGE)
-            payload = dict(task.payload or {})
-            payload["status"] = "failed"
-            payload["error_code"] = RESTART_ERROR_CODE
-            payload["error_message"] = RESTART_ERROR_MESSAGE
-            payload["finished_at"] = payload.get("finished_at") or _now_iso()
-            self._queue.update_payload(task.id, payload, status=FAILED)
-            changed += 1
+        for status, message in ((RUNNING, RESTART_ERROR_MESSAGE), (PENDING, RESTART_ERROR_MESSAGE_QUEUED)):
+            for task in self._queue.list(status=status, limit=10_000, task_type=JOB_TASK_TYPE):
+                # pending 行没进过 running，队列的 fail 对它是 no-op；靠 update_payload 推终态。
+                self._queue.fail(task.id, error_code=RESTART_ERROR_CODE, error_msg=message)
+                payload = dict(task.payload or {})
+                payload["status"] = "failed"
+                payload["error_code"] = RESTART_ERROR_CODE
+                payload["error_message"] = message
+                payload["finished_at"] = payload.get("finished_at") or _now_iso()
+                self._queue.update_payload(task.id, payload, status=FAILED)
+                changed += 1
         return changed
 
     def collect_expired(self) -> int:
@@ -303,6 +316,7 @@ __all__ = [
     "JOB_TASK_TYPE",
     "RESTART_ERROR_CODE",
     "RESTART_ERROR_MESSAGE",
+    "RESTART_ERROR_MESSAGE_QUEUED",
     "TASK_TO_QUEUE_STATUS",
     "JournalRecord",
     "TERMINAL_TASK_STATUSES",

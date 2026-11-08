@@ -202,7 +202,7 @@ def is_busy(state: State) -> bool:
 
 
 def recover(state: State) -> int:
-    """启动时把重启前 running 的镜像记录标成中断，供查询但不再续跑。"""
+    """启动时把重启前未终结的镜像记录（running 与 pending）标成中断，供查询但不再续跑。"""
     return task_journal(state).recover()
 
 

@@ -151,6 +151,36 @@ def test_restart_marks_interrupted_records_as_failed(tmp_path: Path) -> None:
         second.close()
 
 
+def test_restart_marks_queued_records_as_failed(tmp_path: Path) -> None:
+    """重启前还没开始的作业不能无人认领：镜像行必须入终态。
+
+    只扫 running 是不够的：TaskStore 是内存态，留下的 pending 镜像行既不会被执行，又因为不是
+    终态而不会被 retention 回收，还会一直占 max_pending 的准入名额——反复重启能把 429 吃死。
+    """
+    db = tmp_path / "queue.db"
+    first = TaskJournal(db, max_pending=2)
+    for task_id in ("queued_1", "queued_2"):
+        _admit(first, _record(task_id))
+    first.close()
+
+    second = TaskJournal(db, max_pending=2)
+    try:
+        assert second.recover() == 2
+        for task_id in ("queued_1", "queued_2"):
+            record = second.get(task_id)
+            assert record is not None
+            assert record.status == "failed"
+            assert record.error_code == RESTART_ERROR_CODE
+            assert record.is_terminal
+            assert record.finished_at  # 终态时间已写上，retention 才能收到
+        assert second.counts() == {"pending": 0, "running": 0}
+        # 准入名额回到可用状态：两条旧镜像行不再把新作业顶回 429。
+        second.check_capacity()
+        assert second.recover() == 0
+    finally:
+        second.close()
+
+
 def test_journal_stays_out_of_the_execution_path() -> None:
     """journal 只做单向镜像：状态机与执行链都不许读它，否则就是第二套状态机。"""
     import inspect

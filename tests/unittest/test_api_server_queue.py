@@ -89,10 +89,12 @@ def test_create_rejects_when_queue_full(tmp_path: Path, monkeypatch: pytest.Monk
         "tier": "flash",
         "output_formats": ["middle_json"],
     }
-    for index in range(2):
-        record = _record(f"queued_{index}")
-        journal.reserve(record.id, record.options, record.inputs)
     with TestClient(app) as client:
+        # 待排名额在启动之后再占：启动时的 journal.recover() 会把重启前未终结的镜像行（包括
+        # 待排）标成中断，先写就会当场被扫掉，测的就不是准入而是恢复了。
+        for index in range(2):
+            record = _record(f"queued_{index}")
+            journal.reserve(record.id, record.options, record.inputs)
         response = client.post("/v1/parse/jobs", json=payload)
         assert response.status_code == 429, response.text
         assert response.json()["error"]["code"] == "queue_full"
