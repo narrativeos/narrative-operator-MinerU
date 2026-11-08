@@ -376,7 +376,14 @@ api-server 翻到 Tasks 内核时，实测发现 fork 的 jobs 比上游 Tasks �
 跨重启」。
 
 
-## 后果
+### D1-d 实施校准（F1 之后）：启动扫的是**非终态行**，不只是 running
+
+上面的选项 B 写「启动时把重启前 running 的记录标成 `failed(server_restarted)`」。落地后发现不够：
+TaskStore 是内存态，重启前「已接单但未开始」的作业留下的 pending 镜像行同样没有执行体，而
+非终态行不会被 retention 回收，又继续计入 `pending_count`——反复重启会把 429 准入吃死。
+因此 `TaskJournal.recover()` 扫 `running` 与 `pending` 两类，都标 `failed(server_restarted)`（错码
+相同，描述分开），仍不做 pending 重排续跑。选 B 时那句「恢复出来的是已中断的记录，不是
+续跑」因此适用范围更大：待排的作业也一样。详见 `upstream-behavior-review.md` 的同名小节。
 
 - 上游同步方向重新一致：Router、客户端、doclib 与 api-server 说同一种异步协议。
 - jobs 表面长期保留（D1-a），但只是一个只读投影；进度只有 `TaskStore` 一个来源。

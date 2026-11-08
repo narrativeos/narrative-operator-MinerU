@@ -71,7 +71,8 @@ fork 的处理是 ADR-0041 D1-a：
 
 ## fork-only 的额外保证（纯增量）
 
-跨重启恢复（中断的 running 记为 failed，不续跑 pending）、提交点 429 准入、`queued_ahead`、
+跨重启恢复（中断的 running 与尚未开始的 pending 都记为 failed，两者都不续跑）、提交点 429 准入、
+`queued_ahead`、
 Tasks 面按实际输出构造声明 `task_output_formats`、`parse.tier` 报告实际执行档位、
 按 surface 选择错误体形状、下载 MIME 与 `Content-Disposition` 对齐并支持单段 Range/206/416、
 monitor 只读快照与 TTL 复用、vLLM flashinfer JIT 环境修正、版本标签 `+narrative`。
@@ -210,6 +211,35 @@ app.main()        → NameError: name 'config' is not defined
 **验收**：全量 **4456 passed / 828 skipped**（新增一条门禁用例），Tasks 门禁 no drift；服务侧对
 `mineru.queue` 的引用从 2 个模块降到 0，doclib 仍是 0。D-14 到此结束；遗留的产品决策在
 D-17（doclib 待排上限）与 D-18（jobs 无队列模式）。
+
+## 跨重启的 pending 归属（比较 D-18 时发现，已修）
+
+对照上游两个选项时挖出一个 fork 独有的缝：`journal.recover()` 原先只扫 `running`，而 Tasks 内核是
+内存态——重启前“已接单但未开始”的作业，它的 pending 镜像行从此无人认领。机器实测（同进程内
+模拟新进程）：
+
+```
+recover() 改了几条 : 0
+recover 后        : pending | is_terminal: False
+counts            : {'pending': 1, 'running': 0}
+jobs 投影          : pending          ← /v1/parse/jobs 永远显示 pending
+再 reserve        : QueueFullError | queue is full: 3 pending task(s), max_pending=3
+```
+
+三个后果串起来就是事故：非终态 → `collect_expired()` 永不回收 → 继续计入 `pending_count` →
+**反复重启会把 429 准入越吃越死直至永远 429**，同时 jobs 面挂着一条不会动的 pending。
+
+- 上游两条路都避开了：B 方案（`JobStore`）用 `resume_pending()` 真的重跑，payload 无法重建时标
+  `failed(no_request)`；A 方案（纯内存 Tasks）根本没有这些行。
+- fork 的收法跟已有立场一致（恢复不续跑）：启动扫非终态行，`running` 与 `pending` 都标
+  `failed(server_restarted)`，错码同一个、描述分开（`RESTART_ERROR_MESSAGE_QUEUED`）。不选 resume：
+  镜像 payload 只存选项与文件名，本来也重建不出原始请求。
+- **doclib 相反且是对的**：那边 `parsing` 行标中断、`pending` 行保持 pending——parses 行就是队列
+  本身，重启后 worker 会接着领取。两张表的 pending 不是同一种东西，不能互相“对齐”。
+- 测试校准：`test_api_server_queue.py::test_create_rejects_when_queue_full` 原先在启动前写待排行，
+  新语义下会被启动扫描吃掉→202。改成启动后再写（它测的是准入，不是恢复）；新增
+  `test_restart_marks_queued_records_as_failed` 钉住新语义：两行变 failed、名额回到可用、二次
+  recover() 为 0。这个失配本身是好消息：它证明启动扇描真的在跑。
 
 ## office 用例偶发失败：追捕记录（未定位）
 

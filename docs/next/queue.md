@@ -104,10 +104,11 @@
   pending 达到 `max_pending`（100）时抛 `QueueFullError`，路由侧转成 429 `queue_full`；
   `api_server` 不再自己持有 jobs 存储（ADR-0041 F1）。
 - worker 池用 `WorkerPool` + `claim` 领取任务并执行 `parse_async`。
-- 重启恢复：`api_server` 启动时走 `jobs_service.recover()` → `TaskJournal.recover()`，把重启前 `running`
-  的 `parse_job` 记录标成 `failed(server_restarted)` 供查询、**不**续跑；锁超时的 `running` 任务则由
-  worker 池领取前的 `reclaim_stale()` 退回 pending（ADR-0041 F1：状态机在 TaskStore，日志只负责
-  准入与跨重启记录）。
+- 重启恢复：`api_server` 启动时走 `jobs_service.recover()` → `TaskJournal.recover()`，把重启前**非终态**的
+  镜像记录（`running` 与尚未开始的 `pending`）都标成 `failed(server_restarted)` 供查询、**不**续跑；
+  锁超时的 `running` 任务则由 worker 池领取前的 `reclaim_stale()` 退回 pending（ADR-0041 F1：状态机在
+  TaskStore，日志只负责准入与跨重启记录）。pending 镜像行必须一起扫：否则它既不会被执行，也不会
+  被 retention 回收，还会一直占 `max_pending` 的准入名额。
 - 所有恢复/列表/usage 路径都带 `task_type="parse_job"` 过滤，**不触碰存量的 `parse` 任务**。
 
 ### doclib（队列就是自己的 `parses` 表）

@@ -34,7 +34,7 @@
 | D-15 | D3 收口：webui／gradio 采用上游 `mineru.cli.gradio_app` 结构，并复核 gradio JS 的 observer 自观察是否真在浏览器里循环 | 待设计；保留平台标记的 `mlx-vlm`（ADR-0038）；验收删 `test_kit_gradio*` 条目 |
 | D-16 | DocVortex 发版后的补丁维护：rebase `block_id` 到新 tag、复核 epub 指纹剔除、抬 git pin | 流程见 ADR-0039 D6；每次先跑 `scripts/ci/check_docvortex_patch.py`（pin 与两处锚点的机器体检），再跑 DocVortex 套件（基线 7801 passed）、MinerU 套件 |
 | D-17 | doclib 解析队列的待排上限与提交点准入 | 待决策；原由复合服务经共享队列 `max_pending=100` 提供（满则行 `failed(queue_full)` 并报错），D-14 换成 `parses` 表排队后不存在了，上游也没这条能力。先决定要不要收回来（上限按什么口径：待排行数还是未覆盖页数），再考虑错误码与状态码；不要为了它把共享队列接回去 |
-| D-18 | jobs 侧是否需要一个不依赖共享队列的模式（journal 后端可替换） | 待决策；D-14 S3 把引用面收进了 `mineru/tasks/journal.py`，但没逆着 ADR-0041 D1-d（「复用 `QueueStore`，不新增存储实现」）加后端抽象。要真做成可选，先决定抽象边界（journal 接口？只做内存模式？）以及丢掉跨重启记录／准入／`queued_ahead` 哪几项；不要先抽接口再补需求 |
+| D-18 | jobs 侧是否需要一个不依赖共享队列的模式（journal 后端可替换） | 待决策；D-14 S3 把引用面收进了 `mineru/tasks/journal.py`，但没逆着 ADR-0041 D1-d（「复用 `QueueStore`，不新增存储实现」）加后端抽象。**已排除的那半个问题**：「不依赖队列」听着像只要抽象后端，实际先要回答重启后 pending 归谁——那条已经在 journal.recover() 扫非终态行时定下来了（标中断、不续跑，见 `upstream-behavior-review.md`）。剩下的真正问题只有存储抽象：先定抽象边界（journal 接口？只做内存模式？）以及愿意丢掉跨重启记录／准入／`queued_ahead` 哪几项；不要先抽接口再补需求 |
 
 ## 证据与历史背景
 
