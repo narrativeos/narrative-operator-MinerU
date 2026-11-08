@@ -46,7 +46,13 @@ standard 不包含 advanced；Python `create_app(tiers=...)` 则保留精确集�
 自动推荐采用有效小模型后端实际选择的 GPU／CPU：GPU 开放全部四档；CPU 可用逻辑核至少 12
 开放到 Standard，4–11 核到 Basic，不足 4 核到 Flash。推荐不以显存容量作门槛。
 Torch 路径不调用 ONNX 校准；ONNX 使用已有设备选择、缓存与适用的性能校准。
-显式上限跳过自动推荐，依赖预检和模型准备仍各自生效。
+显式上限跳过自动推荐，依赖预检和模型准备仍各自生效。`tier` 与 `tiers` 都未声明才会
+跑本次启动校准；不想在启动时做推断的写 `--tier standard` 等显式上限即可。
+
+依赖预检与模型预加载看**实际开放的档位**（`model_tier_for_server_tiers`），不看服务级上限：
+只开放 flash 时不预检 VLM、不预加载 Hybrid 模型。模型预热也不读 `--language`——表格模型
+的缓存键写死 `lang="ch"`，拿启动语言去暖只会暖到一个运行时永远不会要的变体；`--language`
+仍被接受并校验，OCR 语言在请求级表达。
 
 `hardware detect` 共享推荐逻辑，`hardware info` 只读诊断。细节见
 [硬件命令](cli/mineru-kit-hardware.md)、[ONNX 设备策略](onnx-device.md)。

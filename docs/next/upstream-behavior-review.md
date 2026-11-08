@@ -31,8 +31,57 @@
 
 两条止得住的结论：上游 doclib 启动恢复就是 `UPDATE parses SET status=failed WHERE status=parsing`
 且不动 pending（与 D-14 S1 的立场一致）；上游 `create_app` 用 `resolve_server_tiers(tiers, vlm_config=…)`
-做 auto 启动校准，`_preload_server_models` 不接 `language`（OCR 语言在请求级）——这两条是 P3
-真正的 fork↔上游行为差，见 backlog D-13。
+做 auto 启动校准，`_preload_server_models` 不接 `language`（OCR 语言在请求级）。这两条曾
+是 P3 真正的 fork↔上游行为差，**已在 P3 消除**（见下节）。
+
+## P3 落地：启动校准、preload 签名、模型准备按实际开放档位
+
+三条行为差都按上游形状接入，`mineru/parser/api_server.py` 一个文件，没新增文件。
+
+1. **`auto` 不再归一为固定上限**。`tier` 与 `tiers` 都未声明时走
+   `server_tiers.resolve_server_tiers(None, vlm_config=…)` → `recommend_tiers()` 做本进程
+   一次设备选型，拿实测集合当开放档位；显式 `tier=` 上限或显式 `tiers=` 列表仍是人工
+   声明，不跑校准（上游同一条规则）。`_normalize_server_tier` 里的「本 fork 不做硬件推断」
+   随之作废，它现在只在非校准路径上把 `auto` 归一为产品默认上限。
+2. **模型预热不读启动期 `--language`**（上游同形：`_preload_local_models()` 不收参数）。
+   这不是对齐而好看：`hybrid.py` 的 `get_wireless_table_model` / `get_wired_table_model`
+   写死 `lang="ch"`，而旧代码用 `--language` 预热同一对模型——`--language en` 时暖的是
+   运行时永远不会要的变体，白占一份显存，真正要用的仍是冷的。`--language` 继续被接受
+   并校验、照旧发布到 `app.state.language`，只是不再进预热；OCR 语言是请求级的事。
+3. **依赖预检与预加载改看实际开放档位**（`model_tier_for_server_tiers(server_tiers)`，
+   发布为 `state.model_tier`）。旧写法看服务级上限，`create_app(tiers=("flash",))` 仍会去
+   预检 VLM / 预加载 Hybrid 模型——声明只开放 flash 却准备 standard 的模型，既多装依赖也
+   多占模型。只开放 flash 时模型档位是 `None`，预检直接跳过。
+
+顺带补上 `state.server_tiers`（上游有这个字段，fork 之前只有 `state.tier` / `state.tiers`）。
+
+**这是默认启动语义的变更**：不写 `--tier` 的部署，启动时多一次设备选型（缓存命中则很
+便宜；需要测速时按 `docs/next/tiers.md` 的 ONNX 策略走），弱机器上开放档位可能比旧版低，
+`/v1/tiers` 公布集合随之变化，请求更高档位会被拒。认为不该在启动时做推断的，用
+`--tier standard`（或 `--tiers`）写死即可，这条路不跑校准。ADR-0041 P3 要求采用上游结构，
+ADR-0022／ADR-0024 的复核结论是：上限展开、精确集合、远程 VLM 不扩档位这三条语义都没动。
+
+解跳验证：`test_task_tiers` / `test_native_server_contract` / `test_parser_api_status` /
+`test_tier_recommendation` / `test_vlm_remote` / `test_parser_api_ocr` 六个模块解跳全绿；
+`test_parser_model_preload`（4 条）、`test_vlm_config`、`test_model_backend_selection` 的文件内
+D1 skip 标记同时删除。`test_vlm_config` 那条环境断言按 fork 事实改准：
+`configure_global_log_level` 会写 `LOGURU_LEVEL` 供 spawn 的子进程继承，这是 fork-only 的
+保证，不是 VLM 配置泄漏；该用例要守的是后者。全量 **4835 passed / 571 skipped**。
+
+仍红的三个文件留在跳过表里，原因实测过：
+
+- `test_hardware_info` 7 条：`mineru-kit hardware ... --help` 把 `fastapi`、`httpx`、
+  `mineru.parser`、`mineru.model.download` 拖进了进程——重依赖没有按需惰性。与 P3 无关，
+  是入口惰性问题。
+- `test_hardware_recommendation` 1 条（`[12-expected3]`）：12 核 CPU 时期望开放
+  `flash,basic,standard`，fork 实测多一个 `advanced`。根源是 `TIERS_BY_SERVER_TIER["standard"]`
+  按 ADR-0024 **含** advanced，上游不含。这是立场差异，不是接线缺失。
+- `test_server_tiers`：65 条里 16 红，而且**会挂在真实 ONNX 设备选型上**（单跑 600s 不退出）。
+  它假设 `create_app` 不碰设备；启用前要先给它一套隔离设备选型的 fixture，否则整文件不可跑。
+
+门禁基线随之从 `6 failing / 322 passing` 改为 `6 failing / 237 passing`：**失败位置不变**，
+少的 85 条来自 `test_task_tiers` 与 `test_native_server_contract`——它们已解跳、由正常套件
+跑，门禁不再重复跑一遍。基线用 `check_tasks_parity.py --update` 重写，理由写在提交里。
 
 ## 上游同步时的固定动作
 
@@ -48,7 +97,9 @@
    消费者清单。它们都防「上游结构重新接线」，红了就是引用面变了。
 4. **检查跳过表**：`tests/unittest/conftest.py` 的 `collect_ignore` 与 `SYNC_DEFERRED_SKIPS`。上游
    结构接入后应删条目，并整组跑一次拿**真实通过数**（D-14 S1 那轮是这么发现「八个模块其实
-   只差接线」的），不要按条目估工作量。
+   只差接线」的，P3 那轮同样：五个模块解跳 = 310 passed / 0 failed），不要按条目估工作量。
+   当前存量：**ignore 22 条 ＋跳过表 17 个模块**（均属 D1／D2）。改了清单就要用
+   `check_tasks_parity.py --update` 重写门禁基线，并写清基线数字为什么变。
 5. **重启语义对表**：若上游改了 jobs／tasks 的恢复路径，对照 `mineru/tasks/journal.py::recover`
    的非终态扫描与 `mineru/doclib/app.py` 的启动恢复。两边的 pending 含义不同（jobs 侧镜像行没有
    执行体→标中断；doclib 侧 pending 行就是队列→保持 pending），不要互相「对齐」。
@@ -110,9 +161,9 @@ fork 的处理是 ADR-0041 D1-a：
 | 之前写的 | 核实结果 |
 |---|---|
 | strict / `extra="forbid"` 是 fork 收紧 | **误报**。上游自己的 `tasks/contracts.py` 就是 `ConfigDict(extra="forbid")`，它的 `api_server.py` 同样用 `_PYDANTIC_CONFIG`。两边一致 |
-| 上游启动期按硬件算 tiers、fork 不做 | **真实差异**（早先把它判成误报是错的：当时在上游侧 grep，用的却是 fork 侧合并分支）。真上游 `api_server.py:1823` 调 `resolve_server_tiers(tiers, vlm_config=…)`，而 `server_tiers.resolve_server_tiers` 在 tiers 为空时走 `recommend_tiers` 做硬件初选；fork 的 `_normalize_server_tier` 把 `auto` 归一为产品默认上限（注释里明写「本 fork 的 API server 不做硬件推断」）。这正是 `test_tier_recommendation` 那 12 条延后用例卡的地方，也是 ADR-0041 P3 的内容 |
+| 上游启动期按硬件算 tiers、fork 不做 | ~~真实差异~~ **已消除**（P3）。真上游 `api_server.py:1823` 走 `resolve_server_tiers(tiers, vlm_config=…)`，fork 之前把 `auto` 归一为产品上限；现在 fork 同形，见「P3 落地」一节 |
 | 默认只用第一张卡 | 是**默认值**差异：未设置时写入 `"0"`，已设置（含空串）原样沿用 |
-| 启动期预加载模型的签名多一个 `language` | **真实差异**（新核实）。上游是 `_preload_server_models(tier, *, vlm_config=None)`（`fe086b3a:1742`），OCR 语言在请求级；fork 多了必填 kwarg（`api_server.py:2284`）。这是 `test_vlm_remote::test_remote_preflight_and_preload` 卡住的原因，属 ADR-0041 P3「OCR 语言移到请求级」那一项 |
+| 启动期预加载模型的签名多一个 `language` | ~~真实差异~~ **已消除**（P3）。上游是 `_preload_server_models(tier, *, vlm_config=None)`；fork 现在同形，且预热不再读 `--language`（`hybrid.py` 的表格模型写死 `lang="ch"`，旧写法暖的是运行时不会要的变体）。见「P3 落地」一节 |
 | 过期产物在读取口当不存在 | **真实**，fork-only 的额外收紧（上游 `get_file` 不判过期） |
 | jobs 实现换成投影 | **真实**，见上节（D1-a） |
 

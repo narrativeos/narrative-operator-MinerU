@@ -91,7 +91,7 @@ fork api-server 的公开面：`/v1/health`、`/v1/models`、`/v1/models/{model}
 | 产物 | `output_files` 11 个命名槽，引用为 `{file_id,bytes}` | `output_formats` 只有 `default/docx/html/latex`，每文件一个 `result_url` | 需要 `markdown→default` 映射表，zip/quality 等归 jobs 专属 |
 | 文件对象 | `{id,object,bytes,created_at,expires_at,filename,purpose,sha256sum}`；匿名读输入文件 403（ADR-0035） | 上传回执内嵌同名 file 对象 | 一致，无需映射 |
 | 错误 | `{type,code,message,param}` | 同一信封 | 直接复用 |
-| 能力广告 | `/v1/health` 只有 `{webhook,output_formats,sources}`，`/v1/tiers` 项只有 `{id,description,current_model}` | tier 语义写在字段描述里（缺省按 `standard,basic,flash,advanced` 取第一个可用；原生格式恒为 flash） | P3 要补 per-tier 能力字段，否则协商只能靠猜 |
+| 能力广告 | `/v1/health` 只有 `{webhook,output_formats,sources}`，`/v1/tiers` 项只有 `{id,description,current_model}` | tier 语义写在字段描述里（缺省按 `standard,basic,flash,advanced` 取第一个可用；原生格式恒为 flash） | 早先推测「P3 要补 per-tier 能力字段」是错的：上游也没有那个字段，P3 实际接的是启动校准与 preload 签名（见 P3 一节） |
 | 可见性字段 | `access_level`、`queued_ahead`、`model_status` | 任务详情没有这些字段 | 由 jobs 投影补充，值来自 `TaskStore` 与队列 |
 
 Router 契约清单（upstream 必须暴露什么）：`GET /v1/health`（200 且带 `features`）、
@@ -179,20 +179,27 @@ Router 契约清单（upstream 必须暴露什么）：`GET /v1/health`（200 �
 2. Router 按 P0 契约清单接入 fork api-server：`setup.sh router` 能真实完成一次解析。
 3. 删除 `test_router_*`（5）与 `test_v1_router` 的 ignore 条目。
 
-### P3 tier 协商与启动校准（约 1 天）
+### P3 tier 协商与启动校准 — ✅ 已完成（2026-07-29）
 
-1. 采用上游 `server_tiers` / `hardware_advice` / `startup_probe`；OCR 语言移到请求级，
-   启动期 `--language` 的去留按 ADR-0022／0024 复核。
+落地结果见 `docs/next/upstream-behavior-review.md` 的「P3 落地」一节。要点：
 
-   > 按真上游 `fe086b3a` 重测后本条的开工点变了：`mineru/parser/server_tiers.py` **已与上游逐字节
-   > 一致**，而且里面的 `resolve_server_tiers` 就是「tiers 为空 → `recommend_tiers` 做硬件初选」。
-   > 缺的不是模块，而是接线：fork 的 `create_app` 走自己的 `_normalize_server_tier`（`auto` → `standard`）
-   > 从不调它。`hardware_advice.py` 与 `startup_probe.py` 两个文件名**在两边树里都不存在**，那是早先
-   > 的推测，不要再按它们找入口。另一条是 preload 签名：上游 `_preload_server_models(tier, *,
-   > vlm_config=None)`，fork 多一个必填 `language`。
-2. 兼容层的 tier 语义与之对齐（`standard` 上限仍接受 `advanced`，见 ADR-0040 之前的 ADR-0024）。
-3. 删除 `test_server_tiers`、`test_tier_recommendation`、`test_hardware_*`、`test_parser_api_ocr`、
-   `test_vlm_remote` 条目。
+1. `create_app` 在 `tier` 与 `tiers` 都未声明时调 `resolve_server_tiers(None, vlm_config=…)`
+   做本进程一次启动校准；显式上限／显式集合不跑校准。`hardware_advice.py` / `startup_probe.py`
+   两边树里都不存在，确实是早先的推测。
+2. **启动期 `--language` 保留接受、但不再进模型预热**（ADR-0022／0024 的复核结论）：
+   `hybrid.py` 的表格模型缓存键写死 `lang="ch"`，拿启动语言预热只会暖到运行时不会要的
+   变体。上限展开、精确集合、远程 VLM 不扩档位三条语义未动。
+3. 依赖预检与预加载改按实际开放档位（`model_tier_for_server_tiers`，发布为 `state.model_tier`），
+   并补上 `state.server_tiers`。
+4. 条目删除情况：`test_task_tiers` / `test_vlm_remote` / `test_parser_api_status` /
+   `test_tier_recommendation` / `test_native_server_contract` / `test_parser_api_ocr` 已解跳并
+   实测全绿；`test_parser_model_preload` 等三个文件的文件内 D1 skip 标记已删。
+   **仍延后的三个**（原因实测过，不要当接线补）：`test_hardware_info` 7 条是
+   `hardware --help` 把 fastapi／mineru.parser 拖进来（入口惰性，属重依赖泄漏）；
+   `test_hardware_recommendation` 1 条是 `standard` 上限含不含 `advanced`——fork 按 ADR-0024 含，
+   上游不含，是立场差异；`test_server_tiers` 那么 65 条里 16 红且会挂在真实 ONNX 设备
+   选型上，启用前得先给它隔离设备选型的 fixture。`test_api_model_ownership` 剩一条文件内
+   skip，属 D2 的 native 会话归属。
 
 ### P4 收尾
 

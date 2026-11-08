@@ -31,6 +31,11 @@ API` 引入的 `/v1/tasks`、Tasks 状态机、启动校准（startup calibratio
 fork api-server 当前不可用**（已复现：`503 upstream_unavailable`；三个探测端点单独请求均为
 200，Router 日志里看不到探测请求）。该契约由 ADR-0041 的 P0 钉死。
 
+> 后续（2026-07-29）：本条的「本轮不接入」已按 ADR-0041 分轮收掉大半——P1 把 jobs 路由
+> 翻到 Tasks 内核、P2 把 Router 的 jobs 建模翻译成 `POST /v1/tasks`、P3 接入 tier 协商与
+> 启动校准（并实测解跳六个模块）。「jobs 面长期保留」的立场不变；仍延后的只剩
+> `test_server_tiers`／`test_hardware_*` 三块，原因实测写在 `tests/unittest/conftest.py`。
+
 ### D2 doclib 继续走 mineru/queue
 
 `mineru/doclib/` 整目录取 fork 版本，解析仍走 ADR-0011 的 `mineru/queue`。上游
