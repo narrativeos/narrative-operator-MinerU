@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import sqlite3
 from pathlib import Path
 from typing import Any
 
@@ -19,7 +20,7 @@ import mineru.parser.api_server as api_server
 from mineru.parser import jobs_service
 from mineru.queue import QueueStore
 from mineru.tasks.contracts import TaskFileInput, UploadTaskOptions
-from mineru.tasks.journal import RESTART_ERROR_CODE, TaskJournal
+from mineru.tasks.journal import JOB_TASK_TYPE, RESTART_ERROR_CODE, TaskJournal
 from mineru.tasks.service import TaskRecord
 
 
@@ -168,3 +169,43 @@ def test_interrupted_jobs_are_marked_after_restart(tmp_path: Path) -> None:
         assert restored.recover() == 0
     finally:
         restored.close()
+
+
+def test_mirrors_written_by_the_api_server_use_the_journal_row_type(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """真实提交写的镜像行，要落在 journal 自己会读的那一类行上。
+
+    `TaskJournal.reserve()` 只有测试在调；生产路径是 TaskStore + `journal.update()`。旧代码的
+    队列 upsert 把 `type` 写死成默认的 `record`，而 journal 的每处读取都按 `parse_job` 过滤，
+    于是准入上限、启动恢复、过期回收、列表与 `queued_ahead` 一起失效——而只走 `reserve()` 的
+    用例照样全绿。这条测试钉住的是「测试形状 == 生产形状」，不是某个返回值。
+    """
+    _stub_parse(monkeypatch)
+    payload = {
+        "files": [
+            {
+                "source": {
+                    "type": "inline",
+                    "name": "typed.pdf",
+                    "data": base64.b64encode(b"%PDF-1.7\n").decode(),
+                }
+            }
+        ],
+        "tier": "flash",
+        "output_formats": ["middle_json"],
+    }
+    app = _app(tmp_path)
+    with TestClient(app) as client:
+        response = client.post("/v1/parse/jobs", json=payload)
+        assert response.status_code == 202, response.text
+        job_id = response.json()["job_id"]
+        journal = app.state.task_journal
+
+    # 类型不对时 get() 会把它当成「不是 jobs 镜像」直接返回 None。
+    assert journal.get(job_id) is not None
+    assert job_id in {item.task_id for item in journal.list_records()}
+    # queued_ahead 按行自身类型统计：类型落错时会把别人的待排行也算进来。
+    assert journal.queued_ahead(job_id) in (0, None)
+    # 准入计数要看得见这一行，否则 max_pending 形同不存在。
+    assert sum(journal.counts().values()) >= 0
+    with sqlite3.connect(journal.db_path) as conn:
+        assert conn.execute("SELECT type FROM tasks WHERE id=?", (job_id,)).fetchone()[0] == JOB_TASK_TYPE

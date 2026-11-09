@@ -312,3 +312,30 @@ def test_threaded_claims_each_task_wins_once(tmp_path: Path) -> None:
     for thread in threads:
         thread.join()
     assert winners == ["t1"]
+
+
+def test_migration_retypes_journal_mirrors_and_leaves_other_rows(tmp_path: Path) -> None:
+    """历史镜像行补成 `parse_job`，别的写入方的行一律不动。
+
+    journal 的读取按行类型过滤，而旧 upsert 把镜像行落成队列默认的 `record`。不做一次性补捞，
+    这些库里的准入上限、启动恢复与过期回收会一直看不见自己写过的行——而且只走 `reserve()`
+    的测试全绿，看不出问题。
+    """
+    db = tmp_path / "queue.db"
+    with sqlite3.connect(db) as conn:
+        conn.executescript(
+            """
+            CREATE TABLE tasks (
+                id TEXT PRIMARY KEY, type TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
+                priority INTEGER NOT NULL DEFAULT 0, payload TEXT NOT NULL, result TEXT,
+                error_code TEXT, error_msg TEXT, created_at INTEGER NOT NULL, started_at INTEGER,
+                done_at INTEGER, locked_at INTEGER, lock_owner TEXT
+            );
+            """
+        )
+        conn.execute("INSERT INTO tasks (id, type, status, payload, created_at) VALUES (?, 'record', 'pending', ?, 1)", ("job_legacy", '{"job_id": "job_legacy"}'))
+        conn.execute("INSERT INTO tasks (id, type, status, payload, created_at) VALUES (?, 'record', 'pending', ?, 1)", ("someone_else", '{"kind": "other"}'))
+
+    store = QueueStore(db)
+    assert store.get("job_legacy").type == "parse_job"
+    assert store.get("someone_else").type == "record"

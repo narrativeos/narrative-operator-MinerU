@@ -171,7 +171,12 @@ class TaskJournal:
             self._queue.cancel(record.id)
         elif record.status in TERMINAL_TASK_STATUSES:
             self._queue.complete(record.id)
-        self._queue.update_payload(record.id, payload, status=TASK_TO_QUEUE_STATUS.get(record.status, PENDING))
+        self._queue.update_payload(
+            record.id,
+            payload,
+            status=TASK_TO_QUEUE_STATUS.get(record.status, PENDING),
+            task_type=JOB_TASK_TYPE,
+        )
 
     def get(self, task_id: str) -> JournalRecord | None:
         self.collect_expired()
@@ -225,7 +230,7 @@ class TaskJournal:
                 payload["error_code"] = RESTART_ERROR_CODE
                 payload["error_message"] = message
                 payload["finished_at"] = payload.get("finished_at") or _now_iso()
-                self._queue.update_payload(task.id, payload, status=FAILED)
+                self._queue.update_payload(task.id, payload, status=FAILED, task_type=JOB_TASK_TYPE)
                 changed += 1
         return changed
 

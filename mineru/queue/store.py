@@ -17,9 +17,9 @@ import uuid
 from pathlib import Path
 from typing import Any, cast
 
-from .types import CANCELED, DONE, FAILED, PENDING, RUNNING, TERMINAL_STATUSES, QueueFullError, QueueTask, TaskStatus
+from .types import CANCELED, DONE, FAILED, PENDING, RECORD_TYPE, RUNNING, TERMINAL_STATUSES, QueueFullError, QueueTask, TaskStatus
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 DEFAULT_MAX_PENDING = 100
 DEFAULT_LOCK_TIMEOUT_MS = 30_000
@@ -47,6 +47,11 @@ _MIGRATIONS: dict[int, list[str]] = {
         "CREATE INDEX IF NOT EXISTS idx_tasks_claim ON tasks(status, priority DESC, created_at ASC)",
         "CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status)",
     ],
+    # jobs 镜像行曾一律落到默认行类型 `record`（旧 `update_payload` 把 type 写死），而
+    # `TaskJournal` 的每一处读取都按 `parse_job` 过滤：准入上限、启动恢复、过期回收、列表与
+    # queued_ahead 全部对不上自写的行。这里把带 jobs 镜像载荷（payload.job_id）的历史行补
+    # 成正确类型；不带这个键的行（其他写入方）一律不动。
+    2: ["UPDATE tasks SET type='parse_job' WHERE type='record' AND json_extract(payload, '$.job_id') IS NOT NULL"],
 }
 
 
@@ -189,21 +194,27 @@ class QueueStore:
         return self._row_to_task(row) if row is not None else None
 
 
-    def update_payload(self, task_id: str, payload: dict[str, Any], *, status: str | None = None) -> None:
+    def update_payload(
+        self, task_id: str, payload: dict[str, Any], *, status: str | None = None, task_type: str = RECORD_TYPE
+    ) -> None:
         """Replace a task's payload (and optionally its queue status).
 
         For long-running owners that mutate task state over time.  The row is
         created when missing so a late update never loses data.  Terminal
         statuses are sticky: a non-terminal status never overwrites them, and
         a terminal status always wins.
+
+        ``task_type`` only matters when the row is missing: callers that read
+        rows back through a type filter must pass the same type here, otherwise
+        the rows they write are invisible to their own queries.
         """
         now = now_ms()
         conn = self._connect()
         try:
             conn.execute(
-                "INSERT INTO tasks (id, type, status, priority, payload, created_at) VALUES (?, 'record', 'pending', 0, ?, ?) "
+                "INSERT INTO tasks (id, type, status, priority, payload, created_at) VALUES (?, ?, 'pending', 0, ?, ?) "
                 "ON CONFLICT(id) DO UPDATE SET payload=excluded.payload",
-                (task_id, json.dumps(payload, ensure_ascii=False), now),
+                (task_id, task_type, json.dumps(payload, ensure_ascii=False), now),
             )
             if status is not None:
                 terminal = 1 if status in (DONE, FAILED, CANCELED) else 0

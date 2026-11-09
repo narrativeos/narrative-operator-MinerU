@@ -12,6 +12,9 @@ RUNNING: str = "running"
 DONE: str = "done"
 FAILED: str = "failed"
 CANCELED: str = "canceled"
+# 任务类型。`record` 是队列自己的默认行类型；写入方如果有自己的语义（如 jobs 镜像），
+# 应显式传入自己的类型，否则按类型过滤的读取会看不见这些行（见 MIGRATION 2 的补捞）。
+RECORD_TYPE: str = "record"
 
 TERMINAL_STATUSES: frozenset[str] = frozenset({DONE, FAILED, CANCELED})
 
