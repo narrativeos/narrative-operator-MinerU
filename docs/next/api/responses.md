@@ -113,7 +113,7 @@ Idempotency-Key: 7f5b7f7c-5c5a-4b2f-bb89-0c901c9a2d6a
 | 409 | `task_already_terminal`、`file_already_terminal` |
 | 410 | `upload_expired` |
 | 413 | `file_too_large` |
-| 429 | `rate_limit_exceeded` |
+| 429 | `rate_limit_exceeded`、`queue_full` |
 | 500 | `internal_error` |
 | 503 | `service_unavailable` |
 | 503 | `quality_tier_unavailable` |

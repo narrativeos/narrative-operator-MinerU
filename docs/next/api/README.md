@@ -54,7 +54,18 @@ ID 使用 OpenAI 风格的前缀加随机串。官方 API 使用 24 字符 base6
 | `POST` | `/v1/tasks/{task_id}/cancel` | 取消未完成文件 |
 | `GET` | `/v1/tasks/{task_id}` | 查询总状态和逐文件状态，取得每个成功文件的下载链接 |
 | `PUT` | 返回的上传链接 | 每个链接上传一个文件 |
+| `POST` | `/v1/parse/jobs` | 创建解析作业（fork 本地 Server；Tasks 之上的只读投影） |
+| `GET` | `/v1/parse/jobs/{job_id}` | 查询作业状态与逐文件结果 |
+| `GET` | `/v1/parse/jobs` | 列出作业；只覆盖进行中的记录 |
+| `DELETE` | `/v1/parse/jobs/{job_id}` | 取消未完成作业 |
+| `POST` | `/v1/uploads` | 逐文件预上传（jobs 面的上传通道） |
+| `GET` | `/v1/files` | 列出文件（fork 保留的上游已删面） |
 | `GET` | `/v1/usage` | 查询用量 |
+
+本地 Server 同时提供两条异步表面。jobs 是 Tasks 之上的只读投影，`job_id` 就是 `task_id`，
+状态只有一份；服务端支持哪条表面看 `GET /v1/health` 的 `features.sources`（Tasks 通道）与
+`features.parse_sources`（jobs 通道）。两条表面的差异与选路依据见
+[jobs 参考](parse-jobs.md)的「与 Tasks 的关系」一节。
 
 JSON、逐文件上传、独立结果链接与 Router 负载规则见 [V1 tasks](https://opendatalab.github.io/MinerU/zh/usage/tasks/)。SaaS 可以独立实现同一契约，并返回 OSS 直链；客户端不要求其实现本地 Files 下载路由。
 

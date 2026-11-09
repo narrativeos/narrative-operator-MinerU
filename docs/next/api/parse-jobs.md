@@ -24,6 +24,24 @@ Job 状态:
 
 客户端应把 `completed`、`partial`、`failed`、`canceled` 都视为终态。
 
+## 与 Tasks 的关系（本地 Server）
+
+本地 Server 同时挂 Tasks 路由与 jobs 路由。jobs 是 Tasks 之上的**只读投影**：任务状态只有
+一份，由 Tasks 内核持有，jobs 不维护第二个状态机，也不自己抢占执行。
+
+- **ID 同源**：`job_id` 就是 `task_id`。`GET /v1/tasks/{job_id}` 与 `GET /v1/parse/jobs/{job_id}`
+  查的是同一个任务，只是词表不同：jobs 用 `queued`，Tasks 用 `pending`／`running`；两边都
+  以同一集合收尾。翻页与幂等只按自己那套词表做。
+- **只有 jobs 面有的**：队列已满时提交返回 429 `queue_full`；回执与详情带 `queued_ahead`；
+  跨重启仍可查到记录。Tasks 面本身不提供这三者。
+- **重启语义**：启动时把未结束的记录标为中断（`server_restarted`）并释放准入名额，不自动
+  续跑。镜像里只存选项与文件名，不够重建原始请求，所以上游那套「恢复排队作业」在本地
+  Server 不存在，也不会假装恢复。
+- **列表范围**：`GET /v1/parse/jobs` 只覆盖进行中的记录；已结束的按 `job_id` 直查，用
+  `status=failed` 这样的过滤也列不出来。
+- 本文明写的 fork 扩展（`layout_quality`、`layout_pdf`、`translate`、页级进度、`model_status`、
+  `queued_ahead`）只在 jobs 面提供，不反向加到 Tasks 契约上。
+
 ## POST `/v1/parse/jobs`
 
 创建解析任务。
@@ -254,6 +272,7 @@ OCR 策略和图片分析能力由 `tier` 与服务端实际引擎自动决定�
 {
   "job_id": "job_01HXYZ123ABCDEF",
   "status": "queued",
+  "queued_ahead": 0,
   "created_at": "2026-05-21T08:30:00Z",
   "tier": "standard",
   "output_formats": ["markdown", "middle_json", "structured_content", "zip"],
@@ -441,6 +460,7 @@ OCR 策略和图片分析能力由 `tier` 与服务端实际引擎自动决定�
 | 404 | `file_not_found` | `file_id` 不存在或不可见。 |
 | 413 | `file_too_large` | 文件超过当前 access level 限制。 |
 | 429 | `rate_limit_exceeded` | 触发 parse 类限流。 |
+| 429 | `queue_full` | 待排作业已达准入上限（fork 本地 Server；`type` 仍为 `rate_limit_error`）。重试前先查 `GET /v1/parse/jobs`。 |
 | 503 | `quality_tier_unavailable` | 请求的质量 tier 不可用，或 PDF/image 默认选择策略找不到可用的非 `flash` tier。 |
 
 ## 本地 Server 差异

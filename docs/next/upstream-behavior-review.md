@@ -106,6 +106,13 @@ D1 skip 标记同时删除。`test_vlm_config` 那条环境断言按 fork 事实
 6. **重查 fork-only 增量**：下面「fork-only 的额外保证」那节逐条确认仍然存在（跨重启记录、429
    准入、`queued_ahead`、`task_output_formats` 等）。它们不会被上游删掉，但会被上游的结构性
    改动架空。
+7. **接口文档跟代码对一遍**，不要只改用户文档。三个可机检的点：`/v1/health` 的 `features`
+   字段列表 vs `HealthFeatures`；`api/responses.md` 与 `api/parse-jobs.md` 的错误码表 vs 代码里
+   真实抛出的 `code`；`api/README.md` 的端点表 vs 遍历 `create_app().routes`。D-13 P4 就是在这
+   里查出四处错：`features` 缺 `parse_sources` 与 `output_formats`；429 只列了
+   `rate_limit_exceeded` 少了 `queue_full`；端点表根本没有 jobs 面；`parse-jobs.md` 从没说清
+   jobs 与 Tasks 的关系（`queued_ahead` 一个字段都没写）。用户文档写了对照而参考文档跟不上，
+   等于把不一致从一处搬到另一处。
 
 ## 总量
 

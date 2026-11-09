@@ -7,9 +7,18 @@ Router 仅聚合健康且管理状态为 active 的节点；draining 节点仍�
 
 ## GET `/v1/health`
 
-返回 `status="ok"`、服务 `version` 和 `features`。
-Python Server 的 features 包含 `webhook=false`、`task_output_formats=["default","docx","html","latex"]`、
-`sources=["upload","url"]`。Router 从健康 worker 合并格式和输入类型，没有健康 worker 时返回 503。
+返回 `status="ok"`、服务 `version` 和 `features`。Python Server 的 features 包含：
+
+| 字段 | 含义 |
+|------|------|
+| `webhook` | 恒为 `false`；本地 Server 只支持轮询。 |
+| `output_formats` | jobs 面可物化的格式（`markdown`、`middle_json`、`structured_content`、`layout_quality`、`layout_pdf`、`zip`）。 |
+| `task_output_formats` | Tasks 面的输出格式（`default`、`docx`、`html`、`latex`）。 |
+| `sources` | Tasks 面的输入通道（`upload`、`url`）。 |
+| `parse_sources` | fork 扩展：jobs 面的输入通道（`file_id`、`url`、`inline`；开启本机源时含 `local`）。 |
+
+客户端用 `sources` 与 `parse_sources` 选异步表面，不靠试错；两者的词表故意不同，不能互相
+解释。Router 从健康 worker 合并格式和输入类型，没有健康 worker 时返回 503。
 健康检查不执行完整推理；成功不代表任意输入必定解析成功。
 
 模型预加载失败使用 `model_preload_dependency_missing/model_preload_files_missing/model_preload_device_unavailable/model_preload_failed` 等错误码。
