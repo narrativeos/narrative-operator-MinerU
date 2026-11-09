@@ -48,8 +48,9 @@ jobs 不维护第二个状态机。`job_id` 就是 `task_id`，`GET /v1/tasks/{j
 查的是同一个任务，只是状态词表不同（jobs 回执用 `queued`，Tasks 用 `pending`／`running`／`completed`／`partial`）。
 
 只有 jobs 面提供的三件事：队列已满时提交返回 429；回执带 `queued_ahead`；跨重启仍能查到记录。
-服务重启时未结束的任务标为中断（`server_restarted`），不自动续跑。列表只覆盖进行中的记录，
-已结束的按 `job_id` 直查。
+服务重启时未结束的任务标为中断（`server_restarted`），不自动续跑；这类记录的详情 `files` 为空、
+没有作业级 `error` 对象，中断原因只记在服务端镜像里。列表除了进行中的作业，也会列出镜像里
+留存的已结束记录（含刚被启动恢复标断的那批），直到超过保留期被回收。
 
 服务端支持哪个表面看 `GET /v1/health`：`features.sources` 是 Tasks 的输入通道（`upload`／`url`），
 `features.parse_sources` 是 jobs 的输入通道（`file_id`／`url`／`inline`，开放本机源时含 `local`）。

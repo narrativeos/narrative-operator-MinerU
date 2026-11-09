@@ -113,6 +113,10 @@ D1 skip 标记同时删除。`test_vlm_config` 那条环境断言按 fork 事实
    `rate_limit_exceeded` 少了 `queue_full`；端点表根本没有 jobs 面；`parse-jobs.md` 从没说清
    jobs 与 Tasks 的关系（`queued_ahead` 一个字段都没写）。用户文档写了对照而参考文档跟不上，
    等于把不一致从一处搬到另一处。
+8. **拿真实 HTTP 路径抽验 fork-only 保证**，不要只跑单元级的 helper。上一轮就靠这条发现：
+   429 准入用 `journal.reserve()` 造待排行，而生产路径根本不经过 `reserve()`——单元全绿，线上
+   上限从未触发过。至少跑一次：建应用 → `POST /v1/parse/jobs` → 查镜像类型与 `queued_ahead`
+   → 重启一次查旧 `job_id` 仍 200。
 
 ## 总量
 
@@ -178,6 +182,35 @@ fork 的处理是 ADR-0041 D1-a：
 一条是**内部实现换成投影而对外形状守住**，一条是**auto 不做硬件校准**（fork 有意不做，但它是
 行为差异，不能当误报划掉——见 backlog D-13 的 P3）。其余均为增量。
 
+## 镜像行类型错位：三条保证在生产路径上静默失效
+
+P1 把 jobs 路由翻到 Tasks 内核之后，镜像写入从 `journal.reserve()` 改成了「TaskStore 推进 +
+`journal.update()`」。`update()` 走 `QueueStore.update_payload()`，而那个 upsert 把 `type` 写死成
+队列默认的 `record`；`TaskJournal` 的每一处读取却按 `parse_job` 过滤。journal 看不见自己写的行，连带六处失效：
+
+| 能力 | 失效形式 | 真实后果 |
+|---|---|---|
+| 429 准入 | `pending_count(task_type=parse_job)` 恒为 0 | `max_pending=100` 形同不存在，过载没有信号 |
+| 启动恢复 | 扫不到行，返回 0 | 跨重启的待排镜像行永远占名额（`f242954c` 那条修在真实路径上其实没生效） |
+| 过期回收 | 扫不到行 | 镜像永不过期，表只涨不缩 |
+| 作业列表 | `list_records()` 恒空 | 镜像里的记录根本不进列表 |
+| 跨重启查作业 | `get()` 的类型判定一律 None | 跨重启查旧 `job_id` 其实是 404 |
+| `queued_ahead` | 落到队列「按行自身类型统计」 | 把别人的待排行一起算进来 |
+
+发现方式不是跑测试，是重启服务：新提交一条作业，回执写着 `queued_ahead: 101`，而那 101 行
+正是上一轮清理测试留下的待排残留。
+
+测试为什么全绿：这些保证的单元用例全部通过 `journal.reserve()` 造行，而 `reserve()` 会正确传
+类型——**但生产代码从来不调它**。那条 429 用例甚或就是在测试里 `reserve()` 两条待排行。今后这类「测试自己造前提」的用例要配一条走真实 HTTP 路径的（见上面固定动作第 8 条）。
+
+修法（`deeff45e`）：`update_payload` 的行类型由写入方显式传入（默认 `record`，只在建行时用），
+`TaskJournal` 传 `JOB_TASK_TYPE`；迁移 2 把带 `payload.job_id` 的历史行补成 `parse_job`，不带这个
+键的行不动。重启后实测：历史行全部 `parse_job`，`recover()` 把 101 行残留标 `server_restarted`，
+pending 归零；跨重启查旧作业从 404 变 200 `failed`；新作业 `queued_ahead: 0`。
+
+遗留一条：这类镜像详情的中断原因只在载荷里，HTTP 形状上没有作业级 `error` 对象（jobs 契约把
+错误挂在逐文件条目上），记在 backlog。
+
 ## fork-only 的额外保证（纯增量）
 
 跨重启恢复（中断的 running 与尚未开始的 pending 都记为 failed，两者都不续跑）、提交点 429 准入、
@@ -185,6 +218,9 @@ fork 的处理是 ADR-0041 D1-a：
 Tasks 面按实际输出构造声明 `task_output_formats`、`parse.tier` 报告实际执行档位、
 按 surface 选择错误体形状、下载 MIME 与 `Content-Disposition` 对齐并支持单段 Range/206/416、
 monitor 只读快照与 TTL 复用、vLLM flashinfer JIT 环境修正、版本标签 `+narrative`。
+
+> 订正（`deeff45e` 之前）：前三条——跨重启记录、429 准入、`queued_ahead`——在**生产路径**上其实
+> 已失效一个多轮次，原因见下节。本节的「仍然存在」从 `deeff45e` 起才成立。
 
 ## D-14：doclib 的 queue / execution 拆分只差接线（S1 已落地）
 

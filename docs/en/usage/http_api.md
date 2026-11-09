@@ -41,8 +41,10 @@ vocabulary differs (jobs receipts report `queued`, Tasks report `pending`／`run
 
 Three behaviours exist only on the jobs surface: admission returns 429 when the queue is full, the receipt carries
 `queued_ahead`, and records survive a restart. Tasks that had not finished when the server stopped are marked
-interrupted (`server_restarted`) and are not resumed automatically. The listing covers in-progress records only;
-query finished ones by `job_id`.
+interrupted (`server_restarted`) and are not resumed automatically; the detail of such a record carries an empty
+`files` array and no job-level `error` object — the reason lives in the server-side journal. Besides in-progress
+jobs, the listing also includes finished records still retained in the journal, including the batch that startup
+recovery just marked interrupted, until retention removes them.
 
 Which surface a server supports is announced by `GET /v1/health`: `features.sources` lists the Tasks input channels
 (`upload`, `url`) and `features.parse_sources` lists the jobs input channels (`file_id`, `url`, `inline`, plus `local`

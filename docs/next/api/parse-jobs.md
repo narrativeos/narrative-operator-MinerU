@@ -37,8 +37,12 @@ Job 状态:
 - **重启语义**：启动时把未结束的记录标为中断（`server_restarted`）并释放准入名额，不自动
   续跑。镜像里只存选项与文件名，不够重建原始请求，所以上游那套「恢复排队作业」在本地
   Server 不存在，也不会假装恢复。
-- **列表范围**：`GET /v1/parse/jobs` 只覆盖进行中的记录；已结束的按 `job_id` 直查，用
-  `status=failed` 这样的过滤也列不出来。
+- **列表范围**：`GET /v1/parse/jobs` 列出 Tasks 里还活着的记录，再加镜像里留存的记录（**含
+  已结束的**），直到被保留期回收。因此刚重启完，列表里会看到一批 `failed`；它们就是启动
+  恢复扫掉的跨重启残留，不是新失败。
+- **跨重启记录的详情形状**：只存在于镜像里的记录，`status` 为 `failed`、`files` 为空数组、
+  `progress` 为 `null`，且**没有作业级 `error` 对象**（jobs 契约把错误挂在逐文件条目上，而镜像
+  没有文件级细节）。中断原因 `server_restarted` 只记在镜像载荷里，当前不下发到 HTTP。
 - 本文明写的 fork 扩展（`layout_quality`、`layout_pdf`、`translate`、页级进度、`model_status`、
   `queued_ahead`）只在 jobs 面提供，不反向加到 Tasks 契约上。
 

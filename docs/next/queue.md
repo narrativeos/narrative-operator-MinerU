@@ -90,7 +90,7 @@
 
 | type | 提交方 | 消费者 | payload 约定 |
 |------|--------|--------|--------------|
-| `parse_job` | `mineru/tasks/journal.py` 的 `TaskJournal.reserve` | V1 API server 的 worker 池 | `{v:1, job_id, files, tier, output_formats, …}`（原始 API 请求，重启后可重新执行） |
+| `parse_job` | `mineru/tasks/journal.py` 的 `TaskJournal`（生产路径走 `update()` → `update_payload(task_type="parse_job")`；`reserve()` 只在测试与 `mineru-kit queue` 里用） | （无）——执行在 Tasks 内核，worker 池不领取它 | `{v:1, job_id, status, tier, output_formats, file_names, …}`（只固化接单当时能确定的字段，**不足以重放请求**，所以不续跑） |
 | `parse` | （无）——曾经的 doclib 复合服务已删除 | （无）——存量任务无人领取 | `{v:1, parse_id, sha256, tier, page_range, privacy}` |
 
 隔离规则：
@@ -104,9 +104,12 @@
 
 ### V1 API server（`mineru/parser/api_server.py`）
 
-- 准入与记录由 `mineru/tasks/journal.py` 的 `TaskJournal` 承担：`reserve` → `queue.submit("parse_job", …)`，
-  pending 达到 `max_pending`（100）时抛 `QueueFullError`，路由侧转成 429 `queue_full`；
-  `api_server` 不再自己持有 jobs 存储（ADR-0041 F1）。
+- 准入与记录由 `mineru/tasks/journal.py` 的 `TaskJournal` 承担：接单走 Tasks 的 `TaskStore`，镜像由
+  `journal.update()` → `queue.update_payload(..., task_type="parse_job")` 落盘；pending 达到
+  `max_pending`（100）时抛 `QueueFullError`，路由侧转成 429 `queue_full`；`api_server` 不再自己持有
+  jobs 存储（ADR-0041 F1）。行类型必须由写入方显式传入：旧 `update_payload` 把 `type` 写死成队列
+  默认的 `record`，而 journal 按 `parse_job` 过滤，准入、恢复、回收与列表会一起失效（见
+  `upstream-behavior-review.md`）；迁移 2 把带 `payload.job_id` 的历史行补成 `parse_job`。
 - worker 池用 `WorkerPool` + `claim` 领取任务并执行 `parse_async`。
 - 重启恢复：`api_server` 启动时走 `jobs_service.recover()` → `TaskJournal.recover()`，把重启前**非终态**的
   镜像记录（`running` 与尚未开始的 `pending`）都标成 `failed(server_restarted)` 供查询、**不**续跑；
