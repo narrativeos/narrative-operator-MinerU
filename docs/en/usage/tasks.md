@@ -27,7 +27,7 @@ Local upload paths are `/v1/tasks/{task_id}/uploads/{file_id}`; clients should u
 |---|---|---|
 | `files` | object[] | Required, 1–100 entries; not a JSON-encoded string. |
 | `tier` | string or null | Optional; `flash/basic/standard/advanced`, as described below. |
-| `ocr_mode` | string | `auto`; accepts `auto/txt/ocr`. |
+| `ocr_mode` | string | `auto`; accepts `auto/txt/ocr`. With `auto` the parsing branch is chosen per page (ADR-0042); `txt`/`ocr` apply literally to the whole document. |
 | `page_range` | string | Empty means the whole document; PDF ranges include `1-5`, `r1`, and `all`. |
 | `output_formats` | string[] | `["default"]`; nonempty, values from `default/docx/html/latex`, deduplicated in first-occurrence order. |
 

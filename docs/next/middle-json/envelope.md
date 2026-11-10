@@ -39,7 +39,7 @@ MinerU 校验已存在的自身扩展；DocVortex 不依赖产品枚举，完整
 
 其余键是宿主自己的记录，不进共享协议。`mineru_page_types` 记页型，`mineru_block_ids` 记块溯源，
 `mineru_pdf_pages` 记**页级 PDF 原始事实**（见 [ADR-0042](../decisions/0042-per-page-parse-mode.md)）：
-flash + `auto` 触发按页回退时，文档级 `parse_mode` 是整本分类结果，每页实际跑的分支只看这一处：
+`auto` 下按页选分支适用于**所有档位**；文档级 `parse_mode` 只是整本分类结果，每页实际跑的分支只看这一处：
 载荷为 `{"version": 1, "pages": {…}}`，`pages` 的键是输出页索引，每页含
 `width_pt` / `height_pt` / `rotation` / `text_layer_chars` / `image_coverage` / `raster_only` /
 `source_page_idx` / `parse_mode`。页级信息只住在这里——`PageInfo` 是严格模型，只有 `page_idx` 与

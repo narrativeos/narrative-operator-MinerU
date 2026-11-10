@@ -31,8 +31,9 @@ Differences from upstream 4.1.7:
 - **The OCR-mode option is `ocr_mode` everywhere**: the vocabulary is defined once in `mineru.types`
   (`auto|txt|ocr`) and shared by the SDK functions and parser classes, `mineru-kit parse --ocr-mode`, the
   Tasks and jobs request bodies, and the gradio checkbox. The older `MinerUParser` constructor name
-  `parse_mode` still works as an alias; passing both names with different values raises. Doclib has no such
-  option yet and parses with the server-side `auto` classification.
+  `parse_mode` still works as an alias; passing both names with different values raises. Doclib deliberately
+  has no such option (ADR-0043: its parse identity contains no engine execution options) and parses with the
+  server-side `auto` classification.
 - **Silent whole-page loss is now reported**: `auto` classifies the document once, and flash's txt path does
   not load OCR models, so scanned pages inside a mixed document can come out empty. Those pages are now
   named in a warning (documents that are entirely photos stay silent). Use `ocr_mode=ocr` when those pages
@@ -44,6 +45,12 @@ Differences from upstream 4.1.7:
   without giving up anything on the born-digital pages. An explicit `ocr_mode=txt|ocr` is still
   literal and never falls back; documents containing scans take longer than forcing `ocr` everywhere.
   The branch actually used per page is recorded in `extensions.mineru_pdf_pages`.
+- **Per-page branch selection now covers every tier**: with `ocr_mode=auto`, Basic/Standard/Advanced split
+  their processing windows at full-page-bitmap boundaries and run each window with the matching `txt`/`ocr`
+  configuration instead of resolving one branch per document; no extra model loads. On a 12-page mixed subset
+  `basic:auto` went from 9,116 characters with one empty page to 12,196 with none, and `standard:auto` from
+  6,983 to 9,303. This does not make anything faster: text-layer pages still take the branch that recognises
+  inline formulas with the VLM, which at these tiers costs several times more than `ocr` mode.
 - **Artifacts carry per-page PDF facts**: `extensions.mineru_pdf_pages` in `middle_json` records, per page,
   the page size, rotation, native text-layer character count, raster coverage and the parsing branch actually
   used; with a page range, `source_page_idx` is the original page number. Why a page came out empty is now

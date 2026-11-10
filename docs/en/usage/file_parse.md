@@ -34,7 +34,7 @@ The wrapper has its own `/docs` and `/openapi.json`. The routes below exist only
 |---|---|---|
 | `file` | Required | One nonempty file, retaining its extension. |
 | `tier` | Upstream default | Optional `flash/basic/standard/advanced`, affecting PDFs/images only. |
-| `ocr_mode` | `auto` | `auto/txt/ocr`. |
+| `ocr_mode` | `auto` | `auto/txt/ocr`. With `auto` the parsing branch is chosen per page (ADR-0042); `txt`/`ocr` apply literally to the whole document. |
 | `page_range` | Whole document | PDF ranges include `1-5`, `r1`, and `all`; the upstream validates format-specific support. |
 | `output_formats` | `default` | `default/docx/html/latex`; repeat the field for a list, deduplicated in first-occurrence order. |
 | `wait_timeout` | `3600` | Integer seconds, 0–3600. |

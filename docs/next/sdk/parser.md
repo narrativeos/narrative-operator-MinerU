@@ -20,7 +20,7 @@
 | `source_context` | `None` | 内部调用方保留 HTML 来源上下文 |
 | `vlm_config` | `None` | 使用全局 VLM 配置；显式对象完整覆盖并复制 |
 
-`MinerUParser` 构造参数为 `tier/parse_mode/image_analysis/vlm_config`，其中 `parse_mode` 对应便捷函数的 `ocr_mode`。
+`MinerUParser` 构造参数为 `tier/ocr_mode/image_analysis/vlm_config`。
 实例的 `parse()` / `parse_async()` 接收 `path/page_range/source_context`。
 
 ```python
@@ -34,6 +34,11 @@ with MinerUParser(tier="flash", ocr_mode="txt") as parser:
 
 OCR 模式在所有通道都叫 `ocr_mode`（取值由 `mineru.types.OCR_MODES` 定义：`auto|txt|ocr`）。
 本类早期的构造参数名 `parse_mode` 仍可用作为写法，但与 `ocr_mode` 同时给出且不一致会报错。
+
+`auto` 是**逐页选分支**（ADR-0042）：整页位图且无文字层的页走 OCR 分支，其余页保持原有分支；
+显式 `txt|ocr` 整本字面执行，不回退。每页实际跑了哪条分支记在 `result.middle_json`
+的 `extensions.mineru_pdf_pages`，文档级 `extensions.mineru.parse_mode` 只记整本分类结果。详见
+[解析档位](../tiers.md)。
 
 ## 路由与执行
 

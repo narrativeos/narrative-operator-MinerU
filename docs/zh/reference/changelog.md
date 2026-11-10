@@ -23,12 +23,17 @@
   `--language` 在 `mineru-api`、`mineru-kit api-server` 与 `mineru-kit webui` 仍被接受，解析语言在请求级表达。
 - **OCR 模式参数统一为 `ocr_mode`**：取值词表只在 `mineru.types` 定义一份（`auto|txt|ocr`），SDK 函数与类、CLI
   `--ocr-mode`、Tasks/jobs 请求体与 gradio 共用。`MinerUParser` 早先的构造参数名 `parse_mode` 保留为别名，两个名字
-  同时给出且取值不一致时报错。Doclib 暂无该参数，解析按服务端 `auto` 分类执行。
+  同时给出且取值不一致时报错。Doclib 无该参数是**已定契约**（ADR-0043：解析身份不含引擎执行选项），
+  解析按服务端 `auto` 分类执行。
 - **整页扫描丢字会点名**：`auto` 只对整本分类一次，flash 的 txt 路径不加载 OCR 模型，因此混排文档中的整页扫描
   会输出为空。这类页现在会记一条告警并列出页码（整本都是照片时不告警）。若这些页本应有文字，请用 `ocr_mode=ocr`。
 - **混排文档的解析分支按页选**：`flash` + `ocr_mode=auto` 不再整本定一次分支。整页是位图且没有文字层的页走 OCR，其余页保留文字层结果；OCR 模型只在确有这种页时才加载。实测《山东年鉴2019》前 45
   页从 10,995 字/41 页为空变成 25,836 字/0 页为空，矢量段没有为扫描页让步。显式 `ocr_mode=txt|ocr` 仍按字面执行、不回退；含扫描页的文档会比整本强制
   `ocr` 慢。每页实际跑的分支记在 `extensions.mineru_pdf_pages`。
+- **按页选分支扩展到所有档位**：`ocr_mode=auto` 时 Basic / Standard / Advanced 的处理窗口按整页位图边界切段，
+  每段用自己那份 `txt`/`ocr` 配置，不再整本定一次分支，也不额外加载模型。12 页混排子集上 `basic:auto` 从
+  9,116 字/1 页为空变成 12,196 字/0 页为空，`standard:auto` 从 6,983 变成 9,303。这**不省时间**：有文字层的页
+  仍跑含逐行内联公式 VLM 识别的那条分支，在这些档位上比 `ocr` 贵数倍。
 - **产物带页级 PDF 原始事实**：`middle_json` 的 `extensions.mineru_pdf_pages` 逐页记录页面尺寸、旋转、自带文字层
   字符数、点阵图覆盖与当时执行的解析分支，抽页解析时 `source_page_idx` 是原始页号。「这一页为什么是空的」现在可以
   直接读出来，不必从输出量反推。方案与实测见 `docs/next/decisions/0042-per-page-parse-mode.md`。

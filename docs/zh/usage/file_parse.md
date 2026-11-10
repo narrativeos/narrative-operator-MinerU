@@ -32,7 +32,7 @@ MINERU_API_URL=https://mineru.net/api MINERU_API_KEY=your-key \
 |---|---|---|
 | `file` | 必填 | 一个非空文件，保留扩展名；不接受多文件。 |
 | `tier` | 上游默认 | 可选，仅对 PDF/图片生效；`flash/basic/standard/advanced`。 |
-| `ocr_mode` | `auto` | `auto/txt/ocr`。 |
+| `ocr_mode` | `auto` | `auto/txt/ocr`。`auto` 逐页选分支（ADR-0042）；`txt`/`ocr` 整本字面执行、不回退。 |
 | `page_range` | 整本 | 与 Tasks 一致，PDF 支持 `1-5`、`r1`、`all`；格式支持范围由上游校验。 |
 | `output_formats` | `default` | `default/docx/html/latex`；重复同名字段表达列表，重复值按首次出现去重。 |
 | `wait_timeout` | `3600` | 整数秒，范围 `0–3600`。 |

@@ -153,4 +153,8 @@ remote 模式通过以下参数进入：
 
 local 模式的 `ocr-mode`、`disable-image-analysis` 与 `mineru-kit api-server` 一致；`mineru-kit parse --tier` 选择单次解析档位，`api-server --tier` 则选择最高开放档位并包含较低档位，或通过 auto 推荐。`--language` 已从解析类命令移除，传入会报错；`mineru-api` / `mineru-kit api-server` / `mineru-kit webui` 仍接受它（只校验与发布到应用状态，不再影响模型预热，也不决定解析语言——OCR 语言在请求级表达）。
 
+`--ocr-mode auto` 逐页选解析分支（ADR-0042）：整页位图且无文字层的页走 OCR 分支，其余页保持原有分支；
+显式 `txt`/`ocr` 整本字面执行、不回退。每页实际跑了哪条分支记在 `middle_json` 的
+`extensions.mineru_pdf_pages`（见 [Middle JSON 信封](../middle-json/envelope.md)）。
+
 完整决策背景见 [ADR-0016](../decisions/0016-mineru-kit-parse-command.md)。

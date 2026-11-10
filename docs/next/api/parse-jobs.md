@@ -77,12 +77,15 @@ Job 状态:
 |------|------|:--:|------|------|
 | `files` | array | 是 | 无 | 至少 1 个，最多由 access level 决定。 |
 | `tier` | string 或 null | 否 | `null` | 当前服务支持的 tier 或 `null`。省略或传 `null` 表示使用默认选择策略；完整 tier 语义见 [解析 Tier](../tiers.md) 与 [ADR-0024](../decisions/0024-file-type-tier-normalization.md)。HTML 输入自动路由到 HTML 解析器。 |
-| `ocr_mode` | string | 否 | `"auto"` | 本次任务的解析模式：`auto` 自动判断、`txt` 使用文本层、`ocr` 强制 OCR。覆盖所有 tier，沿用底层 PDF/图片解析语义；其他格式使用各自的固定解析路径。非法值或 `null` 返回 HTTP 400。 |
+| `ocr_mode` | string | 否 | `"auto"` | 本次任务的解析模式：`auto` 逐页选分支、`txt` 整本用文字层、`ocr` 整本强制 OCR。覆盖所有 tier，沿用底层 PDF/图片解析语义；其他格式使用各自的固定解析路径。非法值或 `null` 返回 HTTP 400。 |
 | `output_formats` | array | 否 | `["markdown"]` | 请求产物格式。 |
 | `callback` | object | 否 | `null` | Webhook 回调配置，官方 API registered 用户可用。 |
 | `translate` | object | 否 | `null` | fork 扩展（仅 Local Parse Server）：请求翻译时，文本类产物与 `layout.pdf` 基于译文。见 [translate](#translatefork-扩展仅-local-parse-server)。 |
 
 `ocr_mode` 在同一任务的文件间共用，任务之间独立。省略时固定使用 `auto`；Local Parse Server 不再通过启动参数设置全局 OCR 模式。
+
+`auto` 下分支是**逐页**定的（ADR-0042）：整页是位图且没有文字层的页走 OCR 分支，其余页保持原有分支。显式
+`txt`/`ocr` 是整本字面执行，不会回退。每页实际跑了哪条分支以及为什么，见[每页跑了哪条分支](#每页跑了哪条分支fork-扩展)。
 
 HTML job 固定使用静态 `auto` 正文选择，不执行 JavaScript，也不下载页面引用的远程图片。URL source 的来源 URL
 会用于解析相对链接；本地 source 的相对图片仅允许位于源 HTML 的安全根目录内。
@@ -225,6 +228,48 @@ OCR 策略和图片分析能力由 `tier` 与服务端实际引擎自动决定�
   - `layout_pdf`：输出**译文按原始版面渲染**的 PDF（`{文件名}.layout.pdf`），而非原始版面框叠加；未请求翻译时保持原始版面框叠加语义。
 - **凭据缺失**：服务端 `translate` 配置缺少 `api_key`/`base_url`/`model` 时，`POST /v1/parse/jobs` 在建任务前返回 `400 invalid_request`（`param=translate`）。
 - **翻译失败优雅降级**：单个单元翻译失败保留原文，不中断整本翻译；文件仍为 `completed`。
+
+### 每页跑了哪条分支（fork 扩展）
+
+请求 `middle_json` 时，`extensions` 逐页带着原始 PDF 侧的事实（契约见 [Middle JSON 信封](../middle-json/envelope.md)）：
+
+```json
+{
+  "extensions": {
+    "mineru": {"tier": "flash", "parse_mode": "txt"},
+    "mineru_pdf_pages": {
+      "version": 1,
+      "pages": {
+        "0": {"width_pt": 908.88, "height_pt": 1234.08, "rotation": 0, "text_layer_chars": 2830,
+               "image_coverage": 0.0053, "raster_only": false, "source_page_idx": 0, "parse_mode": "txt"},
+        "1": {"width_pt": 595.0, "height_pt": 842.0, "rotation": 0, "text_layer_chars": 0,
+               "image_coverage": 1.0, "raster_only": true, "source_page_idx": 1, "parse_mode": "ocr"}
+      }
+    }
+  }
+}
+```
+
+`extensions` 里同时还有 `mineru_page_types`（页型）、`mineru_block_ids`（块溯源）与 `docvortex_layout`；
+字段契约见 [Middle JSON 信封](../middle-json/envelope.md)。
+
+- `mineru_pdf_pages.pages["<输出页索引>"].parse_mode` 是**这一页实际跑的分支**；文档级 `mineru.parse_mode`
+  只是整本分类结果，混排文档下两者可以不一样。
+- `text_layer_chars = 0`、`raster_only = true` 而 `parse_mode = "txt"` ——这页就是“扫描页跑了文字层分支”，
+  输出为空不奇怪；`auto` 下不应该再出现这种组合。
+- 抽页解析（`page_range`）时 `source_page_idx` 是原文件页号，与输出页索引不同。
+- `text_layer_chars` 的数法**含字间空格**，跟产物里拼出的文本直接相除会低估召回十几个百分点；要算
+  召回两侧都先去空白（[ADR-0042](../decisions/0042-per-page-parse-mode.md)）。
+
+怀疑某几页质差时，**引擎内没有融合模式**（ADR-0042、backlog D-24），但闭环用现有字段就能完成：
+
+1. 逐页算**归一化召回** = 去空白输出字符 / 去空白 `text_layer_chars`。
+2. 低于阈值的页用 `files[].page_range` 单独投给更高 `tier`。
+3. 逐页取更好的那份，并记下该页最终由哪个档位服务。
+
+量下来的参考值：真实语料（18 本 / 166 页）文字层页召回**最低 91.1%、中位 ≥100%**，召回 <0.97 的页约 **4%**；
+这些页重投 `standard` 约拿回 5%，其中大半是公式的 LaTeX 标记（剥掉标记约 +208 字/页）。扫描页没有文字层
+可作客观参照，只能拿本文同档位的产出水平做相对比较。
 
 ### PDF 页级进度（fork 扩展，仅 Local Parse Server）
 

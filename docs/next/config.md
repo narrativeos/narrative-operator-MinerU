@@ -403,7 +403,8 @@ Exclude 使用 glob 模式排除路径。默认 exclude 规则由 DB 初始化�
 
 `MinerUApiParser` 的构造参数为 `api_url/api_key/tier/ocr_mode/include_images`。
 api_url 未传时依次读取 `MINERU_API_URL` 和内置默认地址；api_key 未传时读取 `MINERU_API_KEY`。
-显式空字符串会清空认证，不再继承环境变量。tier=None 与 ocr_mode=None 在 HTTP 请求中省略。
+显式空字符串会清空认证，不再继承环境变量。tier=None 与 ocr_mode=None 在 HTTP 请求中省略；`ocr_mode` 省略时服
+务端用 `auto`（逐页选分支，ADR-0042）。
 它没有 `default_tier/allow_remote` 构造参数；目标地址由调用者选择，Doclib 的 remote 授权另行处理。
 详见 [API-backed SDK](sdk/api-parser.md)。
 

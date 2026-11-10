@@ -51,7 +51,7 @@ Task ID 是父任务标识；内部逐文件执行 ID 不属于公共契约。
 |---|---|---|
 | `files` | 必填 | 1–100 个文件组成的 JSON 数组，不接受 JSON 字符串。 |
 | `tier` | 服务默认值 | 可选，仅对 PDF/图片生效；`flash/basic/standard/advanced`，规则见下文。 |
-| `ocr_mode` | `auto` | `auto/txt/ocr`。 |
+| `ocr_mode` | `auto` | `auto/txt/ocr`。`auto` 逐页选分支（ADR-0042）；`txt`/`ocr` 整本字面执行、不回退。 |
 | `page_range` | 整本 | 全局 PDF 页范围，支持 `1-5`、`r1`、`all` 等现有语法。 |
 | `output_formats` | `["default"]` | 非空列表，值为 `default/docx/html/latex` 中一个或多个；重复值按首次出现去重。 |
 
