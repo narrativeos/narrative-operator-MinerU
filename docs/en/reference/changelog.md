@@ -63,6 +63,9 @@ Differences from upstream 4.1.7:
 - **Dependencies**: DocVortex tracks upstream 0.6.21. The fork's `main` now follows upstream by merge (no force-push) and the pin was raised. Visual asset
   crops now isolate failures: a degenerate box no longer fails an entire document — content is kept and only the crop is skipped. Also
   followed upstream changes to cross-page table cell joining and WebGPU calibration probing.
+- **The interruption reason for cross-restart jobs records is now visible over HTTP**: mirror details synthesize per-file
+  entries and carry `server_restarted` in the existing `files[].error` (no new job-level field; both surfaces keep the same shape);
+  mirrored records have no artifacts, so `file_id` is `null`.
 ## 4.1.7
 
 - **Local document library authentication:** Doclib requires a persistent bearer token. The SDK reads local credentials automatically, while direct HTTP integrations must send the token. Credential files use private POSIX permissions or native macOS/Windows ACL protection.

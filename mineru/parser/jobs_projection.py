@@ -203,10 +203,47 @@ def project_job_list_item(record: TaskRecord) -> dict[str, Any]:
     }
 
 
+def _mirror_file_entries(payload: dict[str, Any], *, status: str) -> list[dict[str, Any]]:
+    """重启镜像记录的逐文件条目。
+
+    镜像只固化了接单时可固化的部分，没有执行记录。但中断原因得让客户端看得到，因此仍按
+    jobs 契约把错误挂在既有的 ``files[].error`` 上——不新增顶层字段，与 live 记录形状一致。
+
+    ``file_id`` 为 ``null``：镜像记录没有可下载的产物，编造一个 id 只会指向不存在的东西。
+    """
+    names = [str(name) for name in payload.get("file_names") or []]
+    if not names:
+        names = [""] * int(payload.get("file_count") or 0)
+    file_status = "failed" if status == "failed" else "canceled" if status == "canceled" else "queued"
+    recorded_code = payload.get("error_code")
+    error: dict[str, Any] | None = None
+    if file_status == "failed" or recorded_code:
+        error = project_error(
+            ErrorDetail(
+                code=str(recorded_code or "job_interrupted"),
+                message=str(payload.get("error_message") or "The job ended before the server restarted."),
+            )
+        )
+    return [
+        {
+            "file_id": None,
+            "name": name,
+            "page_range": "",
+            "status": file_status,
+            "parse": None,
+            "output_files": None,
+            "progress": None,
+            "error": error,
+        }
+        for name in names
+    ]
+
+
 def project_journal_job(mirror: Any, *, access_level: str) -> dict[str, Any]:
     """重启镜像记录的 jobs 详情；键集与 :func:`project_job` 一致，运行期字段为空。
 
-    镜像只保留接单时可固化的部分，因此 ``progress`` / ``files`` 为空，``status`` 已是终态。
+    镜像只保留接单时可固化的部分，因此 ``progress`` 为空，``status`` 已是终态；
+    ``files`` 由载荷里的文件名单合成，使跨重启的中断原因在 HTTP 上可见（D-19）。
     """
     payload = mirror.payload
     slots: list[str] = []
@@ -227,7 +264,7 @@ def project_journal_job(mirror: Any, *, access_level: str) -> dict[str, Any]:
         "output_formats": slots,
         "access_level": access_level,
         "progress": None,
-        "files": [],
+        "files": _mirror_file_entries(payload, status=str(mirror.status)),
         "links": {"self": f"/v1/parse/jobs/{mirror.task_id}", "cancel": f"/v1/parse/jobs/{mirror.task_id}"},
         "queued_ahead": None,
         "model_status": None,

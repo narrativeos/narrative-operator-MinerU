@@ -112,7 +112,7 @@
   `upstream-behavior-review.md`）；迁移 2 把带 `payload.job_id` 的历史行补成 `parse_job`。
 - worker 池用 `WorkerPool` + `claim` 领取任务并执行 `parse_async`。
 - 重启恢复：`api_server` 启动时走 `jobs_service.recover()` → `TaskJournal.recover()`，把重启前**非终态**的
-  镜像记录（`running` 与尚未开始的 `pending`）都标成 `failed(server_restarted)` 供查询、**不**续跑；
+  镜像记录（`running` 与尚未开始的 `pending`）都标成 `failed(server_restarted)` 供查询、**不**续跑；该原因通过镜像详情合成的 `files[].error` 下发到 HTTP（D-19），客户端不必读镜像载荷；
   锁超时的 `running` 任务则由 worker 池领取前的 `reclaim_stale()` 退回 pending（ADR-0041 F1：状态机在
   TaskStore，日志只负责准入与跨重启记录）。pending 镜像行必须一起扫：否则它既不会被执行，也不会
   被 retention 回收，还会一直占 `max_pending` 的准入名额。

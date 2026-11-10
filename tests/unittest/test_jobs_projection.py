@@ -270,3 +270,58 @@ def test_list_item_shape() -> None:
     item = jobs_projection.project_job_list_item(_record("completed", file_states=["completed", "completed"], files=2))
     assert set(item) == {"job_id", "status", "created_at", "file_count"}
     assert item["file_count"] == 2
+
+
+def _mirror(status: str = "failed", *, names: list[str] | None = None, count: int = 2, code: str | None = "server_restarted") -> SimpleNamespace:
+    """构造一条只存在于镜像里的 jobs 记录。"""
+    payload: dict[str, Any] = {
+        "job_id": "job_mirror0001",
+        "status": status,
+        "created_at": "2026-11-10T00:00:00Z",
+        "started_at": "2026-11-10T00:00:01Z",
+        "finished_at": "2026-11-10T00:02:00Z",
+        "tier": "standard",
+        "ocr_mode": "auto",
+        "output_formats": ["markdown"],
+        "artifact_formats": [],
+        "file_count": count,
+        "file_names": names if names is not None else [f"file{index}.pdf" for index in range(count)],
+        "error_code": code,
+        "error_message": "The job was interrupted by a server restart." if code else None,
+    }
+    return SimpleNamespace(task_id="job_mirror0001", status=status, payload=payload, **{key: payload[key] for key in ("created_at", "started_at", "finished_at")})
+
+
+def test_journal_mirror_exposes_interruption_reason() -> None:
+    """D-19：只在镜像里的记录也要在 HTTP 上看得到中断原因，且错误位置与 live 记录一致。"""
+    detail = jobs_projection.project_journal_job(_mirror(), access_level="anonymous")
+
+    assert detail["status"] == "failed"
+    assert detail["progress"] is None
+    assert len(detail["files"]) == 2
+    for entry, name in zip(detail["files"], ["file0.pdf", "file1.pdf"]):
+        assert entry["name"] == name
+        # 镜像记录没有可下载产物，编造 file_id 只会指向不存在的东西。
+        assert entry["file_id"] is None
+        assert entry["status"] == "failed"
+        assert entry["output_files"] is None
+        error: dict[str, Any] = entry["error"]
+        assert set(error) == {"type", "code", "message", "param"}
+        assert error["type"] == jobs_projection.DEFAULT_JOB_ERROR_TYPE
+        assert error["code"] == "server_restarted"
+
+
+def test_journal_mirror_keys_match_live_projection() -> None:
+    """镜像详情的键集必须与 live 投影一致，否则两个表面的读法会分叉。"""
+    mirror_keys = set(jobs_projection.project_journal_job(_mirror("canceled"), access_level="anonymous"))
+    live_keys = set(jobs_projection.project_job(_record("canceled", file_states=["canceled"]), access_level="anonymous"))
+    assert mirror_keys == live_keys
+
+
+def test_journal_mirror_falls_back_to_file_count() -> None:
+    """载荷里没有文件名单时，按 file_count 给条目占位，仍不丢错误位置。"""
+    detail = jobs_projection.project_journal_job(_mirror("canceled", count=1, names=[], code=None), access_level="anonymous")
+
+    assert len(detail["files"]) == 1
+    assert detail["files"][0]["name"] == ""
+    assert detail["files"][0]["error"] is None

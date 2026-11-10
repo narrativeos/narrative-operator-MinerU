@@ -42,6 +42,8 @@
 
 - **依赖**：DocVortex 跟上上游 0.6.21。fork 的 main 改为 merge 上游 main 的工作方式（不 force-push），并抬 pin。新增视觉素材失败隔离：
   几何退化的块不再让整本解析失败，内容保留、只是不配图；同时跟随上游的跨页表格接行与 WebGPU 校准探测行为。
+- **jobs 跨重启记录的中断原因现在 HTTP 可见**：镜像详情合成逐文件条目并把 `server_restarted` 挂在
+  既有的 `files[].error` 上（不新增作业级字段，两个表面形状一致）；镜像记录没有产物，`file_id` 为 `null`。
 ## 4.1.7
 
 - **本机文档库认证**：Doclib 要求持久化 bearer token，SDK 自动读取本机凭证，直接调用 HTTP 接口时须携带 token。凭证文件通过 POSIX 私有权限或 macOS、Windows 原生 ACL 保护。

@@ -83,3 +83,16 @@ Doclib 的 remote 授权、直接 API SDK 的目标地址和远程 VLM 配置分
 
 `auto` 已按页选分支，但 medium+ 的 `txt` 分支仍然是 VLM 重新识别，不是直接采用 PDF 自带文字层；
 因此**以文本保真为目标时选 flash**。需要公式、表格与结构还原时再选 standard/advanced，并接受文字层字符减少。
+### 档位选择规则
+
+按目标选档，不按「越贵越好」：
+
+| 目标 | 选档 | 依据（45 页混合年鉴实测，`scripts/probe_recall_v2.py`） |
+| --- | --- | --- |
+| 文本保真优先（正文、检索、FTS） | `flash` + `ocr_mode=auto` | 文字层页还原 **99.9%**，且比 standard 快约 2.5× |
+| 公式、表格、结构还原 | `standard`（必要时 `advanced`） | 文字层页还原 **53.0%**：VLM 档是**重新识别**文字，不是采用文字层 |
+| 只做分类/预览 | `flash` | 位图页 OCR 三档产出相当（14,670 / 14,670 / 14,891 字） |
+
+`ocr_mode=auto` 已按页选分支，但 medium+ 的 `txt` 分支仍是 VLM 重新识别；要让 medium+ 在
+文字层页直接采用文字层，属于改 VLM 档语义，需要新 ADR（见 `backlog.md` D-21）。
+Doclib 不能指定 `ocr_mode`，以文本为目标时应显式选 `tier=flash`（见 ADR-0043）。
