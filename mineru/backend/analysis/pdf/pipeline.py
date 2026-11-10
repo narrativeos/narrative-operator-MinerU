@@ -39,6 +39,10 @@ class _PDFAnalysis:
     predictor: VlmPredictor | None = None
     parse_mode: ResolvedParseMode = "txt"
     flash_txt_mode: bool = False
+    # fork 扩展（ADR-0042）：页级原始事实与按页回退计划。ocr_page_indices 只在 flash + auto
+    # 且存在整页位图无文字层的页时非空——显式 txt/ocr 不静默改用户选定的分支。
+    page_facts: dict[str, dict[str, Any]] | None = None
+    ocr_page_indices: tuple[int, ...] = ()
 
 
 def _prepare_analysis(
@@ -55,6 +59,7 @@ def _prepare_analysis(
     if effort not in _SUPPORTED_PDF_EFFORTS:
         raise ValueError(f"Unsupported analyze effort: {effort}")
     state.document = PDFDocument(file_bytes)
+    requested_auto = parse_mode == "auto"
     if parse_mode == "auto":
         parse_mode = state.document.classify()
     if parse_mode not in ["txt", "ocr"]:
@@ -68,6 +73,25 @@ def _prepare_analysis(
         acquire_document(state.hybrid_model.device)
         if effort in {"high", "xhigh"}:
             state.predictor, _backend = get_vlm_predictor(vlm_config)
+        return
+
+    # fork 扩展（ADR-0042）：flash 的 auto 按页选分支。classify() 是采样式的，混排文档可能被整本
+    # 判成 txt，而原生 txt 不加载 OCR 模型，扫描段会一个字都不出。实测按页选分支两头都不亏且比
+    # 整本强制 ocr 便宜（见 ADR-0042 的还原度表），所以这里逐页定分支而不是改整本默认值。
+    from .page_facts import collect_page_facts, pages_needing_ocr
+
+    state.page_facts = collect_page_facts(state.document, parse_mode="txt") or None
+    if not requested_auto or not state.page_facts:
+        return
+    ocr_pages = pages_needing_ocr(state.page_facts)
+    if not ocr_pages:
+        return
+    state.ocr_page_indices = tuple(ocr_pages)
+    # 只有确实需要回退时才建本地模型上下文；det/rec 会话仍在首次推理时才真正加载。
+    from ....model.runtime.hybrid import HybridLocalModelContextSingleton
+
+    state.hybrid_model = HybridLocalModelContextSingleton().get_model()
+    acquire_document(state.hybrid_model.device)
 
 
 def _close_analysis(state: _PDFAnalysis) -> None:
@@ -107,6 +131,7 @@ def analyze_pdf(
                 flash_txt_mode=state.flash_txt_mode,
                 hybrid_model=state.hybrid_model,
                 vlm_predictor=state.predictor,
+                ocr_page_indices=state.ocr_page_indices,
                 progress_callback=progress_callback,
             )
             result = _build_pdf_analysis_result(state, model_list, effort, infer_started_at)
@@ -166,9 +191,13 @@ def _build_pdf_analysis_result(
     for diagnostic in diagnostics:
         logger.warning("{}: {}", diagnostic.code, diagnostic.message)
     # fork 扩展：趁文档还开着把页级原始事实取走（尺寸、文字层字符数、点阵图覆盖）。
-    from .page_facts import collect_page_facts
+    # 准备阶段已经为按页回退收过的，这里直接复用，不重复读页。
+    from .page_facts import collect_page_facts, with_page_modes
 
-    page_facts = collect_page_facts(state.document, parse_mode=state.parse_mode) or None
+    if state.page_facts is None:
+        page_facts = collect_page_facts(state.document, parse_mode=state.parse_mode) or None
+    else:
+        page_facts = with_page_modes(state.page_facts, {index: "ocr" for index in state.ocr_page_indices}) or None
     return AnalysisResult(model_list, effort, state.parse_mode, elapsed, geometry, page_facts=page_facts)
 
 

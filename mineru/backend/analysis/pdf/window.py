@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -77,6 +77,79 @@ class _ProcessingWindow:
     total: int
     start: int
     end: int
+
+
+def _contiguous_runs(indices: Sequence[int], window_size: int) -> list[tuple[int, int]]:
+    """把页索引集合合成闭区间段，长段按窗口大小切分，与正常处理计划同构。"""
+    ordered = sorted(set(indices))
+    if not ordered:
+        return []
+    size = max(1, window_size)
+    runs: list[tuple[int, int]] = []
+    start = previous = ordered[0]
+    for index in ordered[1:]:
+        if index == previous + 1 and previous - start + 1 < size:
+            previous = index
+            continue
+        runs.append((start, previous))
+        start = previous = index
+    runs.append((start, previous))
+    return runs
+
+
+def _repair_raster_only_pages(
+    file_bytes: bytes,
+    document: PDFDocument,
+    model_list: list[list[dict[str, Any]]],
+    ocr_page_indices: Sequence[int],
+    *,
+    page_count: int,
+    effort: AnalyzeEffort,
+    image_analysis: bool,
+    hybrid_model: HybridLocalModelContext | None,
+    progress_callback: PageProgressCallback | None = None,
+) -> list[list[dict[str, Any]]]:
+    """把「整页位图且无文字层」的页交给 OCR 分支，其余页保留原生结果（ADR-0042）。
+
+    只替换这些页的块列表，不重写整份 model_list：其他页的块、索引与图文归属保持原样。
+    回退段内部失败不把整本解析带倒：那些页保留原生产物并记异常，比整本失败好。
+    """
+    if hybrid_model is None:
+        logger.warning("flash 按页回退需要本地 OCR 上下文但未提供，相关页保持原生结果")
+        return model_list
+
+    runs = _contiguous_runs(ocr_page_indices, _configured_window_size(default=64))
+    if page_count and len(set(ocr_page_indices)) * 2 > page_count:
+        # 过半页都要 OCR 时这不是「补几页」，耗时量级变了，先说清楚。
+        logger.info(
+            f"flash 按页回退: {len(set(ocr_page_indices))}/{page_count} 页没有文字层，"
+            f"这部分走 OCR，耗时会明显高于纯文字层文档"
+        )
+    repaired = list(model_list)
+    for index, (start, end) in enumerate(runs):
+        window = _ProcessingWindow(index=index, total=len(runs), start=start, end=end)
+        try:
+            pages = _process_pdf_window(
+                file_bytes,
+                document,
+                window,
+                page_count=page_count,
+                effort=effort,
+                parse_mode="ocr",
+                image_analysis=image_analysis,
+                hybrid_model=hybrid_model,
+                vlm_predictor=None,
+                progress_callback=progress_callback,
+            )
+        except Exception:  # noqa: BLE001 - 回退失败时保留这一段的原生产物
+            logger.exception(f"flash 按页回退失败，页 {start + 1}-{end + 1} 保持原生结果")
+            continue
+        for offset, page_blocks in enumerate(pages):
+            position = start + offset
+            if position < len(repaired):
+                repaired[position] = page_blocks
+        trim_process_heap()
+    return repaired
 
 
 def _build_processing_windows(page_count: int, configured_window_size: int) -> list[_ProcessingWindow]:
@@ -819,6 +892,7 @@ def process_pdf_windows(
     flash_txt_mode: bool,
     hybrid_model: HybridLocalModelContext | None,
     vlm_predictor: VlmPredictor | None,
+    ocr_page_indices: Sequence[int] = (),
     progress_callback: PageProgressCallback | None = None,
 ) -> list[list[dict[str, Any]]]:
     """按固定阶段处理全部 PDF 窗口并返回完整 model-list。"""
@@ -834,7 +908,19 @@ def process_pdf_windows(
         # fork 护栏：原生 txt 不加载 OCR 模型，混排文档里的整页扫描会一个字都不出，先点名。
         from .text.raster_guard import warn_empty_raster_pages
 
-        warn_empty_raster_pages(model_list, where=f"pdf pages 1-{page_count}")
+        warn_empty_raster_pages(model_list, where=f"pdf pages 1-{page_count}", fallback_planned=bool(ocr_page_indices))
+        if ocr_page_indices:
+            model_list = _repair_raster_only_pages(
+                file_bytes,
+                document,
+                model_list,
+                ocr_page_indices,
+                page_count=page_count,
+                effort=effort,
+                image_analysis=image_analysis,
+                hybrid_model=hybrid_model,
+                progress_callback=progress_callback,
+            )
         # 纯文本不创建会话输入文件；视觉容器会在引擎补图前折叠为 image。
         needs_images = any(
             block.get("type") in MODEL_JSON_VISUAL_BLOCK_TYPES or block.get("type") == "image_block"

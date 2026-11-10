@@ -85,11 +85,14 @@ def find_empty_raster_pages(model_list: list[list[dict[str, Any]]]) -> list[int]
     return empty
 
 
-def warn_empty_raster_pages(model_list: list[list[dict[str, Any]]], *, where: str = "pdf") -> list[int]:
-    """对「整页位图但一个字都没出」的页面发告警，返回这些页号。
+def warn_empty_raster_pages(
+    model_list: list[list[dict[str, Any]]], *, where: str = "pdf", fallback_planned: bool = False
+) -> list[int]:
+    """对「整页位图但原生 txt 分支一个字都没出」的页记一条日志，返回这些页号。
 
-    只在**混排**文档上发：整个文档没有任何文本时不发——整本画页/相册本来就没字可识，
-    在那些文档上告警只是噪声。措辞保持条件式：结构上区分不了「该有字的扫描页」与「就是照片的页」。
+    只在**混排**文档上记：整个文档没有任何文本时不记——整本画页/相册本来就没字可识，在那些
+    文档上记只是噪声。`fallback_planned` 为真时是按信息记（这些页已经改走 OCR），否则是提醒用户设
+    `ocr_mode` 的告警。措辞保持条件式：结构上区分不了「该有字的扫描页」与「就是照片的页」。
     """
     empty = find_empty_raster_pages(model_list)
     if not empty:
@@ -104,6 +107,12 @@ def warn_empty_raster_pages(model_list: list[list[dict[str, Any]]], *, where: st
         return empty
     preview = ", ".join(str(index + 1) for index in empty[:12])
     more = f" 等 {len(empty)} 页" if len(empty) > 12 else ""
+    if fallback_planned:
+        logger.info(
+            f"这些页没有文字层，已按页改走 OCR 分支（ADR-0042）: {where} 的页 {preview}{more}。"
+            f"它们是整本被判成 txt 后原生分支识不出的那部分；要关掉按页回退请显式写 ocr_mode=txt。"
+        )
+        return empty
     logger.warning(
         f"原生 txt 路径这些页无文本: {where} 的页 {preview}{more} 既无文本层也无 OCR 产出。"
         f"本文档被按整本分类成 txt，而 flash 的原生 txt 不加载 OCR 模型（ADR-0041）。"

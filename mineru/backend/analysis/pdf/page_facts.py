@@ -41,7 +41,7 @@ class PageFacts(BaseModel):
     image_coverage: float = Field(ge=0, description="点阵图 bbox 面积之和占页面面积的比例（不合并重叠）")
     raster_only: bool = Field(description="没有文字层且点阵图覆盖过半页")
     source_page_idx: int = Field(ge=0, description="该页在原始 PDF 中的页索引（抽页解析时与输出索引不同）")
-    parse_mode: ResolvedParseMode = Field(description="本次执行该页时采用的解析分支：txt 使用文字层，ocr 走 OCR")
+    parse_mode: ResolvedParseMode = Field(description="本次执行该页时实际跑的解析分支：txt 使用文字层，ocr 走 OCR")
 
 
 def _image_coverage(document: PDFDocument, page_idx: int, width_pt: float, height_pt: float) -> float:
@@ -106,6 +106,34 @@ def collect_page_facts(
     return facts
 
 
+def with_page_modes(
+    facts: dict[str, dict[str, Any]],
+    page_modes: dict[int, ResolvedParseMode] | None,
+) -> dict[str, dict[str, Any]]:
+    """把按页分支的结果写回事实的 ``parse_mode``。
+
+    按页回退跳过后，整本解析分支不再等于每一页实际跑的分支；这一字段是输出的唯一真相。
+    只改已有页的 parse_mode，不新增条目。
+    """
+    if not page_modes:
+        return facts
+    patched = dict(facts)
+    for index, mode in page_modes.items():
+        key = str(index)
+        if key in patched:
+            patched[key] = {**patched[key], "parse_mode": mode}
+    return patched
+
+
+def pages_needing_ocr(facts: dict[str, dict[str, Any]]) -> list[int]:
+    """按页回退的候选页：整页位图且没有文字层。
+
+    只看 raster_only 而不看「输出为空」：前者是输入事实，后者得先跑一遍才知道。空白页既没文字层
+    也没位图，不在候选里，不会为它加载 OCR 模型。
+    """
+    return sorted(int(index) for index, entry in facts.items() if entry.get("raster_only"))
+
+
 def build_page_facts_extension(facts: dict[str, dict[str, Any]]) -> dict[str, Any]:
     """包成扩展载荷，版本号让消费方能判断字段集。"""
     return {"version": PAGE_FACTS_VERSION, "pages": facts}
@@ -145,6 +173,8 @@ __all__ = [
     "PageFacts",
     "build_page_facts_extension",
     "collect_page_facts",
+    "pages_needing_ocr",
     "remap_page_facts",
     "validate_page_facts",
+    "with_page_modes",
 ]
