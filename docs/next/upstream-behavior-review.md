@@ -462,3 +462,23 @@ Authorization（`forwarded_headers` 只滤 hop-by-hop 与 proxy 头），所以�
 `GET /v1/parse/jobs/{job_id}`、`GET /v1/files` 返回 404。此前几轮我把它叙述成「上游删了 jobs 面」，
 这不精确：上游删的是**轮询路由**，jobs 的创建与内部存储仍在。fork 的差异因此更准确的描述是
 「实现被换成投影 + 轮询路由被保留」，而不是「fork 多保留了一整个上游没有的面」。
+
+## 如何在本 venv 里跑真 upstream 代码做对照
+
+需要判断「fork 改出来的还是 upstream 就这样」时，不必新建虚拟环境：
+
+```bash
+rm -rf /tmp/up417 && mkdir -p /tmp/up417
+git archive fe086b3a | tar -x -C /tmp/up417        # fe086b3a == 真 4.1.7
+VLLM_USE_FLASHINFER_SAMPLER=0 PYTHONPATH=/tmp/up417 .venv/bin/python scripts/probe_upstream_loss.py <pdf> --pages 11-30
+```
+
+三个必需条件，缺一个就跑到 fork 的代码或者 VLM 起不来：
+
+1. **剔掉 editable finder**：脚本里先
+   `sys.meta_path = [f for f in sys.meta_path if type(f).__name__ != "_EditableFinder"]`，
+   否则 `import mineru` 仍命中 fork 的可编辑安装。
+2. **cwd 必须是仓库根**：vLLM 与 DocVortex 子进程都依赖仓库根。
+3. **`VLLM_USE_FLASHINFER_SAMPLER=0`**：fork 在 `model/runtime/cuda_toolkit.py` 里自动设置，
+   upstream 没有这一步；不设时 flashinfer 会走 JIT 并因环境里没有 `ninja` 直接崩
+   （`FileNotFoundError: 'ninja'`）。这类「fork 顺手加固的环境差异」本身也是对照时要对齐的项。
