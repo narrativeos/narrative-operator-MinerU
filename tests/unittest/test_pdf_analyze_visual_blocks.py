@@ -201,7 +201,13 @@ def test_visual_block_types_receive_jpeg_data_uri_only() -> None:
 
 
 def test_visual_block_crop_clips_page_boundary_and_skips_invalid_bbox() -> None:
-    """验证像素框会裁到页面范围，无效框会跳过载荷写入且不影响其他块。"""
+    """验证像素框会裁到页面范围，退化框不报错、不丢内容也不配图，且不影响其他块。
+
+    DocVortex 0.6.16 起空/非法几何会抛 ValueError，因此这里走 MinerU 的
+    ``attach_with_isolation``：退化块摘出裁剪后原位放回，块本身仍在 model_list 里。
+    """
+    from mineru.backend.analysis.pdf.visual_crops import attach_with_isolation
+
     page_image = Image.new("L", (100, 80), 128)
     clipped_block = {
         "type": BlockType.CHART,
@@ -212,11 +218,14 @@ def test_visual_block_crop_clips_page_boundary_and_skips_invalid_bbox() -> None:
         "type": BlockType.TABLE,
         "bbox": [0.5, 0.5, 0.5, 0.8],
         "angle": 0,
+        "content": "keep-table-body",
     }
+    model_list: list[list[dict[str, object]]] = [[clipped_block, invalid_block]]
 
-    visuals._attach_visual_block_images(
-        [[clipped_block, invalid_block]],
-        [{"img_pil": page_image}],
+    attach_with_isolation(
+        page_model_lists=model_list,
+        attach_batch=lambda pages: visuals._attach_visual_block_images(pages, [{"img_pil": page_image}]),
+        where="test",
     )
 
     crop_image = _decode_jpeg_data_uri(clipped_block["image_base64"])
@@ -226,6 +235,8 @@ def test_visual_block_crop_clips_page_boundary_and_skips_invalid_bbox() -> None:
         crop_image.close()
         page_image.close()
     assert "image_base64" not in invalid_block
+    assert invalid_block["content"] == "keep-table-body"
+    assert model_list[0] == [clipped_block, invalid_block]
 
 
 def test_image_block_collapses_contained_blocks_before_visual_crop() -> None:

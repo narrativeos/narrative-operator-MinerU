@@ -38,10 +38,10 @@ classifiers = [
     "Programming Language :: Python :: 3.14",
 ]
 dependencies = [
-    # DocVortex 上游 0.6.15 + fork 维护的 block_id 补丁（rebase 自 2e2f3a0），单提交在
-    # narrativeos/DocVortex 的 sync/v0.6.15-block-id 分支。补丁不提上游 PR：DocVortex 发版后
+    # DocVortex 上游 0.6.21 + fork 维护的 block_id 补丁（rebase 自 2e2f3a0），单提交在
+    # narrativeos/DocVortex 的 sync/v0.6.21-block-id 分支。补丁不提上游 PR：DocVortex 发版后
     # rebase 到新高抬这里的 pin，流程见 docs/next/decisions/0039-upstream-sync-deferrals.md D6。
-    "docvortex @ git+https://github.com/narrativeos/DocVortex.git@8d7375596bf7afbc7827b61f10ced5fe73cbb54e",
+    "docvortex @ git+https://github.com/narrativeos/DocVortex.git@8d9db099ad506009423f1442eea1d30d6b65bb23",
     "gradio>=6.21,<7",
     "mineru[torch] ; sys_platform == 'darwin' and platform_machine == 'arm64'",
     "mineru-vl-utils>=2.0.8,<3",

@@ -311,7 +311,11 @@ def test_webgpu_worker_protocol(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
         saved = json.loads((tmp_path / "record.json").read_text(encoding="utf-8"))
         assert saved["outputs_match"] is True and saved["decision_valid"] is True
         assert saved["fingerprint"]["adapter"]["device_id"] == 2
-    request = json.loads(runner.call_args.kwargs["input"])
+    # 装了 onnxruntime-ep-webgpu 后，run_calibration 会先起一次 adapter 探测子进程，再调 worker；
+    # 断言必须拿带请求 JSON 的那一次，不能拿「最后一次调用」。
+    worker_calls = [call for call in runner.call_args_list if "input" in call.kwargs]
+    assert worker_calls, "未向 WebGPU worker 传入请求 JSON"
+    request = json.loads(worker_calls[-1].kwargs["input"])
     assert request["backend"] == "webgpu"
     assert request["adapter"]["metadata"] == [["pci_bus_id", "test"]]
 

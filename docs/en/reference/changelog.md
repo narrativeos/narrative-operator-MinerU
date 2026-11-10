@@ -60,6 +60,7 @@ Differences from upstream 4.1.7:
   the version bump does not invalidate existing parse caches. Readability of previously stored intermediate results
   follows the existing path; this release changes no result protocol.
 
+- Kept the DocVortex dependency current with upstream 0.6.21: the `block_id` patch was rebased onto the new base and the pin raised; added failure isolation for visual asset crops (a degenerate box no longer fails an entire document; content is kept, only the crop is skipped), and followed upstream changes to cross-page table cell joining and WebGPU calibration probing.
 ## 4.1.7
 
 - **Local document library authentication:** Doclib requires a persistent bearer token. The SDK reads local credentials automatically, while direct HTTP integrations must send the token. Credential files use private POSIX permissions or native macOS/Windows ACL protection.

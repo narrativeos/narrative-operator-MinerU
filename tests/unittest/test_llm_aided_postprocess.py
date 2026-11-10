@@ -539,7 +539,9 @@ def test_mixed_cell_merge_flows_through_strict_middle_json_and_renderer() -> Non
 
     # DocVortex 0.6.15 的行边界规则会在两个拉丁词干之间补一个分隔空格（resolve_text_line_boundary），
     # 因此跨页单元格续接渲染为 "A B"；上游 4.1.7 的断言仍是旧行为。
-    assert _merged_row_texts(middle_json) == [["H1", "H2"], ["A B", "X"], ["", "Y"]]
+    # 0.6.16-0.6.21 的 `fix(table): join cross-page cell content and row spans`（5b71188）改变了跳页细行：
+    # 空首格不再占位，因此第三行只有一个单元格。
+    assert _merged_row_texts(middle_json) == [["H1", "H2"], ["A B", "X"], ["Y"]]
 
 
 def test_postprocess_reuses_one_client_for_both_features() -> None:

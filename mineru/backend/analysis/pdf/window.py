@@ -50,6 +50,7 @@ from .layout import (
 from .normalization import _apply_layout_title_split
 from .snapshots import PageSnapshotCache, clear_page_snapshot_cache, create_page_snapshot_cache
 from .visual_containers import supplement_missing_image_block_containers as _supplement_missing_image_block_containers
+from .visual_crops import attach_with_isolation
 
 if TYPE_CHECKING:
     from ....model.runtime.hybrid import HybridLocalModelContext
@@ -711,10 +712,10 @@ def _finish_pdf_window(
         )
 
     with stage_timer("pdf.image_assets"):
-        _attach_visual_block_images(
-            window_model_list,
-            images_list,
-            page_start_index=window.start,
+        attach_with_isolation(
+            page_model_lists=window_model_list,
+            attach_batch=lambda pages: _attach_visual_block_images(pages, images_list, page_start_index=window.start),
+            where=f"page_start={window.start}",
         )
     return window_model_list
 
@@ -964,13 +965,17 @@ def process_pdf_windows(
             for block in page
         )
         render_session = get_document_render_session(document) if needs_images else None
-        attach_visual_block_images_from_pdf(
-            document,
-            model_list,
-            window_size=_configured_window_size(default=64),
-            timeout=get_load_images_timeout(),
-            threads=get_load_images_threads(),
-            **({"session": render_session} if render_session is not None else {}),
+        crop_options: dict[str, Any] = {
+            "window_size": _configured_window_size(default=64),
+            "timeout": get_load_images_timeout(),
+            "threads": get_load_images_threads(),
+        }
+        if render_session is not None:
+            crop_options["session"] = render_session
+        attach_with_isolation(
+            page_model_lists=model_list,
+            attach_batch=lambda pages: attach_visual_block_images_from_pdf(document, pages, **crop_options),
+            where=f"pages={len(model_list)}",
         )
         _emit_progress(progress_callback, page_count, page_count, "done")
         return model_list

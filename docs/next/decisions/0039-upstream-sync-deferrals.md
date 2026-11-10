@@ -10,7 +10,7 @@
 fork 现有语义直接冲突，全部接入会同时改掉作业面、队列归属和 WebUI 参数面，风险集中且
 不可验证。因此本轮采用“机械合入 + 显式延后”，fork 行为保持不变，延后项集中在本文件。
 
-DocVortex 依赖已顺带解决：fork 分支 `8d737559`（上游 `v0.6.15` + 重新 rebase 的
+DocVortex 依赖已顺带解决：fork 分支 `8d9db099`（上游 `v0.6.21` + 重新 rebase 的
 `block_id` 填充补丁）。该补丁会进入 EPUB 内容指纹，因此渲染侧新增 `block_id` 剔除，
 详见 DocVortex 仓库 `src/docvortex/render/_internal/epub/renderer.py`。
 
@@ -88,7 +88,7 @@ fork 的 `_parse_result_from_job` 随上游删除，远端解析客户端改为 
 ### D6 DocVortex 补丁由 fork 长期维护，不提上游 PR
 
 `block_id` 填充（Block 上的生产者记账字段）与 EPUB 内容指纹剔除由 `narrativeos/DocVortex` 的
-`sync/v0.6.15-block-id` 分支维护：单提交 `8d737559`，基线是上游 `v0.6.15`（`6549982`）。
+`sync/v0.6.21-block-id` 分支维护：单提交 `8d9db099`，基线是上游 `v0.6.21`。补丁仍是 `block_id` 一处，cherry-pick 到新基线无冲突。
 本轮明确**不向 `myhloli/DocVortex` 提 PR**：该字段语义属于 MinerU 侧的生产者记账，上游没有
 对应的契约需求，提上去反而把 MinerU 的取舍压给 DocVortex。
 

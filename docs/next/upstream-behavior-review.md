@@ -482,3 +482,15 @@ VLLM_USE_FLASHINFER_SAMPLER=0 PYTHONPATH=/tmp/up417 .venv/bin/python scripts/pro
 3. **`VLLM_USE_FLASHINFER_SAMPLER=0`**：fork 在 `model/runtime/cuda_toolkit.py` 里自动设置，
    upstream 没有这一步；不设时 flashinfer 会走 JIT 并因环境里没有 `ninja` 直接崩
    （`FileNotFoundError: 'ninja'`）。这类「fork 顺手加固的环境差异」本身也是对照时要对齐的项。
+
+## DocVortex 0.6.16 → 0.6.21 的行为跟随（D-16）
+
+抬 pin 时必须逐条确认的上游变更，都已落在 MinerU 侧：
+
+| 上游变更 | 新语义 | MinerU 跟随 |
+| --- | --- | --- |
+| 视觉素材裁剪对空/非法几何 | 从静默跳过改成抛 `ValueError` | `mineru/backend/analysis/pdf/visual_crops.py`：整批失败→摘出退化块→重试→原位放回；块内容保留，只是没有配图，并留事实性告警 |
+| 跨页单元格接行（`5b71188`） | 空首格不再占位，行单元格数会变 | 测试期望改为 `["H1","H2"], ["A B","X"], ["Y"]` |
+| 装了 `onnxruntime-ep-webgpu` | 校准前多一次 adapter 探测子进程 | 测试定位「带请求 JSON 的那次调用」，不再取「最后一次调用」 |
+
+另注：0.6.16+ 会把 pypdfium2 解析到 5.15.x，仍在 `>=5.10.1,<6` 范围内，无需改 pin。
