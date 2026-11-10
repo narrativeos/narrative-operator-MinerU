@@ -27,10 +27,13 @@
 from mineru.parser import MinerUParser
 from mineru.parser.writer import FileBasedDataWriter
 
-with MinerUParser(tier="flash", parse_mode="txt") as parser:
+with MinerUParser(tier="flash", ocr_mode="txt") as parser:
     result = parser.parse("report.pdf", page_range="1-3")
     result.save(FileBasedDataWriter("output"))
 ```
+
+OCR 模式在所有通道都叫 `ocr_mode`（取值由 `mineru.types.OCR_MODES` 定义：`auto|txt|ocr`）。
+本类早期的构造参数名 `parse_mode` 仍可用作为写法，但与 `ocr_mode` 同时给出且不一致会报错。
 
 ## 路由与执行
 

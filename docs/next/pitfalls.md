@@ -41,14 +41,29 @@ Tasks/SDK 消费者和测试。不能因 HTTP 仍为 `/v1` 就假定不同 Miner
 渲染入口现在对这类页面记一条事实（`mineru/backend/analysis/pdf/images.py`
 `log_page_geometry_resolution_bound`），只报页面尺度、缩放来源与字高估算，不断言正文丢失。
 
-## 混排文档的解析模式是文档级选择
+## 混排文档的 OCR 模式是整本一次定的
 
-`parse_mode="auto"` 对整个文档分类一次。前半是扫描、后半是 born-digital 的文档会被判成 txt，
-于是扫描页整段输出为空；强制 `ocr` 又会让 born-digital 页只捞回一半文本。`--ocr-mode` 目前只在
-kit CLI 有，Tasks 与 jobs 两个 HTTP 面都没有这个字段。看到「某些页一个字都没有」先查
-`middle_json` 的 `extensions.mineru.parse_mode`，再决定是分段解析还是换模式。
+`ocr_mode="auto"` 只对输入分类一次。前半是扫描、后半是 born-digital 的文档会被判成 txt，
+而 flash 的 txt 不加载 OCR 模型（ADR-0041），扫描段就整段输出为空；强制 `ocr` 又会让 born-digital
+页只捞回一半。实测《山东年鉴2019》：前 45 页用 `auto` 时扫描段 0 字、矢量段 9,284 字；
+用 `ocr` 时扫描段 14,667 字、矢量段 5,562 字；basic+`auto` 的扫描段只有 1,108 字——**不要默认
+「换高档位就能拿回扫描页」**。该字段在各通道都叫 `ocr_mode`（取值由 `mineru.types.OCR_MODES` 定义）：
+SDK 函数与 `MinerUParser`、`mineru-kit parse --ocr-mode`、Tasks/jobs 请求体、gradio 的「强制 OCR」复选框；
+**只有 doclib 没有**，它的执行路径永远走服务端 `auto`（原因与待定决定见 backlog D-21）。
+看到「某些页一个字都没有」：先查 `middle_json` 的 `extensions.mineru.parse_mode` 确认当时跑的是哪条，
+再看日志里有没有 `raster_guard` 的点名告警，然后才判断是设错模式还是识别质量问题。
+
+## 同一页的产出会随页范围变化
+
+同一份文档、`tier=flash`、`ocr_mode=auto`，第 42 页在 `42-42`、`1-45`、`1-70` 三种页范围下分别得到
+2,933 / 1,441 / 3,271 字。原因是窗口级分类与模型加载按窗决定，这一页跟谁同窗会改变它走哪条分支。
+**不要用单次结果当回归基准**，先把页范围固定写进用例；未解释的部分在 backlog D-22。
 
 ## 代码约定
 
 新增函数提供中文说明和必要类型注解；MinerU 内部使用相对导入。公开 API import 不触发重模型加载。
 模块导入不读取配置或创建服务。Issue 关联使用 `Refs #n`，不使用自动关闭关键词。
+
+共享词表只定一份：tier 用 `mineru.types.Tier`／`TIERS`／`validate_tier`，OCR 模式用
+`OcrMode`／`OCR_MODES`／`validate_ocr_mode`。通道自己写一遍 `Literal["auto", "txt", "ocr"]`
+会让新取值只加在一处而其余静默不变；`tests/unittest/test_channel_parity_ocr_mode.py` 拦住这种写法。

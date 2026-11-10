@@ -28,6 +28,8 @@ Differences from upstream 4.1.7:
 - **OCR language**: model warm-up no longer reads the startup `--language` (the table models are warmed as `ch`,
   matching the runtime cache key they are fetched with). `--language` is still accepted by `mineru-api`,
   `mineru-kit api-server` and `mineru-kit webui`; the parsing language is expressed per request.
+- **The OCR-mode option is `ocr_mode` everywhere**: the vocabulary is defined once in `mineru.types` (`auto|txt|ocr`) and shared by the SDK functions and parser classes, `mineru-kit parse --ocr-mode`, the Tasks and jobs request bodies, and the gradio checkbox. The older `MinerUParser` constructor name `parse_mode` still works as an alias; passing both names with different values raises. Doclib has no such option yet and parses with the server-side `auto` classification.
+- **Silent whole-page loss is now reported**: `auto` classifies the document once, and flash's txt path does not load OCR models, so scanned pages inside a mixed document can come out empty. Those pages are now named in a warning (documents that are entirely photos stay silent). Use `ocr_mode=ocr` when those pages should contain text.
 - **Compatibility**: `parser_version` and telemetry only record the version and are never part of a cache key, so
   the version bump does not invalidate existing parse caches. Readability of previously stored intermediate results
   follows the existing path; this release changes no result protocol.

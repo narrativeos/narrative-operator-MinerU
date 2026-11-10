@@ -21,6 +21,11 @@
   准备 VLM 与 Hybrid 模型。弱机器上开放档位可能低于旧版；需要固定行为请写 `--tier standard`。
 - **OCR 语言**：模型预热不再读取启动期 `--language`（表格模型按运行时缓存键预热 `ch`，与推理时取的变体一致）。
   `--language` 在 `mineru-api`、`mineru-kit api-server` 与 `mineru-kit webui` 仍被接受，解析语言在请求级表达。
+- **OCR 模式参数统一为 `ocr_mode`**：取值词表只在 `mineru.types` 定义一份（`auto|txt|ocr`），SDK 函数与类、CLI
+  `--ocr-mode`、Tasks/jobs 请求体与 gradio 共用。`MinerUParser` 早先的构造参数名 `parse_mode` 保留为别名，两个名字
+  同时给出且取值不一致时报错。Doclib 暂无该参数，解析按服务端 `auto` 分类执行。
+- **整页扫描丢字会点名**：`auto` 只对整本分类一次，flash 的 txt 路径不加载 OCR 模型，因此混排文档中的整页扫描
+  会输出为空。这类页现在会记一条告警并列出页码（整本都是照片时不告警）。若这些页本应有文字，请用 `ocr_mode=ocr`。
 - **兼容性**：`parser_version` 与 telemetry 只记录版本，**不参与缓存键**，抬版本号不会使已有解析缓存失效；
   旧版中间结果的可读性按原路径处理，本版本不改动结果协议。
 
