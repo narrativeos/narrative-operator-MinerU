@@ -37,6 +37,7 @@ def _block_text(block: dict[str, Any]) -> str:
     chunks: list[str] = []
 
     def walk(node: object) -> None:
+        """递归收集 content 里的文本，不假设嵌套层数。"""
         if isinstance(node, str):
             chunks.append(node)
         elif isinstance(node, dict):
