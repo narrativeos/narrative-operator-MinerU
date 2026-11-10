@@ -69,6 +69,8 @@
 | [ADR-0039](0039-upstream-sync-deferrals.md) | Accepted | 上游同步的三处延后采用（api-server jobs / doclib 队列 / webui 结构） |
 | [ADR-0040](0040-fork-version-label.md) | Accepted | fork 产物版本号用 local label 标记（4.1.7+narrative） |
 | [ADR-0041](0041-tasks-jobs-coexistence.md) | Proposed | Tasks 内核与 jobs 兼容层（D1 收口方案） |
+| [ADR-0042](0042-per-page-parse-mode.md) | Accepted | 按页决定解析分支，并把 PDF 原始事实写进输出 |
+| [ADR-0043](0043-doclib-no-engine-options.md) | Accepted | Doclib 不暴露引擎执行选项（含 ocr_mode） |
 
 ## 模板
 

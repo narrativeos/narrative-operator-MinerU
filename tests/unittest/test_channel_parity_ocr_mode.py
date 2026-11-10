@@ -139,19 +139,18 @@ class TestSingleVocabulary:
         assert validate_ocr_mode(None, allow_none=True) is None
 
 
-class TestKnownGap:
-    def test_doclib_still_lacks_the_switch(self) -> None:
-        """doclib 是唯一没有 ocr_mode 的通道，而且是故意的。
+class TestDoclibContractIsClosed:
+    """doclib 不暴露引擎执行选项，这是 ADR-0043 的决定，不是漏接。"""
 
-        doclib 会按内容哈希缓存解析产物；模式不在缓存键里就会出现「换了 ocr_mode 仍命中旧结果」的
-        静默错结果。补这个字段必须同时决定缓存键与契约版本，见 docs/next/backlog.md D-21。
-        本用例失败说明有人加了字段但那份决定还没做。
-        """
-        assert "ocr_mode" not in ParseRequest.model_fields
+    def test_parse_request_fields_are_pinned(self) -> None:
+        """字段集合钉死。加任何引擎旋钮都要同时改解析身份 `(sha256, tier, page_range)` 与那份 ADR。"""
+        assert set(ParseRequest.model_fields) == {"path", "tier", "page_range", "force", "remote"}
 
     def test_doclib_execution_does_not_set_a_mode(self) -> None:
-        """doclib 走 MinerUApiParser 时不传模式，因此始终按服务端 auto 分类。"""
-        assert "ocr_mode=" not in inspect.getsource(parse_execution_svc)
+        """doclib 走 MinerUApiParser 时只传 tier，其余按服务端默认（也就是 `auto`）执行。"""
+        source = inspect.getsource(parse_execution_svc)
+        assert "ocr_mode=" not in source
+        assert "tier=resolved_tier" in source
 
 
 if __name__ == "__main__":

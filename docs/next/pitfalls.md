@@ -58,8 +58,10 @@ txt 分支不加载 OCR 模型（ADR-0041），扫描段就一个字都不出。
 判断某页为什么是这个结果，读产物别猜：`extensions.mineru_pdf_pages.pages[输出页索引]` 给出这一页在
 原始 PDF 里的样子（`text_layer_chars`、`image_coverage`、`raster_only`、`source_page_idx`）和**当时实际跑的
 分支** `parse_mode`；文档级 `extensions.mineru` 记的是整本分类结果，混排跑法下它不等于每页的分支。
-通道侧参数名统一叫 `ocr_mode`，词表在 `mineru.types.OCR_MODES`；**只有 doclib 还没有这个参数**，
-它永远按服务端 `auto` 执行（原因与待定决定见 backlog D-21）。
+通道侧参数名统一叫 `ocr_mode`，词表在 `mineru.types.OCR_MODES`。**doclib 故意没有这个参数**：它的解析
+身份是内容哈希 + tier + 页范围，里面本就没有任何引擎旋钮，硬加不是产物翻倍就是静默命中旧产物
+（[ADR-0043](decisions/0043-doclib-no-engine-options.md)）。doclib 因此始终按服务端 `auto` 执行——默认质量
+不受损，少的是覆盖默认的能力；要强制 `txt`/`ocr` 请走 Tasks/jobs 或 SDK。
 
 ## 页范围会改变分支吗（已收口）
 
