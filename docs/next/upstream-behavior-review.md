@@ -483,6 +483,10 @@ VLLM_USE_FLASHINFER_SAMPLER=0 PYTHONPATH=/tmp/up417 .venv/bin/python scripts/pro
    upstream 没有这一步；不设时 flashinfer 会走 JIT 并因环境里没有 `ninja` 直接崩
    （`FileNotFoundError: 'ninja'`）。这类「fork 顺手加固的环境差异」本身也是对照时要对齐的项。
 
+## DocVortex 同步方式：fork main merge 上游 main
+
+fork 的 `main` = 上游 `main` 的 merge + `block_id` 补丁，MinerU 的 git pin 跟 `main` 的提交。上游发版后的动作只有三步：`git merge upstream/main`（`version.py` 冲突取上游）→ 抬 pin → `scripts/ci/check_docvortex_patch.py` + 两侧套件。不 force-push、不逐版 cherry-pick；历史里的 `sync/v0.6.21-block-id` 是当年的 cherry-pick 分支，已被 merge 进 main，保留作历史。
+
 ## DocVortex 0.6.16 → 0.6.21 的行为跟随（D-16）
 
 抬 pin 时必须逐条确认的上游变更，都已落在 MinerU 侧：

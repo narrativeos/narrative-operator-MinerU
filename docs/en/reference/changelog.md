@@ -60,7 +60,7 @@ Differences from upstream 4.1.7:
   the version bump does not invalidate existing parse caches. Readability of previously stored intermediate results
   follows the existing path; this release changes no result protocol.
 
-- **Dependencies**: DocVortex tracks upstream 0.6.21 (the `block_id` patch was rebased onto the new base and the pin raised). Visual asset
+- **Dependencies**: DocVortex tracks upstream 0.6.21. The fork's `main` now follows upstream by merge (no force-push) and the pin was raised. Visual asset
   crops now isolate failures: a degenerate box no longer fails an entire document — content is kept and only the crop is skipped. Also
   followed upstream changes to cross-page table cell joining and WebGPU calibration probing.
 ## 4.1.7
