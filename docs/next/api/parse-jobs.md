@@ -251,7 +251,8 @@ OCR 策略和图片分析能力由 `tier` 与服务端实际引擎自动决定�
 ```
 
 `extensions` 里同时还有 `mineru_page_types`（页型）、`mineru_block_ids`（块溯源）与 `docvortex_layout`；
-字段契约见 [Middle JSON 信封](../middle-json/envelope.md)。
+字段契约见 [Middle JSON 信封](../middle-json/envelope.md)。这些事实只随 `middle_json` 产物走：Tasks 面的
+`output_formats` 只有 `default|docx|html|latex`（见 [health-models](health-models.md)），要逐页定分支请用 jobs 通道或 SDK。
 
 - `mineru_pdf_pages.pages["<输出页索引>"].parse_mode` 是**这一页实际跑的分支**；文档级 `mineru.parse_mode`
   只是整本分类结果，混排文档下两者可以不一样。
