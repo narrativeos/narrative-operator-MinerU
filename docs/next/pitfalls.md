@@ -41,6 +41,13 @@ Tasks/SDK 消费者和测试。不能因 HTTP 仍为 `/v1` 就假定不同 Miner
 渲染入口现在对这类页面记一条事实（`mineru/backend/analysis/pdf/images.py`
 `log_page_geometry_resolution_bound`），只报页面尺度、缩放来源与字高估算，不断言正文丢失。
 
+## 混排文档的解析模式是文档级选择
+
+`parse_mode="auto"` 对整个文档分类一次。前半是扫描、后半是 born-digital 的文档会被判成 txt，
+于是扫描页整段输出为空；强制 `ocr` 又会让 born-digital 页只捞回一半文本。`--ocr-mode` 目前只在
+kit CLI 有，Tasks 与 jobs 两个 HTTP 面都没有这个字段。看到「某些页一个字都没有」先查
+`middle_json` 的 `extensions.mineru.parse_mode`，再决定是分段解析还是换模式。
+
 ## 代码约定
 
 新增函数提供中文说明和必要类型注解；MinerU 内部使用相对导入。公开 API import 不触发重模型加载。
