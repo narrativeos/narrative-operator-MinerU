@@ -19,6 +19,12 @@
 
     # 融合模式的真实开销与收益
     .venv/bin/python scripts/probe_fusion_pages.py <pdf> --pages 1-70 --escalate
+
+    # 一批真实语料（多个位置参数即批量模式）
+    .venv/bin/python scripts/probe_fusion_pages.py <pdf...> --escalate --ink --norm --max-pages 30 --json out.json
+
+给字符计数时**务必带 ``--norm``**：文字层字符数含字间空格，不去空白会把空格差异当成漏识别
+（实测同一页比值 0.82，去空白后真实召回 93.8%）。
 """
 
 from __future__ import annotations
@@ -30,6 +36,23 @@ from pathlib import Path
 from typing import Any
 
 PAGE_FACTS_KEY = "mineru_pdf_pages"
+
+
+def page_char_count(page: Any, *, norm: bool) -> int:
+    """这一页输出的字符数；``norm`` 时先去掉空白再数。
+
+    必须和文字层的数法对齐：pypdfium2 的字符数把字间空格也算进去。一页 2,166 个原始字符、
+    去空白 1,828，输出去空白 1,721 → 真实召回 93.8% 而不是 78%。不归一化就会把空格差异当漏识别。
+    """
+    text = _page_text(page)
+    return len("".join(text.split())) if norm else len(text)
+
+
+def layer_char_count(document: Any, page_index: int, *, norm: bool) -> int:
+    """这一页文字层的字符数，数法与 :func:`page_char_count` 对齐。"""
+    if not norm:
+        return document[page_index].get_textpage().count_chars()
+    return len("".join(document[page_index].get_textpage().get_text_bounded().split()))
 
 
 def _page_text(page: Any) -> str:
@@ -51,7 +74,7 @@ def _page_text(page: Any) -> str:
     return "".join(chunks)
 
 
-def run(pdf: Path, spec: str, tier: str) -> dict[int, dict[str, Any]]:
+def run(pdf: Path, spec: str, tier: str, *, norm: bool = False) -> dict[int, dict[str, Any]]:
     """跑一个档位并返回逐页字符数与页级 PDF 事实。"""
     from mineru.parser import parse
 
@@ -62,7 +85,7 @@ def run(pdf: Path, spec: str, tier: str) -> dict[int, dict[str, Any]]:
     first = int(spec.split("-")[0])
     for position, page in enumerate(result.pages):
         fact = facts.get(str(position), {})
-        pages[first + position] = {"chars": len(_page_text(page)), "fact": fact}
+        pages[first + position] = {"chars": page_char_count(page, norm=norm), "fact": fact}
     for page in pages.values():
         page["elapsed_s"] = round(time.monotonic() - started, 1)
     return pages
@@ -135,7 +158,7 @@ def flag_pages(
     return flags
 
 
-def escalate(pdf: Path, spec: str, cheap: str, strong: str, args: argparse.Namespace) -> None:
+def escalate(pdf: Path, spec: str, cheap: str, strong: str, args: argparse.Namespace, *, quiet: bool = False) -> dict[str, Any]:
     """跑融合模式的真实流程：便宜引擎全跑一次，只给触发页跑强引擎。"""
     from mineru.parser import parse
 
@@ -145,14 +168,29 @@ def escalate(pdf: Path, spec: str, cheap: str, strong: str, args: argparse.Names
     first = int(spec.split("-")[0])
     records: dict[int, dict[str, Any]] = {}
     for position, page in enumerate(result.pages):
-        records[first + position] = {"cheap": len(_page_text(page)), "fact": facts.get(str(position), {}), "strong": None}
+        records[first + position] = {
+            "cheap": page_char_count(page, norm=args.norm),
+            "fact": facts.get(str(position), {}),
+            "strong": None,
+        }
     cheap_total = sum(item["cheap"] for item in records.values())
-    print(f"{cheap} 全跑: {cheap_total} 字，{time.monotonic() - started:.1f}s，{len(records)} 页")
+    cheap_seconds = time.monotonic() - started
+    if not quiet:
+        print(f"{cheap} 全跑: {cheap_total} 字，{cheap_seconds:.1f}s，{len(records)} 页")
 
+    if args.norm:
+        import pypdfium2 as pdfium
+
+        document = pdfium.PdfDocument(str(pdf))
+        try:
+            for page, item in records.items():
+                item["fact"]["text_layer_chars"] = layer_char_count(document, page - 1, norm=True)
+        finally:
+            document.close()
     if args.ink:
         for page, item in records.items():
             item["ink"] = page_ink_ratio(pdf, page - 1, args.ink_px)
-    else:
+    elif not quiet:
         print("（未启用墨迹统计，位图页触发规则只看字数；加 --ink 可区分图版页）")
 
     flags = flag_pages(
@@ -168,21 +206,89 @@ def escalate(pdf: Path, spec: str, cheap: str, strong: str, args: argparse.Names
         strong_result = parse(pdf, tier=strong, ocr_mode="auto", page_range=compress_pages(sorted(flags)))
         for position, page in enumerate(strong_result.pages):
             target = sorted(flags)[position]
-            records[target]["strong"] = len(_page_text(page))
+            records[target]["strong"] = page_char_count(page, norm=args.norm)
         strong_seconds = time.monotonic() - started
     else:
         strong_seconds = 0.0
 
     fused = sum(max(item["cheap"], item["strong"] or 0) for item in records.values())
     gained = fused - cheap_total
+    stats = {
+        "pdf": str(pdf),
+        "pages": len(records),
+        "cheap_total": cheap_total,
+        "fused_total": fused,
+        "gained": gained,
+        "triggered": len(flags),
+        "cheap_seconds": round(cheap_seconds, 1),
+        "strong_seconds": round(strong_seconds, 1),
+        "wasted": sum(1 for item in flags.values() if True) - sum(
+            1 for page in flags if (records[page]["strong"] or 0) > records[page]["cheap"]
+        ),
+        "detail": {
+            str(page): {"cheap": item["cheap"], "strong": item["strong"], "ink": item.get("ink"), "fact": item["fact"]}
+            for page, item in sorted(records.items())
+        },
+    }
+    if not quiet:
+        print(
+            f"触发 {len(flags)}/{len(records)} 页（{100 * len(flags) / max(len(records), 1):.0f}%），"
+            f"强引擎 {strong_seconds:.1f}s，找回 {gained} 字（+{100 * gained / max(cheap_total, 1):.2f}%），"
+            f"融合后 {fused}"
+        )
+        for page, reason in sorted(flags.items()):
+            item = records[page]
+            print(f"  页 {page}: {reason} → {strong} 出 {item['strong']} 字（+{(item['strong'] or 0) - item['cheap']}）")
+    return stats
+
+
+def corpus(pdf_paths: list[Path], cheap: str, strong: str, args: argparse.Namespace) -> int:
+    """批量跑一批文档，输出每本一行与整体的触发率/找回量。"""
+    import json
+
+    import pypdfium2 as pdfium
+
+    rows: list[dict[str, Any]] = []
+    for path in pdf_paths:
+        try:
+            document = pdfium.PdfDocument(str(path))
+            total = len(document)
+            document.close()
+        except Exception as exc:
+            print(f"{path.name}: 打不开（{exc}）", file=sys.stderr)
+            continue
+        spec = f"1-{min(total, args.max_pages or total)}"
+        print(f"== {path.name}（{spec} / 共 {total} 页）", file=sys.stderr)
+        try:
+            rows.append(escalate(path, spec, cheap, strong, args, quiet=True))
+        except Exception as exc:
+            print(f"   跳过：{type(exc).__name__}: {exc}", file=sys.stderr)
+            continue
+        row = rows[-1]
+        print(
+            f"{path.name[:34]:<34}{row['pages']:>5}{row['cheap_total']:>9}{row['triggered']:>7}"
+            f"{row['wasted']:>8}{row['gained']:>8}{row['strong_seconds']:>8.1f}s",
+            file=sys.stderr,
+        )
+    if not rows:
+        return 1
+    pages = sum(row["pages"] for row in rows)
+    triggered = sum(row["triggered"] for row in rows)
+    wasted = sum(row["wasted"] for row in rows)
+    gained = sum(row["gained"] for row in rows)
+    cheap_total = sum(row["cheap_total"] for row in rows)
+    strong_seconds = sum(row["strong_seconds"] for row in rows)
     print(
-        f"触发 {len(flags)}/{len(records)} 页（{100 * len(flags) / max(len(records), 1):.0f}%），"
-        f"强引擎 {strong_seconds:.1f}s，找回 {gained} 字（+{100 * gained / max(cheap_total, 1):.2f}%），"
-        f"融合后 {fused}"
+        f"\n合计 {len(rows)} 本 / {pages} 页：便宜引擎 {cheap_total} 字；触发 {triggered} 页"
+        f"（{100 * triggered / max(pages, 1):.0f}%，其中无收益 {wasted} 页），强引擎多花 {strong_seconds:.1f}s，"
+        f"找回 {gained} 字（+{100 * gained / max(cheap_total, 1):.2f}%）"
     )
-    for page, reason in sorted(flags.items()):
-        item = records[page]
-        print(f"  页 {page}: {reason} → {strong} 出 {item['strong']} 字（+{(item['strong'] or 0) - item['cheap']}）")
+    print(f"每触发页平均找回 {(gained / triggered) if triggered else 0:.1f} 字；每触发页平均多花 "
+          f"{(strong_seconds / triggered) if triggered else 0:.2f}s")
+    if args.json:
+        Path(args.json).write_text(json.dumps(rows, ensure_ascii=False), encoding="utf-8")
+        print(f"逐页明细 → {args.json}")
+    return 0
 
 
 def evaluate(pages: dict[int, dict[str, Any]], cheap: str, strong: str, thresholds: list[int]) -> None:
@@ -234,12 +340,15 @@ def evaluate(pages: dict[int, dict[str, Any]], cheap: str, strong: str, threshol
 def main() -> int:
     """解析参数、跑两个档位并输出对照。"""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("pdf")
-    parser.add_argument("--pages", required=True)
+    parser.add_argument("--pages", default="", help="单本模式必填的页范围，如 1-45")
     parser.add_argument("--cheap", default="flash")
     parser.add_argument("--strong", default="standard")
     parser.add_argument("--thresholds", default="200,400,800")
+    parser.add_argument("--max-pages", type=int, default=0, help="每本最多取前 N 页（0 = 全部）")
+    parser.add_argument("--json", help="批量模式下写出逐页明细")
+    parser.add_argument("pdfs", nargs="*")
     parser.add_argument("--escalate", action="store_true", help="只给触发页跑强引擎（融合模式的真实开销）")
+    parser.add_argument("--norm", action="store_true", help="两侧都去空白再数，避免把空格差异当漏识别")
     parser.add_argument("--ink", action="store_true", help="栅格化统计墨迹比例，用于排除图版页与空白页")
     parser.add_argument("--ink-px", type=int, default=300, help="墨迹统计的长边像素")
     parser.add_argument("--layer-recall", type=float, default=0.7, help="有文字层页的召回下限")
@@ -249,19 +358,36 @@ def main() -> int:
     parser.add_argument("--ink-high", type=float, default=0.3, help="高于此值视为图版页，不触发")
     args = parser.parse_args()
 
+    if not args.pdfs:
+        parser.error("至少给出一个 PDF")
+    if len(args.pdfs) > 1:
+        return corpus([Path(item) for item in args.pdfs], args.cheap, args.strong, args)
+    if not args.pages:
+        parser.error("单本模式需要 --pages")
+    pdf = Path(args.pdfs[0])
+    if args.escalate:
+        escalate(pdf, args.pages, args.cheap, args.strong, args)
+        return 0
+
     thresholds = [int(value) for value in args.thresholds.split(",") if value.strip()]
-    pdf = Path(args.pdf)
     pages: dict[int, dict[str, Any]] = {}
     for tier in (args.cheap, args.strong):
         print(f"跑 {tier} …", file=sys.stderr)
-        run_pages = run(pdf, args.pages, tier)
+        run_pages = run(pdf, args.pages, tier, norm=args.norm)
         for page_no, entry in run_pages.items():
             pages.setdefault(page_no, {"fact": entry["fact"]})[tier] = entry["chars"]
             pages[page_no]["elapsed_s"] = entry["elapsed_s"]
         print(f"  {tier}: {sum(item[tier] for item in pages.values())} 字，{run_pages[next(iter(run_pages))]['elapsed_s']}s", file=sys.stderr)
-    if args.escalate:
-        escalate(pdf, args.pages, args.cheap, args.strong, args)
-        return 0
+    if args.norm:
+        import pypdfium2 as pdfium
+
+        document = pdfium.PdfDocument(str(pdf))
+        try:
+            for page_no, entry in pages.items():
+                source = int(entry["fact"].get("source_page_idx", page_no - 1))
+                entry["fact"]["text_layer_chars"] = layer_char_count(document, source, norm=True)
+        finally:
+            document.close()
     evaluate(pages, args.cheap, args.strong, thresholds)
     return 0
 

@@ -47,6 +47,10 @@ flash + `auto` 触发按页回退时，文档级 `parse_mode` 是整本分类结
 「扫描页按文字层分支跑了」，不需要从输出量反推。校验在
 `mineru.backend.analysis.pdf.page_facts.validate_page_facts`，随 `validate_mineru_metadata` 一起跑。
 
+`text_layer_chars` 的数法**包含字间空格**，跟产物里拼出来的文本直接相除会系统性低估召回（实测同一页
+原始 2,166 / 输出 1,772 → 0.82，而去空白后是 1,828 / 1,721 → 真实召回 93.8%）。拿它算「这页是不是
+漏了很多」时，两侧都先去空白；做法见 `docs/next/pitfalls.md`。
+
 ## 序列化和素材
 
 DocumentResult 与 ParseResult 继续存在。MinerU 的 PDF ParseResult 序列化仍省略
