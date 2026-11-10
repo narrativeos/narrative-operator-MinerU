@@ -23,7 +23,7 @@ from ...filetypes import (
     PDF_EXTENSIONS,
 )
 from ...parser.base import ParseResult
-from ...types import Tier
+from ...types import OcrMode, Tier
 from .artifacts import RunArtifacts, render_html_preview
 from .conversion import (
     ConversionCancelled,
@@ -57,7 +57,7 @@ class ParseClient(Protocol):
         *,
         tier: str,
         page_range: str,
-        ocr_mode: Literal["auto", "txt", "ocr"] = "auto",
+        ocr_mode: OcrMode = "auto",
         status_callback: Callable[[str | ParseStatusUpdate], None] | None = None,
     ) -> ParseResult:
         """解析输入文件，进度通过回调传递，取消遵守客户端已有执行边界。"""

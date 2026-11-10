@@ -161,6 +161,32 @@ def validate_tier(tier: str | None) -> Tier:
     raise ValueError(f"Unsupported tier '{tier}'. Supported tiers: {', '.join(TIERS)}")
 
 
+# OCR/文本抽取模式。SDK 函数与类、CLI、Tasks/jobs 请求体、gradio 共用这一个词表：
+# 早先它在七处各写了一遍字面量，新取值只会加在其中一处而不报错。
+OcrMode = Literal[
+    "auto",
+    "txt",
+    "ocr",
+]
+
+OCR_MODES: tuple[OcrMode, ...] = (
+    "auto",
+    "txt",
+    "ocr",
+)
+
+
+def validate_ocr_mode(ocr_mode: str | None, *, allow_none: bool = False) -> OcrMode | None:
+    """校验公开的 OCR 模式取值；`allow_none` 下 None 表示“不指定，由服务端默认”。"""
+    if ocr_mode is None and allow_none:
+        return None
+    # 非字符串也要按非法取值报错，而不是抛 AttributeError。
+    normalized = ocr_mode.strip().lower() if isinstance(ocr_mode, str) else ""
+    if normalized in OCR_MODES:
+        return normalized  # type: ignore[return-value]
+    raise ValueError(f"Unsupported OCR mode '{ocr_mode}'. Supported modes: {', '.join(OCR_MODES)}")
+
+
 def _validated_tier_set(available_tiers: Iterable[object] | str) -> set[Tier]:
     if isinstance(available_tiers, str):
         return {validate_tier(available_tiers)}
@@ -325,6 +351,9 @@ __all__ = [
     "MiddleJson",
     "Tier",
     "TIERS",
+    "OcrMode",
+    "OCR_MODES",
+    "validate_ocr_mode",
     "TIER_ORDER",
     "ServerTier",
     "SERVER_TIERS",

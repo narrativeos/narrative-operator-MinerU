@@ -10,7 +10,7 @@ from ..backend.analysis.contracts import PageProgressCallback
 
 from ..config import VlmConfig
 from ..utils.logger import configure_global_log_level
-from ..types import Tier
+from ..types import OcrMode, Tier
 from .api_client import ApiJobStatus, ApiTaskStatus, MinerUApiParser
 from .base import MIDDLE_JSON_SCHEMA_VERSION, DocumentParser, ParseResult
 from .mineru_parser import MinerUParser
@@ -32,7 +32,7 @@ def parse(
     path: str | Path,
     *,
     tier: Tier = "standard",
-    ocr_mode: Literal["auto", "txt", "ocr"] = "auto",
+    ocr_mode: OcrMode = "auto",
     image_analysis: bool = True,
     page_range: str = "",
     source_context: HtmlSourceContext | None = None,
@@ -52,7 +52,7 @@ async def parse_async(
     path: str | Path,
     *,
     tier: Tier = "standard",
-    ocr_mode: Literal["auto", "txt", "ocr"] = "auto",
+    ocr_mode: OcrMode = "auto",
     image_analysis: bool = True,
     page_range: str = "",
     source_context: HtmlSourceContext | None = None,

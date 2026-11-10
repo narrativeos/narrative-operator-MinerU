@@ -38,7 +38,7 @@ from pydantic import ValidationError
 
 from ..task_types import TaskStatus, task_status_url
 from ..tasks.contracts import TaskFileIdentity
-from ..types import PageInfo, Tier, validate_tier
+from ..types import OcrMode, PageInfo, Tier, validate_ocr_mode, validate_tier
 from .base import DocumentParser, ParseResult
 from .page_range import normalize_page_range_input
 
@@ -131,12 +131,11 @@ class MinerUApiParser(DocumentParser):
         api_url: str | None = None,
         api_key: str | None = None,
         tier: Tier | None = None,
-        ocr_mode: Literal["auto", "txt", "ocr"] | None = None,
+        ocr_mode: OcrMode | None = None,
         include_images: bool = False,
     ) -> None:
         """只保存显式配置，不在构造时联网或读取文件。"""
-        if ocr_mode is not None and ocr_mode not in ("auto", "txt", "ocr"):
-            raise ValueError(f"Unsupported OCR mode '{ocr_mode}'")
+        validate_ocr_mode(ocr_mode, allow_none=True)
         # 允许误贴成 .../v1：客户端一律按源地址拼 /v1/*。
         self._base_url = normalize_service_url(api_url or os.environ.get("MINERU_API_URL") or self.DEFAULT_API_URL)
         self._api_key = (api_key if api_key is not None else os.environ.get("MINERU_API_KEY")) or None

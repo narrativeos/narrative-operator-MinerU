@@ -9,7 +9,7 @@ from pydantic import AnyHttpUrl, BaseModel, ConfigDict, Field, field_validator, 
 
 from ..filetypes import validate_parse_filename
 from ..task_types import TaskFileState, TaskOutputFormat, TaskStatus
-from ..types import Tier
+from ..types import OcrMode, Tier
 
 MAX_TASK_FILES = 100
 _PYDANTIC_CONFIG = ConfigDict(extra="forbid")
@@ -141,7 +141,7 @@ class UploadTaskOptions(BaseModel):
             "and ignoring any valid tier value."
         ),
     )
-    ocr_mode: Literal["auto", "txt", "ocr"] = "auto"
+    ocr_mode: OcrMode = "auto"
     page_range: str = ""
     output_formats: list[TaskOutputFormat] = Field(default_factory=lambda: ["default"], min_length=1)
     # fork 扩展（ADR-0041 P1）：jobs 词汇的额外产物与翻译参数。

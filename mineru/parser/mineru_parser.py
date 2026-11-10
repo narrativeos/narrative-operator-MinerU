@@ -7,7 +7,7 @@ import logging
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal, cast
+from typing import Literal, TypeAlias, cast
 
 from docvortex.document.contracts import HtmlSourceContext
 from docvortex.schema import DocumentProperties
@@ -20,14 +20,24 @@ from ..filetypes import IMAGE_EXTENSIONS, PAGE_RANGE_PARSE_EXTENSIONS
 from ..integrations.docvortex import read_source_properties
 from ..utils.async_utils import run_sync
 from ..utils.logger import configure_global_log_level
-from ..types import FILE_SUFFIXES, FileSuffix, MiddleJson, ModelJson, PageInfo, Tier
+from ..types import (
+    FILE_SUFFIXES,
+    FileSuffix,
+    MiddleJson,
+    ModelJson,
+    OcrMode,
+    PageInfo,
+    Tier,
+    validate_ocr_mode,
+    validate_tier,
+)
 from .base import DocumentParser, ParseResult
 from .tier import effort_for_tier
 
 logger = logging.getLogger(__name__)
 
 _Effort = Literal["flash", "medium", "high", "xhigh"]
-_ParseMode = Literal["auto", "txt", "ocr"]
+_ParseMode: TypeAlias = OcrMode
 
 
 @dataclass
@@ -54,16 +64,29 @@ class MinerUParser(DocumentParser):
         self,
         *,
         tier: Tier = "standard",
-        parse_mode: _ParseMode = "auto",
+        ocr_mode: _ParseMode = "auto",
         image_analysis: bool = True,
         vlm_config: VlmConfig | None = None,
+        parse_mode: _ParseMode | None = None,
     ) -> None:
-        """保存当前解析器的 VLM 配置副本，避免其他应用或调用修改连接设置。"""
-        self.tier: Tier = tier
-        self.effort: _Effort = effort_for_tier(tier)  # type: ignore[assignment]
-        self.parse_mode: _ParseMode = parse_mode
+        """保存当前解析器的连接配置副本，避免其他应用或调用修改它。
+
+        ``ocr_mode`` 是所有通道统一的参数名（SDK 函数、CLI、Tasks/jobs 请求体、gradio）；
+        ``parse_mode`` 是本类早期的叫法，仍接受作为别名，但两者同时给出且不一致时报错。
+        """
+        if parse_mode is not None and ocr_mode != "auto" and parse_mode != ocr_mode:
+            raise ValueError(f"ocr_mode={ocr_mode!r} 与别名 parse_mode={parse_mode!r} 不一致，请只传 ocr_mode")
+        self.tier: Tier = validate_tier(tier)
+        self.effort: _Effort = effort_for_tier(self.tier)  # type: ignore[assignment]
+        # 入口就校验，不要把非法模式留到 backend 深处才报错。
+        self.ocr_mode: _ParseMode = validate_ocr_mode(parse_mode if parse_mode is not None else ocr_mode)
         self.image_analysis: bool = image_analysis
         self.vlm_config = (vlm_config if vlm_config is not None else get_config().model.vlm).model_copy(deep=True)
+
+    @property
+    def parse_mode(self) -> _ParseMode:
+        """旧名字只读别名；新代码用 :attr:`ocr_mode`。"""
+        return self.ocr_mode
 
     def parse(
         self,
@@ -126,7 +149,7 @@ class MinerUParser(DocumentParser):
         return doc_analyze(
             prepared.file_bytes,
             effort=self.effort,
-            parse_mode=self.parse_mode,
+            parse_mode=self.ocr_mode,
             image_analysis=self.image_analysis,
             page_index_map=prepared.retained_page_indices,
             file_suffix=prepared.file_suffix,
@@ -143,7 +166,7 @@ class MinerUParser(DocumentParser):
         return await aio_doc_analyze(
             prepared.file_bytes,
             effort=self.effort,
-            parse_mode=self.parse_mode,
+            parse_mode=self.ocr_mode,
             image_analysis=self.image_analysis,
             page_index_map=prepared.retained_page_indices,
             file_suffix=prepared.file_suffix,

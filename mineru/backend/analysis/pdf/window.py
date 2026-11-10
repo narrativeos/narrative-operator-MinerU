@@ -831,6 +831,10 @@ def process_pdf_windows(
 
         _emit_progress(progress_callback, 0, page_count, "inference")
         model_list = PdfModel().predict(document)
+        # fork 护栏：原生 txt 不加载 OCR 模型，混排文档里的整页扫描会一个字都不出，先点名。
+        from .text.raster_guard import warn_empty_raster_pages
+
+        warn_empty_raster_pages(model_list, where=f"pdf pages 1-{page_count}")
         # 纯文本不创建会话输入文件；视觉容器会在引擎补图前折叠为 image。
         needs_images = any(
             block.get("type") in MODEL_JSON_VISUAL_BLOCK_TYPES or block.get("type") == "image_block"

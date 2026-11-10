@@ -12,7 +12,7 @@ from ...parser import MinerUApiParser
 from ...parser import parse as local_parse
 from ...parser.api_client import _V1APIError
 from ...parser.page_range import normalize_page_range_input
-from ...types import Tier, validate_tier
+from ...types import OcrMode, Tier, validate_ocr_mode, validate_tier
 from ...utils.i18n import t
 from ..common import (
     build_remote_api_url,
@@ -56,7 +56,7 @@ def parse_cmd(
         exit_with_message(exc.code, str(exc), "pages")
     output_format = cast(Literal["markdown", "middle_json", "zip"], format)
     parse_tier = cast(Tier | None, tier)
-    parse_ocr_mode = cast(Literal["auto", "txt", "ocr"], ocr_mode)
+    parse_ocr_mode: OcrMode = validate_ocr_mode(ocr_mode)
     if not inputs:
         exit_with_message("invalid_request", t("At least one input path is required."), "inputs")
     api_url = build_remote_api_url(remote, remote_url)

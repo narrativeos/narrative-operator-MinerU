@@ -56,6 +56,7 @@ from ..tasks.http import build_task_router
 from ..tasks.journal import QueueFullError, TaskJournal, default_job_db_path
 from ..tasks.service import TaskRecord, TaskStore
 from ..types import (
+    OcrMode,
     SERVER_TIERS,
     TIERS,
     TIERS_BY_SERVER_TIER,
@@ -504,7 +505,7 @@ class CreateJobRequest(BaseModel):
     model_config = _PYDANTIC_CONFIG
     files: list[JobFileEntry] = Field(min_length=1, max_length=_MAX_FILES_PER_JOB_DEFAULT)
     tier: Tier | None = None
-    ocr_mode: Literal["auto", "txt", "ocr"] = Field(
+    ocr_mode: OcrMode = Field(
         default="auto", description="OCR mode for this parse job: auto-detect, native text, or forced OCR."
     )
     output_formats: list[str] = ["markdown"]
@@ -3013,7 +3014,7 @@ class _ExecutionRequest(BaseModel):
     sha256sum: str | None = None
     page_range: str | None = Field(default=None, description=PAGE_RANGE_DESCRIPTION, examples=["1-5,8,r3-r1", "all"])
     tier: Tier | None = None
-    ocr_mode: Literal["auto", "txt", "ocr"] = "auto"
+    ocr_mode: OcrMode = "auto"
     output_formats: list[TaskOutputFormat] = Field(default_factory=lambda: ["default"])
     # fork 扩展：翻译参数，只在内核执行阶段消费；连接参数仍取服务端配置。
     translate: TranslateRequest | None = None

@@ -20,7 +20,7 @@ from ...parser.api_client import ApiTaskStatus, MinerUApiParser, should_trust_en
 from ...parser.base import ParseResult
 from ...parser.page_range import normalize_page_range_input
 from ...parser.process_control import ManagedProcessControl
-from ...types import SERVER_STARTUP_TIERS, TIERS, ServerStartupTier, Tier
+from ...types import OcrMode, SERVER_STARTUP_TIERS, TIERS, ServerStartupTier, Tier
 from ...filetypes import is_flash_only_parse_extension
 from ...utils.stdio import utf8_subprocess_env
 from .status import (
@@ -186,7 +186,7 @@ class V1ArtifactClient:
         *,
         tier: str,
         page_range: str,
-        ocr_mode: Literal["auto", "txt", "ocr"] = "auto",
+        ocr_mode: OcrMode = "auto",
         status_callback: Callable[[str | ParseStatusUpdate], None] | None = None,
     ) -> ParseResult:
         """通过 V1 API 解析单个文件，并返回带图片素材的 `ParseResult`。"""
@@ -274,7 +274,7 @@ class GradioArtifactClient:
         *,
         tier: str,
         page_range: str,
-        ocr_mode: Literal["auto", "txt", "ocr"] = "auto",
+        ocr_mode: OcrMode = "auto",
         status_callback: Callable[[str | ParseStatusUpdate], None] | None = None,
     ) -> ParseResult:
         """文件类型与档位校验由唯一 V1 客户端完成，复用取消和产物流程。"""
