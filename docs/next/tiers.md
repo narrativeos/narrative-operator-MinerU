@@ -13,10 +13,12 @@
 基础包已经提供 ONNX 与 llama.cpp；Basic 不要求额外安装 Torch。
 非 PDF 原生格式使用 DocVortex，与 PDF 推理档位不是同一种实现；不承诺 Flash 对原生格式的质量总是最低。
 
-Flash 在 PDF 的 `auto` 下**按页选分支**：整页位图且没有文字层的页走 Flash OCR，其余页走原生解析
-（ADR-0042）；显式 `ocr_mode=txt|ocr` 仍整本字面执行。其他档位的 `txt`/`ocr` 是同一趟推理里的检测
-配置，不按页分支。每页实际跑了哪条分支记在 `middle_json` 的 `extensions.mineru_pdf_pages`，
-文档级 `extensions.mineru.parse_mode` 只记整本分类结果。
+PDF 的 `auto` **按页选分支**（ADR-0042）：整页位图且没有文字层的页走 OCR 分支，其余页保持原有分支。
+Flash 是两条代码路径之间的切换（原生解析 ↔ Flash OCR）；Basic / Standard / Advanced 是同一趟推理按窗口
+切换 `txt`/`ocr` 配置，不额外加载模型。显式 `ocr_mode=txt|ocr` 整本字面执行，不按页切换。每页实际跑了
+哪条分支记在 `middle_json` 的 `extensions.mineru_pdf_pages`，文档级 `extensions.mineru` 只记整本分类结果。
+注意 Standard / Advanced 的 `txt` 分支含逐行内联公式切片的 VLM 识别，比 `ocr` 贵数倍；按页分支因此不省
+时间，买的是还原度。
 
 Standard / Advanced 在 PDF 文本模式（`txt`，包括 `auto` 分类为文本的文档）中，
 使用 VLM 的 Text Recognition 识别最终表格外的行内公式切片。纯文本直接回填正文，

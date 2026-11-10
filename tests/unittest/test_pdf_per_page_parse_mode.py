@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+import inspect
+
 from typing import Any
 
 import pytest
@@ -39,6 +41,52 @@ class TestRuns:
 
     def test_empty_input_yields_no_runs(self) -> None:
         assert window._contiguous_runs([], 64) == []
+
+
+class TestWindowModeSplit:
+    """非 flash 档位的按页分支：同一批窗口按位图页切段，每段用自己的配置。"""
+
+    @staticmethod
+    def _windows(spans: list[tuple[int, int]]) -> list[window._ProcessingWindow]:
+        total = len(spans)
+        return [window._ProcessingWindow(index=i, total=total, start=a, end=b) for i, (a, b) in enumerate(spans)]
+
+    def test_empty_mask_keeps_the_plan_identical(self) -> None:
+        source = self._windows([(0, 63), (64, 100)])
+        split = window._split_windows_by_page_mode(source, [], default_mode="txt")
+        assert [(item.index, item.total, item.start, item.end, mode) for item, mode in split] == [
+            (0, 2, 0, 63, "txt"),
+            (1, 2, 64, 100, "txt"),
+        ]
+
+    def test_window_is_split_at_raster_boundaries(self) -> None:
+        split = window._split_windows_by_page_mode(self._windows([(0, 9)]), [3, 4, 7], default_mode="txt")
+        assert [(item.start, item.end, mode) for item, mode in split] == [
+            (0, 2, "txt"),
+            (3, 4, "ocr"),
+            (5, 6, "txt"),
+            (7, 7, "ocr"),
+            (8, 9, "txt"),
+        ]
+
+    def test_indices_outside_the_plan_are_ignored(self) -> None:
+        split = window._split_windows_by_page_mode(self._windows([(0, 3)]), [99], default_mode="txt")
+        assert [(item.start, item.end, mode) for item, mode in split] == [(0, 3, "txt")]
+
+    def test_default_ocr_mode_is_not_split(self) -> None:
+        """整本已经是 ocr 时不需要切段：位图页本来就是 ocr。"""
+        source = self._windows([(0, 9)])
+        assert [(item.start, item.end, mode) for item, mode in window._split_windows_by_page_mode(source, [1, 2], default_mode="ocr")] == [
+            (0, 9, "ocr")
+        ]
+
+    def test_both_window_paths_use_the_split(self) -> None:
+        """同步与异步必须一视同仁，否则 SDK 与 api-server 会在同一文档上给不同结果。"""
+        sync_source = inspect.getsource(window.process_pdf_windows)
+        async_source = inspect.getsource(window.aio_process_pdf_windows)
+        assert "_split_windows_by_page_mode" in sync_source and "_split_windows_by_page_mode" in async_source
+        assert "ocr_page_indices=state.ocr_page_indices" in inspect.getsource(pipeline.analyze_pdf)
+        assert "ocr_page_indices=state.ocr_page_indices" in inspect.getsource(pipeline.aio_analyze_pdf)
 
 
 class TestPlan:
@@ -144,16 +192,24 @@ class TestPrepare:
         monkeypatch.setattr(pipeline, "acquire_document", lambda *_a, **_k: loads.__setitem__("acquire", loads["acquire"] + 1))
         monkeypatch.setattr(pipeline, "release_document", lambda *_a, **_k: None)
 
-    def _prepare(self, facts: dict[str, dict[str, Any]], parse_mode: str) -> pipeline._PDFAnalysis:
+    def _prepare(self, facts: dict[str, dict[str, Any]], parse_mode: str, effort: str = "flash") -> pipeline._PDFAnalysis:
         document = _StubDocument(facts)
         monkeypatch = pytest.MonkeyPatch()
         monkeypatch.setattr(pipeline, "PDFDocument", lambda _bytes: document)
         state = pipeline._PDFAnalysis()
         try:
-            pipeline._prepare_analysis(state, b"%PDF", "flash", parse_mode, None)
+            pipeline._prepare_analysis(state, b"%PDF", effort, parse_mode, None)
         finally:
             monkeypatch.undo()
         return state
+
+    def test_non_flash_tiers_also_get_a_per_page_plan(self) -> None:
+        """medium 及以上也是按页定分支，模型本来就在跑，不额外加载。"""
+        loads = self.loads
+        state = self._prepare({"0": SCANNED_FACT, "1": VECTOR_FACT}, "auto", effort="medium")
+        assert state.flash_txt_mode is False
+        assert state.ocr_page_indices == (0,)
+        assert loads["hybrid"] == 1 and loads["acquire"] == 1
 
     def test_mixed_document_plans_a_per_page_split(self) -> None:
         loads = self.loads

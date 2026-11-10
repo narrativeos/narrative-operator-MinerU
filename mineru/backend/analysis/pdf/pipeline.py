@@ -73,25 +73,26 @@ def _prepare_analysis(
         acquire_document(state.hybrid_model.device)
         if effort in {"high", "xhigh"}:
             state.predictor, _backend = get_vlm_predictor(vlm_config)
-        return
 
-    # fork 扩展（ADR-0042）：flash 的 auto 按页选分支。classify() 是采样式的，混排文档可能被整本
-    # 判成 txt，而原生 txt 不加载 OCR 模型，扫描段会一个字都不出。实测按页选分支两头都不亏且比
-    # 整本强制 ocr 便宜（见 ADR-0042 的还原度表），所以这里逐页定分支而不是改整本默认值。
+    # fork 扩展（ADR-0042）：auto 的解析分支按页定，而不是整本定一次。classify() 是采样式的，
+    # 混排文档可能被整本判成 txt；flash 的原生 txt 不加载 OCR 模型，扫描段会一个字都不出；
+    # high/xhigh 的 txt 分支不仅读不了扫描页，还因为逐行公式切片识别贵得多（实测同一段页 30.9s vs
+    # 7.8s）。因此这里逐页定分支：整页位图且无文字层的页走 ocr，其余页保持原分支。
     from .page_facts import collect_page_facts, pages_needing_ocr
 
-    state.page_facts = collect_page_facts(state.document, parse_mode="txt") or None
+    state.page_facts = collect_page_facts(state.document, parse_mode=state.parse_mode) or None
     if not requested_auto or not state.page_facts:
         return
     ocr_pages = pages_needing_ocr(state.page_facts)
     if not ocr_pages:
         return
     state.ocr_page_indices = tuple(ocr_pages)
-    # 只有确实需要回退时才建本地模型上下文；det/rec 会话仍在首次推理时才真正加载。
-    from ....model.runtime.hybrid import HybridLocalModelContextSingleton
+    if state.flash_txt_mode:
+        # 只有确实需要回退时才建本地模型上下文；det/rec 会话仍在首次推理时才真正加载。
+        from ....model.runtime.hybrid import HybridLocalModelContextSingleton
 
-    state.hybrid_model = HybridLocalModelContextSingleton().get_model()
-    acquire_document(state.hybrid_model.device)
+        state.hybrid_model = HybridLocalModelContextSingleton().get_model()
+        acquire_document(state.hybrid_model.device)
 
 
 def _close_analysis(state: _PDFAnalysis) -> None:
@@ -165,6 +166,7 @@ async def aio_analyze_pdf(
                 image_analysis=image_analysis,
                 hybrid_model=state.hybrid_model,
                 vlm_predictor=state.predictor,
+                ocr_page_indices=state.ocr_page_indices,
                 progress_callback=progress_callback,
             )
             result = await run_sync(_build_pdf_analysis_result, state, model_list, effort, infer_started_at)

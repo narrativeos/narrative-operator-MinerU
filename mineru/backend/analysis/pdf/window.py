@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
@@ -77,6 +77,39 @@ class _ProcessingWindow:
     total: int
     start: int
     end: int
+
+
+def _split_windows_by_page_mode(
+    windows: Sequence[_ProcessingWindow],
+    ocr_page_indices: Sequence[int],
+    *,
+    default_mode: Literal["txt", "ocr"],
+) -> list[tuple[_ProcessingWindow, Literal["txt", "ocr"]]]:
+    """把处理窗口按「整页位图且无文字层」的页切成段，每段用自己该跑的解析分支。
+
+    空集合时逐窗口沿用原模式，处理计划与不分支时逐字一致；窗口边界不变，只在内部切。
+    对 medium/high/xhigh 这是同一趟推理的不同配置，不额外加载模型。
+    """
+    ocr_pages = set(ocr_page_indices)
+    if not ocr_pages or default_mode == "ocr":
+        return [(window, default_mode) for window in windows]
+
+    split: list[tuple[_ProcessingWindow, Literal["txt", "ocr"]]] = []
+    for window in windows:
+        start = window.start
+        mode: Literal["txt", "ocr"] = "ocr" if start in ocr_pages else default_mode
+        for index in range(start + 1, window.end + 2):
+            current: Literal["txt", "ocr"] | None = None
+            if index <= window.end:
+                current = "ocr" if index in ocr_pages else default_mode
+            if current == mode:
+                continue
+            split.append((_ProcessingWindow(index=0, total=0, start=start, end=index - 1), mode))
+            if current is None:
+                break
+            start, mode = index, current
+    total = len(split)
+    return [(replace(item, index=index, total=total), item_mode) for index, (item, item_mode) in enumerate(split)]
 
 
 def _contiguous_runs(indices: Sequence[int], window_size: int) -> list[tuple[int, int]]:
@@ -814,16 +847,19 @@ async def aio_process_pdf_windows(
     image_analysis: bool,
     hybrid_model: HybridLocalModelContext,
     vlm_predictor: VlmPredictor,
+    ocr_page_indices: Sequence[int] = (),
     progress_callback: PageProgressCallback | None = None,
 ) -> list[list[dict[str, Any]]]:
     """逐窗口原生异步推理；仅不同文档可交错推进，保留单文档内存上界。"""
     page_count = document.page_count
     window_size = _configured_window_size(default=64)
-    windows = _build_processing_windows(page_count, window_size)
+    windows = _split_windows_by_page_mode(
+        _build_processing_windows(page_count, window_size), ocr_page_indices, default_mode=parse_mode
+    )
     _log_processing_window_plan(page_count, window_size, len(windows))
     model_list = []
     render_session = get_document_render_session(document) if windows else None
-    for window in windows:
+    for window, window_mode in windows:
         state = None
         try:
             # 让资源在外层拥有：准备线程取消后仍需要关闭其成功返回的图片。
@@ -838,7 +874,7 @@ async def aio_process_pdf_windows(
                         window,
                         page_count=page_count,
                         effort=effort,
-                        parse_mode=parse_mode,
+                        parse_mode=window_mode,
                         hybrid_model=hybrid_model,
                     )
                 )
@@ -849,13 +885,13 @@ async def aio_process_pdf_windows(
             finally:
                 state = holder[0] if holder else None
             _emit_progress(progress_callback, window.start, page_count, "inference")
-            options = _inference_options(state, effort, parse_mode, image_analysis)
+            options = _inference_options(state, effort, window_mode, image_analysis)
             if effort == "high":
                 result = await vlm_predictor.aio_batch_extract_with_layout(**options)
             else:
                 result = await vlm_predictor.aio_batch_two_step_extract(**options)
             _emit_progress(progress_callback, window.start, page_count, "postprocess")
-            result = await run_sync(_prepare_window_result, state, result, effort=effort, parse_mode=parse_mode)
+            result = await run_sync(_prepare_window_result, state, result, effort=effort, parse_mode=window_mode)
             if state.inline_recognition is not None and state.inline_recognition.crops:
                 with stage_timer("pdf.inline_vlm"):
                     state.inline_outputs = await vlm_predictor.aio_batch_recognize_text(state.inline_recognition.images)
@@ -865,7 +901,7 @@ async def aio_process_pdf_windows(
                     state,
                     result,
                     effort=effort,
-                    parse_mode=parse_mode,
+                    parse_mode=window_mode,
                     hybrid_model=hybrid_model,
                 )
             )
@@ -940,10 +976,12 @@ def process_pdf_windows(
         return model_list
 
     configured_window_size = _configured_window_size(default=64)
-    windows = _build_processing_windows(page_count, configured_window_size)
+    windows = _split_windows_by_page_mode(
+        _build_processing_windows(page_count, configured_window_size), ocr_page_indices, default_mode=parse_mode
+    )
     _log_processing_window_plan(page_count, configured_window_size, len(windows))
 
-    for window in windows:
+    for window, window_mode in windows:
         try:
             model_list.extend(
                 _process_pdf_window(
@@ -952,7 +990,7 @@ def process_pdf_windows(
                     window,
                     page_count=page_count,
                     effort=effort,
-                    parse_mode=parse_mode,
+                    parse_mode=window_mode,
                     image_analysis=image_analysis,
                     hybrid_model=hybrid_model,
                     vlm_predictor=vlm_predictor,
