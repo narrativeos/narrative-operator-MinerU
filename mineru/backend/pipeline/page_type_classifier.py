@@ -9,6 +9,8 @@
 import re
 from typing import Dict, List, Optional, Set
 
+from loguru import logger
+
 from ...utils.page_type import BlockType, PageType
 
 
@@ -1147,14 +1149,21 @@ def remove_garbled_model_blocks(model_list: List[List[Dict]]) -> int:
     与 3.x 的 :func:`remove_garbled_blocks` 规则一致（:func:`_is_garbled_block_text`），
     但直接操作 raw model_list：原地修改，返回删除的 block 数。
     视觉类 block 无文本、公式/代码 block 含字母数字，均不会被误删。
+
+    删除是不可逆的，所以逐页留痕（debug）：扫描质量差时正文可能被整段识成符号，
+    只靠总数无法区分“清了几个装饰符号”与“删了正文”。
     """
     removed = 0
     for page_idx, page_blocks in enumerate(model_list):
         kept: List[Dict] = []
+        dropped: List[str] = []
         for block in page_blocks:
             if isinstance(block, dict) and _is_garbled_block_text(_extract_raw_block_text(block)):
                 removed += 1
+                dropped.append(_extract_raw_block_text(block).strip()[:40])
             else:
                 kept.append(block)
         model_list[page_idx] = kept
+        if dropped:
+            logger.debug(f"garbled block removed: page_idx={page_idx}, count={len(dropped)}, samples={dropped[:3]}")
     return removed
