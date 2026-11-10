@@ -37,6 +37,15 @@ Python 使用 `document.metadata.file_suffix` 和 `document.metadata.producer`�
 仅接受 `txt/ocr`，不存请求值或 `auto`，不重复存 `effort/mineru_version`。
 MinerU 校验已存在的自身扩展；DocVortex 不依赖产品枚举，完整保留其他应用扩展。
 
+其余键是宿主自己的记录，不进共享协议。`mineru_page_types` 记页型，`mineru_block_ids` 记块溯源，
+`mineru_pdf_pages` 记**页级 PDF 原始事实**（见 [ADR-0042](../decisions/0042-per-page-parse-mode.md)）：
+载荷为 `{"version": 1, "pages": {…}}`，`pages` 的键是输出页索引，每页含
+`width_pt` / `height_pt` / `rotation` / `text_layer_chars` / `image_coverage` / `raster_only` /
+`source_page_idx` / `parse_mode`。页级信息只住在这里——`PageInfo` 是严格模型，只有 `page_idx` 与
+`blocks`。`text_layer_chars` 为 0 且 `raster_only` 为真、而 `parse_mode` 是 `txt` 时，那一页就是
+「扫描页按文字层分支跑了」，不需要从输出量反推。校验在
+`mineru.backend.analysis.pdf.page_facts.validate_page_facts`，随 `validate_mineru_metadata` 一起跑。
+
 ## 序列化和素材
 
 DocumentResult 与 ParseResult 继续存在。MinerU 的 PDF ParseResult 序列化仍省略

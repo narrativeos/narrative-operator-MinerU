@@ -32,3 +32,5 @@ class AnalysisResult:
     block_id_map: dict[str, dict[str, str]] | None = None
     # fork 扩展：页面类型分类 {str(page_idx): {"page_type": ..., ...}}
     page_types: dict[str, dict[str, str]] | None = None
+    # fork 扩展：页级 PDF 原始事实 {str(page_idx): PageFacts 字段}
+    page_facts: dict[str, dict[str, Any]] | None = None

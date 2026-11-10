@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, JsonValue
 from docvortex.schema import DocumentProperties, FileSuffix, MiddleJson, ModelJson
 from docvortex.document.contracts import HtmlSourceContext
 
+from ..backend.analysis.pdf.page_facts import PAGE_FACTS_KEY, validate_page_facts
 from ..types import Tier
 
 
@@ -82,6 +83,8 @@ def validate_mineru_metadata(document: ModelJson | MiddleJson) -> None:
     """只校验已存在的 MinerU 扩展，原生及其他生产者文档可直接消费。"""
     if "mineru" in document.extensions:
         MinerUMetadata.model_validate(document.extensions["mineru"])
+    if PAGE_FACTS_KEY in document.extensions:
+        validate_page_facts(document.extensions[PAGE_FACTS_KEY])
 
 
 __all__ = [

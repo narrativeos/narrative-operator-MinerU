@@ -15,6 +15,7 @@ from ..types import FILE_SUFFIXES, FileSuffix, MiddleJson, ModelJson
 from ..utils.async_utils import run_sync
 from ..utils.logger import configure_global_log_level
 from ..version import __version__ as mineru_version
+from .analysis.pdf.page_facts import PAGE_FACTS_KEY
 from .analysis.contracts import AnalysisResult, AnalyzeEffort, OfficeSuffix, PageProgressCallback, ParseMode
 
 _SUPPORTED_ANALYZE_EFFORTS = {"flash", "medium", "high", "xhigh"}
@@ -207,6 +208,11 @@ def _build_model_json(
         extensions["mineru_block_ids"] = result.block_id_map
     if result.page_types:
         extensions["mineru_page_types"] = result.page_types
+    # fork 扩展：页级 PDF 原始事实；抽页解析时把 source_page_idx 换回原始页号。
+    if result.page_facts:
+        from .analysis.pdf.page_facts import build_page_facts_extension, remap_page_facts
+
+        extensions[PAGE_FACTS_KEY] = build_page_facts_extension(remap_page_facts(result.page_facts, page_index_map))
     return ModelJson(
         pages=result.model_list,
         page_index_map=page_index_map or [],

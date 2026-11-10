@@ -165,7 +165,11 @@ def _build_pdf_analysis_result(
     attach_layout_image_rotations(geometry, rotation_pages, None)
     for diagnostic in diagnostics:
         logger.warning("{}: {}", diagnostic.code, diagnostic.message)
-    return AnalysisResult(model_list, effort, state.parse_mode, elapsed, geometry)
+    # fork 扩展：趁文档还开着把页级原始事实取走（尺寸、文字层字符数、点阵图覆盖）。
+    from .page_facts import collect_page_facts
+
+    page_facts = collect_page_facts(state.document, parse_mode=state.parse_mode) or None
+    return AnalysisResult(model_list, effort, state.parse_mode, elapsed, geometry, page_facts=page_facts)
 
 
 __all__ = ["analyze_pdf", "aio_analyze_pdf"]

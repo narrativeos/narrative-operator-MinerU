@@ -50,8 +50,11 @@ Tasks/SDK 消费者和测试。不能因 HTTP 仍为 `/v1` 就假定不同 Miner
 「换高档位就能拿回扫描页」**。该字段在各通道都叫 `ocr_mode`（取值由 `mineru.types.OCR_MODES` 定义）：
 SDK 函数与 `MinerUParser`、`mineru-kit parse --ocr-mode`、Tasks/jobs 请求体、gradio 的「强制 OCR」复选框；
 **只有 doclib 没有**，它的执行路径永远走服务端 `auto`（原因与待定决定见 backlog D-21）。
-看到「某些页一个字都没有」：先查 `middle_json` 的 `extensions.mineru.parse_mode` 确认当时跑的是哪条，
-再看日志里有没有 `raster_guard` 的点名告警，然后才判断是设错模式还是识别质量问题。
+看到「某些页一个字都没有」：先查产物里的页级事实，不要从输出量反推。
+`extensions.mineru_pdf_pages.pages[页索引]` 同时给出这页在原始 PDF 里的样子和当时跑了哪条分支：
+`text_layer_chars: 0` + `raster_only: true` + `parse_mode: "txt"` 就是选错分支，不是识别质量问题；
+文档级 `extensions.mineru` 另记整本实际的 `tier` 与 `parse_mode`。按页选分支的定方案见
+[ADR-0042](decisions/0042-per-page-parse-mode.md)。
 
 ## 同一页的产出会随页范围变化
 
