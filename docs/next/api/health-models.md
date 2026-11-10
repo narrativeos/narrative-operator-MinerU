@@ -39,8 +39,12 @@ Router 合并健康 worker 的模型列表并按 ID 去重。多个版本 ID 表
 | 字段 | 类型 | 含义 |
 |---|---|---|
 | `id` | 四档枚举 | 该服务允许 PDF/图片请求使用的档位 |
-| `description` | string | 档位说明 |
+| `description` | string | 上游给的**短标签**，不是规格，也不含代价；选档看 [解析档位](../tiers.md)与[选档参考](../../zh/usage/tasks.md#tier-selection) |
 | `current_model` | string 或 null | 当前虚拟模型 ID；未知时可空 |
+
+实测选档参考（代价为单卡本机数据）与「不要拿换档位当丢字回退」的说明见
+[Tasks 使用文档](../../zh/usage/tasks.md#tier-selection)。另注意 `description` 把 flash 写成「text extraction」
+并不完整：`ocr_mode=auto` 下 flash 对整页位图页会逐页改走 Flash OCR（ADR-0042）。
 
 | Python API 启动配置 | 开放集合 |
 |---|---|

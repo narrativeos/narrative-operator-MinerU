@@ -62,6 +62,19 @@ ModelJson 仅用于内部解析与后处理，不属于 HTTP 或 SDK 结果。�
 省略 `tier` 或传入 JSON `null` 时，服务端从支持的档位中按 **standard → basic → flash → advanced** 选择第一个；仅服务只开放 advanced 时默认选择 advanced。
 仅开放 flash 的服务可以直接接收未指定 tier 的 PDF/图片；仅开放 advanced 时，未指定 tier 默认使用 `advanced`。
 
+选档参考（**代价为单卡本机实测**，不是常量）：
+
+| 档位 | 什么时候选 | 实测代价与产出 |
+|---|---|---|
+| `flash` | 文字为主、扫描/混排件、要吞吐 | 约 0.3–0.45s/页；真实语料（18 本 / 166 页）文字层召回**中位 ≥100%、最低 91.1%**；低分辨率扫描件上优于 VLM（1,841 vs 1,338 字） |
+| `basic` | 显存或依赖受限（不需 Torch） | 约 0.3s/页；混排件文字层召回 75%，**低于 flash**；除非要模型能力（表格/图注）否则不比 flash 值 |
+| `standard` | 公式、表格、复杂版式 | 约 1.1s/页；行内公式走 VLM 切片出 LaTeX；纯文字量反而更低（同一混排页文字层召回 49%） |
+| `advanced` | 难文档兜底 | 复用 Standard 模型并加大推理投入；**本仓库没有它的实测对比数据** |
+
+- **不要拿换档位当丢字的回退手段**：`ocr_mode=auto` 已逐页选分支（ADR-0042），丢字不靠换档修。
+- 怀疑个别页质差时：取 `middle_json` 的 `extensions.mineru_pdf_pages` 逐页算召回，只把这些页用
+  `page_range` 投给更高档位（Tasks 面取不到 `middle_json`，走 jobs 或 SDK）。
+
 请求包含 PDF/图片且显式提供 tier 时，服务支持该档位就原样使用；不支持则在创建阶段返回 `400 invalid_request`，`error.param="tier"`，整个请求不接单、不分配上传链接，也不自动升档或降档。
 空字符串和未知枚举始终是参数错误，包括纯原生文档请求。
 

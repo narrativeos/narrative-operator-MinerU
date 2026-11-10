@@ -52,6 +52,19 @@ This tightens acceptance of path-like names: custom clients must extract the bas
 ### Tier selection
 
 - For PDFs/images, an omitted or null tier selects the first supported value in **standard → basic → flash → advanced** order. Advanced is selected automatically only when it is the sole available tier.
+- Picking a tier by quality and cost (timings are **measured on one local GPU**, not constants):
+
+  | Tier | Choose it when | Measured |
+  |---|---|---|
+  | `flash` | text-heavy, scanned or mixed documents, throughput | ~0.3–0.45 s/page; text-layer recall median ≥100%, worst 91.1% over a 166-page real corpus; beats the VLM on low-resolution scans (1,841 vs 1,338 chars) |
+  | `basic` | limited VRAM or no Torch available | ~0.3 s/page; text-layer recall 75% on mixed pages, **below flash** — only worth it for the model capabilities (tables, captions) |
+  | `standard` | formulas, tables, complex layout | ~1.1 s/page; inline formulas become LaTeX via per-line VLM slicing; raw text recall is lower (49% of the layer on the same mixed page) |
+  | `advanced` | last resort on difficult documents | reuses the Standard models with more inference investment; **no measured comparison in this repository** |
+
+  Do not switch tiers as a fix for missing text: `ocr_mode=auto` already selects the branch per page
+  (ADR-0042). To rework specific pages, read `extensions.mineru_pdf_pages` from `middle_json` and re-submit
+  only those pages with `page_range` at a higher tier (the Tasks channel cannot request `middle_json`;
+  use jobs or the SDK).
 - An explicitly unsupported PDF/image tier rejects the entire creation request with `400 invalid_request`, `error.param="tier"`. No work is accepted and no tier substitution occurs.
 - Every normally available compatible service supports existing native document formats. Office, HTML, and other native documents always use Flash, regardless of `/v1/tiers` or a valid requested tier. Empty strings and unknown enum values are still invalid.
 - Mixed batches select tiers per file. On a Standard-capable service, a PDF + DOCX request without a tier uses Standard and Flash respectively. Selection is fixed at admission, not repeated during queuing or forwarding. Successful files report the actual value in `parse.tier`.
