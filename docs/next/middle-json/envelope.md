@@ -32,13 +32,14 @@ Python 使用 `document.metadata.file_suffix` 和 `document.metadata.producer`�
 `producer` 只表达真实生成来源。加载、渲染、保存不改写，Model 到 Middle 深拷贝
 来源和扩展。没有 MinerU 扩展的 DocVortex 文档可以直接在 MinerU 渲染。
 
-`extensions.mineru` 仅含实际 `tier` 和最终 `parse_mode`；
+`extensions.mineru` 含实际 `tier` 和**文档级**最终 `parse_mode`；
 `flash/medium/high/xhigh` 映射为 `flash/basic/standard/advanced`。
 仅接受 `txt/ocr`，不存请求值或 `auto`，不重复存 `effort/mineru_version`。
 MinerU 校验已存在的自身扩展；DocVortex 不依赖产品枚举，完整保留其他应用扩展。
 
 其余键是宿主自己的记录，不进共享协议。`mineru_page_types` 记页型，`mineru_block_ids` 记块溯源，
 `mineru_pdf_pages` 记**页级 PDF 原始事实**（见 [ADR-0042](../decisions/0042-per-page-parse-mode.md)）：
+flash + `auto` 触发按页回退时，文档级 `parse_mode` 是整本分类结果，每页实际跑的分支只看这一处：
 载荷为 `{"version": 1, "pages": {…}}`，`pages` 的键是输出页索引，每页含
 `width_pt` / `height_pt` / `rotation` / `text_layer_chars` / `image_coverage` / `raster_only` /
 `source_page_idx` / `parse_mode`。页级信息只住在这里——`PageInfo` 是严格模型，只有 `page_idx` 与

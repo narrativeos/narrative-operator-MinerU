@@ -37,6 +37,13 @@ Differences from upstream 4.1.7:
   not load OCR models, so scanned pages inside a mixed document can come out empty. Those pages are now
   named in a warning (documents that are entirely photos stay silent). Use `ocr_mode=ocr` when those pages
   should contain text.
+- **Parsing branches are chosen per page for mixed documents**: with `flash` and `ocr_mode=auto` the branch is no longer resolved once for the whole document. Pages
+  that are a full-page bitmap without a text layer go through OCR while the rest keep their text-layer
+  result, and OCR models load only when such a page exists. On the first 45 pages of a real mixed
+  yearbook this went from 10,995 characters with 41 empty pages to 25,836 characters with none,
+  without giving up anything on the born-digital pages. An explicit `ocr_mode=txt|ocr` is still
+  literal and never falls back; documents containing scans take longer than forcing `ocr` everywhere.
+  The branch actually used per page is recorded in `extensions.mineru_pdf_pages`.
 - **Artifacts carry per-page PDF facts**: `extensions.mineru_pdf_pages` in `middle_json` records, per page,
   the page size, rotation, native text-layer character count, raster coverage and the parsing branch actually
   used; with a page range, `source_page_idx` is the original page number. Why a page came out empty is now

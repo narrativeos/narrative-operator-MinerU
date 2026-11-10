@@ -41,26 +41,31 @@ Tasks/SDK 消费者和测试。不能因 HTTP 仍为 `/v1` 就假定不同 Miner
 渲染入口现在对这类页面记一条事实（`mineru/backend/analysis/pdf/images.py`
 `log_page_geometry_resolution_bound`），只报页面尺度、缩放来源与字高估算，不断言正文丢失。
 
-## 混排文档的 OCR 模式是整本一次定的
+## 混排文档：默认已按页选分支，显式模式仍然字面执行
 
-`ocr_mode="auto"` 只对输入分类一次。前半是扫描、后半是 born-digital 的文档会被判成 txt，
-而 flash 的 txt 不加载 OCR 模型（ADR-0041），扫描段就整段输出为空；强制 `ocr` 又会让 born-digital
-页只捞回一半。实测《山东年鉴2019》：前 45 页用 `auto` 时扫描段 0 字、矢量段 9,284 字；
-用 `ocr` 时扫描段 14,667 字、矢量段 5,562 字；basic+`auto` 的扫描段只有 1,108 字——**不要默认
-「换高档位就能拿回扫描页」**。该字段在各通道都叫 `ocr_mode`（取值由 `mineru.types.OCR_MODES` 定义）：
-SDK 函数与 `MinerUParser`、`mineru-kit parse --ocr-mode`、Tasks/jobs 请求体、gradio 的「强制 OCR」复选框；
-**只有 doclib 没有**，它的执行路径永远走服务端 `auto`（原因与待定决定见 backlog D-21）。
-看到「某些页一个字都没有」：先查产物里的页级事实，不要从输出量反推。
-`extensions.mineru_pdf_pages.pages[页索引]` 同时给出这页在原始 PDF 里的样子和当时跑了哪条分支：
-`text_layer_chars: 0` + `raster_only: true` + `parse_mode: "txt"` 就是选错分支，不是识别质量问题；
-文档级 `extensions.mineru` 另记整本实际的 `tier` 与 `parse_mode`。按页选分支的定方案见
-[ADR-0042](decisions/0042-per-page-parse-mode.md)。
+`ocr_mode="auto"` 过去对整本分类一次，前半扫描后半 born-digital 的文档会被整本判成 txt，而 flash 的
+txt 分支不加载 OCR 模型（ADR-0041），扫描段就一个字都不出。现在 flash + `auto` 按页定分支（ADR-0042）：
+整页位图且无文字层的页走 OCR，其余页保留文字层结果。实测《山东年鉴2019》前 45 页从 10,995 字/41 空页
+变成 25,836 字/0 空页；矢量段仍是 10,995，没有为扫描页牺牲别的页。
 
-## 同一页的产出会随页范围变化
+仍然成立的三条：
 
-同一份文档、`tier=flash`、`ocr_mode=auto`，第 42 页在 `42-42`、`1-45`、`1-70` 三种页范围下分别得到
-2,933 / 1,441 / 3,271 字。原因是窗口级分类与模型加载按窗决定，这一页跟谁同窗会改变它走哪条分支。
-**不要用单次结果当回归基准**，先把页范围固定写进用例；未解释的部分在 backlog D-22。
+- **显式 `ocr_mode=txt` 字面执行，不回退**（同一文档实测 10,995 字/41 空页）。要用默认的智能就留 `auto`。
+- **别的 tier 没有按页分支**：它们的 `txt`/`ocr` 是同一趟推理里的检测配置。`basic:auto` 在混排文档上实测
+  只有 9,917 字，比 flash 的 `auto` 还低——**不要拿换档位当回退手段**。
+- **代价**：含扫描页的文档在 flash + `auto` 下比整本强制 `ocr` 慢（实测 20.1s vs 13.2s，45 页）。
+
+判断某页为什么是这个结果，读产物别猜：`extensions.mineru_pdf_pages.pages[输出页索引]` 给出这一页在
+原始 PDF 里的样子（`text_layer_chars`、`image_coverage`、`raster_only`、`source_page_idx`）和**当时实际跑的
+分支** `parse_mode`；文档级 `extensions.mineru` 记的是整本分类结果，混排跑法下它不等于每页的分支。
+通道侧参数名统一叫 `ocr_mode`，词表在 `mineru.types.OCR_MODES`；**只有 doclib 还没有这个参数**，
+它永远按服务端 `auto` 执行（原因与待定决定见 backlog D-21）。
+
+## 页范围会改变分支吗（已收口）
+
+过去同一页在不同页范围下产出差异很大（p42：2,933 / 1,441 / 3,271），因为分支由采样式的整本分类决定，
+换页范围等于换采样集。按页选分支后同一页在四种页范围下都是 2,677–2,679 且分支稳定。做回归基线时仍要
+**把页范围写死在用例里**：残留有窗口合并边界的 ±2 字差异，别把它当回归。
 
 ## 代码约定
 
