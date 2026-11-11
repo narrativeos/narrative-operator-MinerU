@@ -8,6 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+from mineru.model.runtime import device_state
 import pytest
 import yaml
 from pydantic import ValidationError
@@ -21,8 +22,13 @@ from mineru.model.runtime.webgpu import WebGPUDevice
 settings = importlib.import_module("mineru.config")
 
 
-def adapter(*, index: int = 0, uma: bool | None = True, vendor: int = 0x8086, rank: int = 0) -> GpuAdapter:
-    return with_gpu_classification(GpuAdapter(index, f"luid-{index}", "test GPU", vendor, 1, rank), classify_d3d12_gpu(uma))
+def adapter(
+    *, index: int = 0, uma: bool | None = True, vendor: int = 0x8086, rank: int = 0, memory: int | None = 8 * 1024**3
+) -> GpuAdapter:
+    """提供可配置容量的原生适配器，默认独显满足自动门槛。"""
+    return with_gpu_classification(
+        GpuAdapter(index, f"luid-{index}", "test GPU", vendor, 1, rank, dedicated_memory_bytes=memory), classify_d3d12_gpu(uma)
+    )
 
 
 @pytest.fixture
@@ -33,7 +39,8 @@ def config_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(settings, "get_config_source", lambda key: "file")
     monkeypatch.setattr(settings.get_config().model, "onnx_device", "auto")
     monkeypatch.setattr(policy, "sys", SimpleNamespace(platform="win32"))
-    monkeypatch.setattr(policy, "_selections", {})
+    monkeypatch.setattr(device_state, "_states", {})
+    monkeypatch.setattr(settings.get_config().model, "small_backend", "onnx")
     monkeypatch.setattr(policy, "ONNX_GPU_TIME_RATIO_THRESHOLDS", {"dml": 0.75, "webgpu": 0.8})
     monkeypatch.setattr(policy, "discover_gpus", lambda **_: (adapter(),))
     import onnxruntime
@@ -89,7 +96,7 @@ def test_gpu_mode_requests_fast_probe(config_file: Path, monkeypatch: pytest.Mon
     monkeypatch.setattr(settings.get_config().model, "onnx_device", "gpu")
     discover = Mock(return_value=(adapter(uma=None),))
     monkeypatch.setattr(policy, "discover_gpus", discover)
-    assert policy.resolve_onnx_device().device == "gpu"
+    assert device_state.resolve_runtime_device().selection.device == "gpu"
     discover.assert_called_once_with(classify=False)
 
 
@@ -108,7 +115,7 @@ def test_cpu_never_discovers_or_benchmarks(config_file: Path, monkeypatch: pytes
     monkeypatch.setattr(settings.get_config().model, "onnx_device", "cpu")
     discover = Mock(side_effect=AssertionError("discovery"))
     monkeypatch.setattr(policy, "discover_gpus", discover)
-    assert policy.resolve_onnx_device().device == "cpu"
+    assert device_state.resolve_runtime_device().selection.device == "cpu"
     discover.assert_not_called()
 
 
@@ -118,12 +125,12 @@ def test_calibration_saved_once(config_file: Path, monkeypatch: pytest.MonkeyPat
 
     measure = Mock(return_value={"decision_valid": True, "cpu_elapsed": 2.0, "gpu_elapsed": gpu_time})
     monkeypatch.setattr(onnx_calibration, "run_calibration", measure)
-    assert policy.resolve_onnx_device().device == expected
-    assert policy.resolve_onnx_device().device == expected
+    assert device_state.resolve_runtime_device().selection.device == expected
+    assert device_state.resolve_runtime_device().selection.device == expected
     assert measure.call_count == 1
     assert yaml.safe_load(config_file.read_text())["model"] == {"onnx_device": expected, "source": "local"}
-    policy._selections.clear()  # A new process reads the persisted choice instead of benchmarking again.
-    assert policy.resolve_onnx_device().device == expected
+    device_state._states.clear()  # A new process reads the persisted choice instead of benchmarking again.
+    assert device_state.resolve_runtime_device().selection.device == expected
     assert measure.call_count == 1
 
 
@@ -140,14 +147,14 @@ def test_offline_calibration_never_downloads_or_poison_online_cache(config_file:
     assert policy.resolve_onnx_device(allow_download=False).device == "cpu"
     loader.assert_called_once_with(source="local")
     assert yaml.safe_load(config_file.read_text())["model"]["onnx_device"] == "auto"
-    assert policy.resolve_onnx_device().device == "gpu"
+    assert device_state.resolve_runtime_device().selection.device == "gpu"
 
 
 def test_discrete_skips_calibration_and_persists_only_after_session(config_file: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from mineru.model.runtime import onnx_calibration
 
     monkeypatch.setattr(policy, "discover_gpus", lambda **_: (adapter(uma=False),))
-    result = policy.resolve_onnx_device()
+    result = device_state.resolve_runtime_device().selection
     assert result.device == "gpu"
     onnx_calibration.run_calibration.assert_not_called()
     assert yaml.safe_load(config_file.read_text())["model"]["onnx_device"] == "auto"
@@ -161,15 +168,15 @@ def test_failures_do_not_save_or_retry(config_file: Path, monkeypatch: pytest.Mo
 
     measure = Mock(side_effect=failure)
     monkeypatch.setattr(onnx_calibration, "run_calibration", measure)
-    assert policy.resolve_onnx_device().device == "cpu"
-    assert policy.resolve_onnx_device().device == "cpu"
+    assert device_state.resolve_runtime_device().selection.device == "cpu"
+    assert device_state.resolve_runtime_device().selection.device == "cpu"
     assert measure.call_count == 1
     assert yaml.safe_load(config_file.read_text())["model"]["onnx_device"] == "auto"
 
 
 def test_environment_choice_is_not_saved(config_file: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "get_config_source", lambda key: "env")
-    assert policy.resolve_onnx_device().device == "gpu"
+    assert device_state.resolve_runtime_device().selection.device == "gpu"
     assert yaml.safe_load(config_file.read_text())["model"]["onnx_device"] == "auto"
 
 
@@ -177,12 +184,12 @@ def test_user_edit_wins_compare_and_swap(config_file: Path) -> None:
     config_file.write_text("model:\n  onnx_device: cpu\n  source: local\n", encoding="utf-8")
     assert not settings.update_config_file({"model": {"onnx_device": "gpu"}}, only_if_onnx_auto=True)
     assert yaml.safe_load(config_file.read_text())["model"]["onnx_device"] == "cpu"
-    assert policy.resolve_onnx_device().device == "cpu"
+    assert device_state.resolve_runtime_device().selection.device == "cpu"
 
 
 def test_unwritable_config_keeps_process_choice(config_file: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "update_config_file", Mock(side_effect=PermissionError("read only")))
-    assert policy.resolve_onnx_device().device == "gpu"
+    assert device_state.resolve_runtime_device().selection.device == "gpu"
     assert yaml.safe_load(config_file.read_text())["model"]["onnx_device"] == "auto"
 
 
@@ -200,7 +207,7 @@ def test_discovery_and_unavailable_states(config_file: Path, monkeypatch: pytest
         monkeypatch.setitem(policy.ONNX_GPU_TIME_RATIO_THRESHOLDS, "dml", None)
     else:
         monkeypatch.setattr(policy, "sys", SimpleNamespace(platform="darwin"))
-    assert policy.resolve_onnx_device().device == "cpu"
+    assert device_state.resolve_runtime_device().selection.device == "cpu"
     assert yaml.safe_load(config_file.read_text())["model"]["onnx_device"] == ("cpu" if mode == "no_gpu" else "auto")
 
 
@@ -208,7 +215,7 @@ def test_manual_gpu_retained_without_gpu(config_file: Path, monkeypatch: pytest.
     monkeypatch.setattr(settings.get_config().model, "onnx_device", "gpu")
     config_file.write_text("model:\n  onnx_device: gpu\n", encoding="utf-8")
     monkeypatch.setattr(policy, "discover_gpus", lambda **_: ())
-    assert policy.resolve_onnx_device().device == "cpu"
+    assert device_state.resolve_runtime_device().selection.device == "cpu"
     assert yaml.safe_load(config_file.read_text())["model"]["onnx_device"] == "gpu"
 
 
@@ -223,7 +230,7 @@ def test_waiting_process_rechecks_choice_after_lock(config_file: Path, monkeypat
             pass
 
     monkeypatch.setattr(policy, "FileLock", lambda *args, **kwargs: OtherProcessSaved())
-    assert policy.resolve_onnx_device().device == "cpu"
+    assert device_state.resolve_runtime_device().selection.device == "cpu"
     onnx_calibration.run_calibration.assert_not_called()
 
 
@@ -232,7 +239,7 @@ def test_concurrent_model_initializers_share_one_decision(config_file: Path) -> 
     from mineru.model.runtime import onnx_calibration
 
     with ThreadPoolExecutor(max_workers=4) as pool:
-        choices = list(pool.map(lambda _: policy.resolve_onnx_device(), range(8)))
+        choices = list(pool.map(lambda _: device_state.resolve_runtime_device().selection, range(8)))
     assert all(choice is choices[0] for choice in choices)
     assert onnx_calibration.run_calibration.call_count == 1
 
@@ -240,10 +247,10 @@ def test_concurrent_model_initializers_share_one_decision(config_file: Path) -> 
 def test_manual_reset_to_auto_recalibrates(config_file: Path) -> None:
     from mineru.model.runtime import onnx_calibration
 
-    policy.resolve_onnx_device()
+    device_state.resolve_runtime_device().selection
     settings.update_config_file({"model": {"onnx_device": "auto"}})
-    policy._selections.clear()  # New process after the explicit reset.
-    policy.resolve_onnx_device()
+    device_state._states.clear()  # New process after the explicit reset.
+    device_state.resolve_runtime_device().selection
     assert onnx_calibration.run_calibration.call_count == 2
 
 
@@ -308,7 +315,11 @@ def linux_config(config_file: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(
         vulkan,
         "enumerate_vulkan_devices",
-        lambda: (with_gpu_classification(vulkan.VulkanDevice(0x1002, 1, "integrated"), classify_vulkan_gpu(1)),),
+        lambda **_: (
+            with_gpu_classification(
+                vulkan.VulkanDevice(0x1002, 1, "integrated", dedicated_memory_bytes=8 * 1024**3), classify_vulkan_gpu(1)
+            ),
+        ),
     )
     monkeypatch.setattr(policy, "discover_webgpu_devices", Mock(return_value=(WebGPUDevice(0x1002, 1),)))
     return config_file
@@ -326,9 +337,9 @@ def test_linux_calibration_uses_vulkan_type_instead_of_ep_metadata(
     monkeypatch.setattr(policy, "discover_webgpu_devices", Mock(return_value=(descriptor,)))
     measure = Mock(return_value={"decision_valid": True, "cpu_elapsed": 2.0, "gpu_elapsed": gpu_time})
     monkeypatch.setattr(onnx_calibration, "run_calibration", measure)
-    selection = policy.resolve_onnx_device()
+    selection = device_state.resolve_runtime_device().selection
     assert selection.device == expected and selection.backend == "webgpu"
-    assert policy.resolve_onnx_device() is selection
+    assert device_state.resolve_runtime_device().selection is selection
     measure.assert_called_once_with(
         "rec.onnx",
         with_gpu_classification(descriptor, classify_vulkan_gpu(1)),
@@ -353,7 +364,11 @@ def test_linux_discrete_skips_calibration_and_saves_after_actual_session(
     monkeypatch.setattr(
         vulkan,
         "enumerate_vulkan_devices",
-        lambda: (with_gpu_classification(vulkan.VulkanDevice(*identity, "GPU"), classify_vulkan_gpu(2)),),
+        lambda **_: (
+            with_gpu_classification(
+                vulkan.VulkanDevice(*identity, "GPU", dedicated_memory_bytes=8 * 1024**3), classify_vulkan_gpu(2)
+            ),
+        ),
     )
     monkeypatch.setattr(settings, "get_config_source", lambda key: source)
     monkeypatch.setitem(policy.ONNX_GPU_TIME_RATIO_THRESHOLDS, "webgpu", None)
@@ -378,8 +393,8 @@ def test_linux_discrete_skips_calibration_and_saves_after_actual_session(
         "gpu" if source == "file" else "auto"
     )
     assert not Path(f"{linux_config}.onnx-calibration.json").exists()
-    policy._selections.clear()
-    assert policy.resolve_onnx_device().reason == ("configured_gpu" if source == "file" else "discrete_gpu")
+    device_state._states.clear()
+    assert device_state.resolve_runtime_device().selection.reason == ("configured_gpu" if source == "file" else "discrete_gpu")
     download.assert_not_called()
     onnx_calibration.run_calibration.assert_not_called()
 
@@ -392,13 +407,17 @@ def test_linux_discrete_session_failure_preserves_auto(
     from mineru.model.runtime import onnx, onnx_calibration, vulkan
 
     descriptor = WebGPUDevice(0x10DE, 0x2489)
-    integrated = with_gpu_classification(vulkan.VulkanDevice(0x1002, 1, "integrated"), classify_vulkan_gpu(1))
-    discrete = with_gpu_classification(vulkan.VulkanDevice(0x10DE, 0x2489, "discrete"), classify_vulkan_gpu(2))
+    integrated = with_gpu_classification(
+        vulkan.VulkanDevice(0x1002, 1, "integrated", dedicated_memory_bytes=8 * 1024**3), classify_vulkan_gpu(1)
+    )
+    discrete = with_gpu_classification(
+        vulkan.VulkanDevice(0x10DE, 0x2489, "discrete", dedicated_memory_bytes=8 * 1024**3), classify_vulkan_gpu(2)
+    )
     monkeypatch.setattr(policy, "discover_webgpu_devices", lambda: (descriptor,))
     monkeypatch.setattr(
-        vulkan, "enumerate_vulkan_devices", lambda: (integrated, discrete) if failure == "binding" else (discrete,)
+        vulkan, "enumerate_vulkan_devices", lambda **_: (integrated, discrete) if failure == "binding" else (discrete,)
     )
-    selected = policy.resolve_onnx_device()
+    selected = device_state.resolve_runtime_device().selection
     assert selected.reason == "discrete_gpu"
     cpu = SimpleNamespace(get_providers=lambda: ["CPUExecutionProvider"])
     factory = Mock(side_effect=[RuntimeError("GPU failed"), cpu] if failure == "initialization" else None, return_value=cpu)
@@ -410,14 +429,15 @@ def test_linux_discrete_session_failure_preserves_auto(
     onnx_calibration.run_calibration.assert_not_called()
 
 
-@pytest.mark.parametrize("state", ["unavailable", "duplicate", "virtual"])
+@pytest.mark.parametrize("state", ["virtual"])
 def test_linux_unconfirmed_discrete_still_calibrates(linux_config: Path, monkeypatch: pytest.MonkeyPatch, state: str) -> None:
-    """类型未知、同型号多卡及虚拟 GPU 均不能获得独显免校准资格。"""
+    """虚拟 GPU 不因 EP 元数据声称独显而获得免校准资格。"""
     from mineru.model.runtime import onnx_calibration, vulkan
 
     descriptor = WebGPUDevice(0x10DE, 0x2489, (("type", "discrete"),))
     physical = with_gpu_classification(
-        vulkan.VulkanDevice(0x10DE, 0x2489, "GPU"), classify_vulkan_gpu(3 if state == "virtual" else 2)
+        vulkan.VulkanDevice(0x10DE, 0x2489, "GPU", dedicated_memory_bytes=8 * 1024**3),
+        classify_vulkan_gpu(3 if state == "virtual" else 2),
     )
     monkeypatch.setattr(policy, "discover_webgpu_devices", lambda: (descriptor,))
     monkeypatch.setattr(
@@ -428,7 +448,7 @@ def test_linux_unconfirmed_discrete_still_calibrates(linux_config: Path, monkeyp
             return_value=(physical, physical) if state == "duplicate" else (physical,),
         ),
     )
-    assert policy.resolve_onnx_device().reason == "rec_calibration"
+    assert device_state.resolve_runtime_device().selection.reason == "rec_calibration"
     onnx_calibration.run_calibration.assert_called_once()
 
 
@@ -438,7 +458,7 @@ def test_linux_hidden_discrete_does_not_exempt_visible_integrated(linux_config: 
 
     integrated = WebGPUDevice(0x1002, 1)
     monkeypatch.setattr(policy, "discover_webgpu_devices", lambda: (WebGPUDevice(0x10DE, 0x2489), integrated))
-    selected = policy.resolve_onnx_device()
+    selected = device_state.resolve_runtime_device().selection
     assert selected.reason == "rec_calibration" and selected.adapter == with_gpu_classification(
         integrated, classify_vulkan_gpu(1)
     )
@@ -450,7 +470,7 @@ def test_linux_explicit_modes_do_not_calibrate(linux_config: Path, monkeypatch: 
     from mineru.model.runtime import onnx_calibration
 
     monkeypatch.setattr(settings.get_config().model, "onnx_device", requested)
-    assert policy.resolve_onnx_device().device == requested
+    assert device_state.resolve_runtime_device().selection.device == requested
     onnx_calibration.run_calibration.assert_not_called()
     assert policy.discover_webgpu_devices.call_count == (0 if requested == "cpu" else 1)
 
@@ -467,14 +487,14 @@ def test_linux_failures_preserve_auto_and_do_not_retry(
     else:
         monkeypatch.setattr(onnx_calibration, "run_calibration", failing)
     for _ in range(2):
-        assert policy.resolve_onnx_device().device == "cpu"
+        assert device_state.resolve_runtime_device().selection.device == "cpu"
     assert failing.call_count == 1
     assert yaml.safe_load(linux_config.read_text())["model"]["onnx_device"] == "auto"
 
 
 def test_linux_environment_override_never_persists(linux_config: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "get_config_source", lambda key: "env")
-    assert policy.resolve_onnx_device().device == "gpu"
+    assert device_state.resolve_runtime_device().selection.device == "gpu"
     assert yaml.safe_load(linux_config.read_text())["model"]["onnx_device"] == "auto"
 
 
@@ -486,7 +506,7 @@ def test_linux_unavailable_state_preserves_auto(linux_config: Path, monkeypatch:
         monkeypatch.setattr(policy, "discover_webgpu_devices", Mock(return_value=()))
     else:
         monkeypatch.setitem(policy.ONNX_GPU_TIME_RATIO_THRESHOLDS, "webgpu", None)
-    assert policy.resolve_onnx_device().device == "cpu"
+    assert device_state.resolve_runtime_device().selection.device == "cpu"
     onnx_calibration.run_calibration.assert_not_called()
     assert yaml.safe_load(linux_config.read_text())["model"]["onnx_device"] == "auto"
 
@@ -500,7 +520,7 @@ def test_linux_waiting_process_rechecks_saved_choice(linux_config: Path, monkeyp
             pass
 
     monkeypatch.setattr(policy, "FileLock", lambda *args, **kwargs: OtherProcessSaved())
-    assert policy.resolve_onnx_device().device == "cpu"
+    assert device_state.resolve_runtime_device().selection.device == "cpu"
     policy.discover_webgpu_devices.assert_not_called()
 
 
@@ -513,22 +533,28 @@ def test_unstable_calibration_keeps_auto(config_file: Path, monkeypatch: pytest.
     monkeypatch.setattr(
         vulkan,
         "enumerate_vulkan_devices",
-        lambda: (with_gpu_classification(vulkan.VulkanDevice(0x8086, 0x7D51, "integrated"), classify_vulkan_gpu(1)),),
+        lambda **_: (
+            with_gpu_classification(
+                vulkan.VulkanDevice(0x8086, 0x7D51, "integrated", dedicated_memory_bytes=8 * 1024**3), classify_vulkan_gpu(1)
+            ),
+        ),
     )
     monkeypatch.setattr(policy, "discover_webgpu_devices", lambda: (WebGPUDevice(0x8086, 0x7D51),))
     measure = Mock(return_value={"decision_valid": False, "cpu_elapsed": 2.0, "gpu_elapsed": 1.0})
     monkeypatch.setattr(onnx_calibration, "run_calibration", measure)
-    selected = policy.resolve_onnx_device()
+    selected = device_state.resolve_runtime_device().selection
     assert selected.device == "cpu" and selected.reason == "calibration_unstable"
     assert yaml.safe_load(config_file.read_text())["model"]["onnx_device"] == "auto"
-    assert policy.resolve_onnx_device() == selected
+    assert device_state.resolve_runtime_device().selection == selected
     measure.assert_called_once()
 
 
 @pytest.mark.parametrize("binding", [None, (0x8086, 1), (0x8086, 2)])
 def test_readonly_discrete_policy_requires_matching_webgpu_binding(binding: tuple[int, int] | None) -> None:
     """只读诊断与运行时共享独显判断，缺少或错误物理绑定时仍需要校准。"""
-    descriptor = with_gpu_classification(WebGPUDevice(0x8086, 1, vulkan_device=binding), classify_vulkan_gpu(2))
+    descriptor = with_gpu_classification(
+        WebGPUDevice(0x8086, 1, vulkan_device=binding, dedicated_memory_bytes=8 * 1024**3), classify_vulkan_gpu(2)
+    )
     selection = policy.inspect_onnx_candidate("auto", backend="webgpu", adapter=descriptor, has_devices=True)
     assert selection.reason == ("discrete_gpu" if binding == (0x8086, 1) else "calibration_required")
     assert selection.device == ("gpu" if binding == (0x8086, 1) else "cpu")
@@ -547,3 +573,174 @@ def test_readonly_policy_explains_missing_candidate(backend: str | None, has_dev
     """平台不支持、无设备和有库存但无合格候选保持不同原因。"""
     selection = policy.inspect_onnx_candidate("auto", backend=backend, has_devices=has_devices)
     assert selection.device == "cpu" and selection.reason == reason
+
+
+@pytest.mark.parametrize("platform", ["win32", "linux"])
+@pytest.mark.parametrize("vendor", [0x10DE, 0x1002, 0x8086])
+@pytest.mark.parametrize(
+    "memory",
+    [
+        None,
+        0,
+        -1,
+        2 * 1024**3,
+        4 * 1024**3,
+        11 * 1024**3 // 2 - 1,
+        11 * 1024**3 // 2,
+        6 * 1024**3 - 1,
+        6 * 1024**3,
+        8 * 1024**3,
+    ],
+)
+def test_auto_discrete_memory_gate_skips_all_calibration(
+    config_file: Path, monkeypatch: pytest.MonkeyPatch, platform: str, vendor: int, memory: int | None
+) -> None:
+    """三家独显统一按整数 GB 四舍五入；不足或未知时直接 CPU，不下载或校准。"""
+    from mineru.model import registry
+    from mineru.model.runtime import onnx_calibration, vulkan, webgpu
+
+    monkeypatch.setattr(policy, "sys", SimpleNamespace(platform=platform))
+    monkeypatch.setattr(webgpu, "sys", SimpleNamespace(platform=platform))
+    chip = 0x56A0 if vendor == 0x8086 else 1
+    integrated = adapter(index=0, uma=True, memory=128 * 1024**3)
+    discrete = adapter(index=1, uma=False, vendor=vendor, memory=memory)
+    monkeypatch.setattr(policy, "discover_gpus", Mock(return_value=(integrated, discrete)))
+    monkeypatch.setattr(policy, "discover_webgpu_devices", Mock(return_value=(WebGPUDevice(vendor, chip),)))
+    inventory = Mock(
+        return_value=(
+            vulkan.VulkanDevice(0x1002, 2, "integrated", kind="integrated", dedicated_memory_bytes=128 * 1024**3),
+            vulkan.VulkanDevice(vendor, chip, "discrete", kind="discrete", dedicated_memory_bytes=memory),
+        )
+    )
+    monkeypatch.setattr(vulkan, "enumerate_vulkan_devices", inventory)
+    forbidden = Mock(side_effect=AssertionError("独显选型不应准备或执行 OCR 校准"))
+    monkeypatch.setattr(registry, "MINERU_4_MODELS_ONNX", SimpleNamespace(ocr_rec=SimpleNamespace(ensure=forbidden)))
+    monkeypatch.setattr(onnx_calibration, "run_calibration", forbidden)
+    monkeypatch.setenv("MINERU_VIRTUAL_VRAM_SIZE", "128")
+    selected = device_state.resolve_runtime_device().selection
+    expected = "gpu" if memory is not None and memory >= 11 * 1024**3 // 2 else "cpu"
+    assert selected.device == expected
+    if expected == "cpu":
+        assert selected.reason == (
+            "discrete_gpu_memory_unavailable" if memory is None or memory <= 0 else "discrete_gpu_memory_insufficient"
+        )
+    assert device_state.resolve_runtime_device().selection is selected
+    assert yaml.safe_load(config_file.read_text())["model"]["onnx_device"] == "auto"
+    forbidden.assert_not_called()
+    if platform == "linux":
+        inventory.assert_called_once_with(include_memory=True)
+
+
+@pytest.mark.parametrize("platform", ["win32", "linux"])
+@pytest.mark.parametrize("requested", ["cpu", "gpu"])
+@pytest.mark.parametrize("memory", [None, 0, 2 * 1024**3])
+def test_configured_device_bypasses_new_memory_gate(
+    config_file: Path, monkeypatch: pytest.MonkeyPatch, platform: str, requested: str, memory: int | None
+) -> None:
+    """显式及历史保存的 CPU/GPU 偏好不增加显存门槛，Linux 不额外读取容量。"""
+    from mineru.model.runtime import onnx_calibration, vulkan, webgpu
+
+    config_file.write_text(f"model:\n  onnx_device: {requested}\n", encoding="utf-8")
+    monkeypatch.setattr(settings.get_config().model, "onnx_device", requested)
+    monkeypatch.setattr(policy, "sys", SimpleNamespace(platform=platform))
+    monkeypatch.setattr(webgpu, "sys", SimpleNamespace(platform=platform))
+    discover = Mock(return_value=(adapter(uma=False, memory=memory),))
+    monkeypatch.setattr(policy, "discover_gpus", discover)
+    monkeypatch.setattr(policy, "discover_webgpu_devices", Mock(return_value=(WebGPUDevice(0x8086, 0x56A0),)))
+    inventory = Mock(return_value=(vulkan.VulkanDevice(0x8086, 0x56A0, "GPU", kind="discrete"),))
+    monkeypatch.setattr(vulkan, "enumerate_vulkan_devices", inventory)
+    selected = device_state.resolve_runtime_device().selection
+    assert selected.device == requested
+    onnx_calibration.run_calibration.assert_not_called()
+    assert yaml.safe_load(config_file.read_text())["model"]["onnx_device"] == requested
+    if requested == "cpu":
+        discover.assert_not_called()
+        inventory.assert_not_called()
+    elif platform == "win32":
+        discover.assert_called_once_with(classify=False)
+    else:
+        inventory.assert_called_once_with()
+
+
+@pytest.mark.parametrize("platform", ["win32", "linux"])
+@pytest.mark.parametrize("duplicate_ep", [False, True])
+@pytest.mark.parametrize(
+    "capacities, expected",
+    [
+        ((8 * 1024**3, 8 * 1024**3), "gpu"),
+        ((8 * 1024**3, 16 * 1024**3), "gpu"),
+        ((4 * 1024**3, 8 * 1024**3), "cpu"),
+        ((None, 8 * 1024**3), "cpu"),
+    ],
+)
+def test_same_model_discrete_group_uses_minimum_memory(
+    config_file: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    platform: str,
+    duplicate_ep: bool,
+    capacities: tuple[int | None, int | None],
+    expected: str,
+) -> None:
+    """同型号多卡可按组确认独显，取最小容量；其他型号大卡不能替代。"""
+    from mineru.model.runtime import onnx_calibration, vulkan, webgpu
+
+    monkeypatch.setattr(policy, "sys", SimpleNamespace(platform=platform))
+    monkeypatch.setattr(webgpu, "sys", SimpleNamespace(platform=platform))
+    monkeypatch.setattr(
+        policy,
+        "discover_gpus",
+        Mock(
+            return_value=(
+                adapter(index=0, uma=False, memory=capacities[0]),
+                adapter(index=1, uma=False, memory=capacities[1]),
+                adapter(index=2, uma=False, vendor=0x10DE, memory=24 * 1024**3, rank=2),
+            )
+        ),
+    )
+    descriptor = WebGPUDevice(0x8086, 0x56A0)
+    monkeypatch.setattr(policy, "discover_webgpu_devices", Mock(return_value=(descriptor,) * (2 if duplicate_ep else 1)))
+    monkeypatch.setattr(
+        vulkan,
+        "enumerate_vulkan_devices",
+        Mock(
+            return_value=(
+                vulkan.VulkanDevice(0x8086, 0x56A0, "GPU", kind="discrete", dedicated_memory_bytes=capacities[0]),
+                vulkan.VulkanDevice(0x8086, 0x56A0, "GPU", kind="discrete", dedicated_memory_bytes=capacities[1]),
+                vulkan.VulkanDevice(0x10DE, 2, "other", kind="discrete", dedicated_memory_bytes=24 * 1024**3),
+            )
+        ),
+    )
+    selected = device_state.resolve_runtime_device().selection
+    assert selected.device == expected
+    if expected == "gpu":
+        assert selected.reason == "discrete_gpu"
+        assert selected.adapter.dedicated_memory_bytes == min(capacities)
+    onnx_calibration.run_calibration.assert_not_called()
+
+
+def test_linux_native_discovery_error_returns_cpu_without_calibration(
+    linux_config: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """自动模式原生探测失败直接选 CPU，不把失败当作待校准候选。"""
+    from mineru.model.runtime import onnx_calibration, vulkan
+
+    monkeypatch.setattr(vulkan, "enumerate_vulkan_devices", Mock(side_effect=OSError("driver unavailable")))
+    assert device_state.resolve_runtime_device().selection.reason == "selection_failed"
+    onnx_calibration.run_calibration.assert_not_called()
+
+
+def test_low_memory_cpu_is_shared_with_llama_and_tiers(config_file: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """低显存独显的 CPU 结论由进程缓存共享，llama 和档位不重新选择 GPU。"""
+    from mineru.model.runtime import llama_device, onnx_calibration, tier_recommendation
+
+    monkeypatch.setattr(policy, "discover_gpus", Mock(return_value=(adapter(uma=False, memory=2 * 1024**3),)))
+    monkeypatch.setattr(llama_device, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.delenv("MINERU_LLAMA_CPP_BACKEND", raising=False)
+    monkeypatch.setattr(settings.get_config().model.vlm, "engine", "llama-cpp")
+    monkeypatch.setattr(tier_recommendation, "effective_cpu_count", lambda: 8)
+    selected = device_state.resolve_runtime_device()
+    assert selected.is_cpu
+    assert llama_device.resolve_llama_device().device == "cpu"
+    assert tier_recommendation.recommend_tiers().pdf_image_tiers == ("flash", "basic")
+    policy.discover_gpus.assert_called_once()
+    onnx_calibration.run_calibration.assert_not_called()

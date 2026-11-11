@@ -10,10 +10,15 @@ from .device import (
     resolve_small_model_backend,
 )
 from .memory import clean_memory, get_vram
+from .device_types import RuntimeDevice
+from .device_state import cached_runtime_device, resolve_runtime_device
 
 __all__ = [
     "AtomicModelName",
     "DEFAULT_CUDA_VISIBLE_DEVICE",
+    "RuntimeDevice",
+    "cached_runtime_device",
+    "resolve_runtime_device",
     "clean_memory",
     "ensure_jit_cuda_home",
     "get_device",

@@ -41,6 +41,7 @@ dependencies = [
     # DocVortex 已汇流到 fork 的 main：main = 上游 main（v0.6.21）的 merge 保留 block_id 补丁（不是 force-push）。
     # 补丁不再靠 cherry-pick 分支维护：下次同步上游只需在 main 上 git merge upstream/main，然后抬这里的 pin。
     # 流程见 docs/next/decisions/0039-upstream-sync-deferrals.md D6。
+    # 本轮上游要求 docvortex>=0.6.21：该 pin 已含 v0.6.21 汇流，条件满足。
     "docvortex @ git+https://github.com/narrativeos/DocVortex.git@cb384b55f5bc28283ac3b9e9cd101ba74ee91870",
     "gradio>=6.21,<7",
     "mineru[torch] ; sys_platform == 'darwin' and platform_machine == 'arm64'",
@@ -57,7 +58,7 @@ dependencies = [
     "pypdfium2>=5.13.0,<6",
     "PyYAML>=6.0.1,<7",
     "packaging",
-    "modelscope>=1.26.0",
+    "modelscope>=1.39.1",
     "huggingface-hub[hf_xet]>=0.32.4",
     "filelock>=3.0.0",
     "json-repair>=0.46.2",

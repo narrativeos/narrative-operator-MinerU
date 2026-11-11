@@ -71,6 +71,7 @@
 | [ADR-0041](0041-tasks-jobs-coexistence.md) | Proposed | Tasks 内核与 jobs 兼容层（D1 收口方案） |
 | [ADR-0042](0042-per-page-parse-mode.md) | Accepted | 按页决定解析分支，并把 PDF 原始事实写进输出 |
 | [ADR-0043](0043-doclib-no-engine-options.md) | Accepted | Doclib 不暴露引擎执行选项（含 ocr_mode） |
+| [ADR-0036](0036-process-runtime-device.md) | Accepted | 进程默认设备决策与 ONNX 配置边界（上游 origin；编号与 fork 的 0036-monitor-shared-snapshot 撞号，按原文件保留） |
 
 ## 模板
 

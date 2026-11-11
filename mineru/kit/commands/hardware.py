@@ -153,7 +153,11 @@ def _render_device_selection(data: dict[str, Any]) -> list[str]:
     backend = (data["effective_config"].get("resolved") or {}).get("small_backend")
     probe = next((probe for probe in data["runtimes"] if probe["name"] == backend), None)
     selection = probe["data"].get("selected_device") if probe and probe["status"] == "ok" else None
-    lines = ["Device selection and calibration:", f"  Small model backend: {_value(backend)}"]
+    lines = [
+        "Device selection and calibration:",
+        "  Probe scope: isolated subprocess; not the running server's device state",
+        f"  Small model backend: {_value(backend)}",
+    ]
     reason = selection.get("reason") if selection else None
     reasons = {
         "torch_accelerator": "A Torch accelerator is available",
@@ -163,6 +167,8 @@ def _render_device_selection(data: dict[str, Any]) -> list[str]:
         "configured_cpu": "CPU selected by configuration",
         "configured_gpu": "GPU selected by configuration; automatic benchmarking skipped",
         "discrete_gpu": "The confirmed discrete GPU candidate meets the rules for skipping calibration",
+        "discrete_gpu_memory_insufficient": "Discrete GPU total memory rounds to less than 6 GB; using CPU without calibration",
+        "discrete_gpu_memory_unavailable": "Discrete GPU total memory is unavailable; using CPU without calibration",
         "unsupported_platform": "ONNX GPU execution is unsupported on this platform; using CPU",
         "directml_unavailable": "DirectML provider is unavailable; using CPU",
         "no_hardware_gpu": "No usable ONNX GPU found; using CPU",

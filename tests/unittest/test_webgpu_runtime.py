@@ -10,6 +10,9 @@ import time
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+from mineru.model.runtime import onnx_device
+from mineru.config import get_config
+
 import pytest
 
 from mineru.model.runtime.gpu import classify_vulkan_gpu, with_gpu_classification
@@ -50,11 +53,15 @@ def test_registration_is_lazy_once_per_process_and_filters_virtual_devices(monke
 
 
 def test_production_options_resolve_native_handles_locally(monkeypatch: pytest.MonkeyPatch) -> None:
+    """容量证据不影响运行时匹配原生句柄，且可随描述符序列化。"""
     ep = SimpleNamespace(device=SimpleNamespace(vendor_id=0x1002, device_id=1, metadata=dict(device().metadata)))
     monkeypatch.setattr(webgpu, "_devices", lambda: [ep])
     options = SimpleNamespace(add_provider_for_devices=Mock())
     webgpu.attach_webgpu_provider(
-        options, with_gpu_classification(replace(device(), vulkan_device=(0x1002, 1)), classify_vulkan_gpu(2))
+        options,
+        with_gpu_classification(
+            replace(device(), vulkan_device=(0x1002, 1), dedicated_memory_bytes=8 * 1024**3), classify_vulkan_gpu(2)
+        ),
     )
     options.add_provider_for_devices.assert_called_once_with([ep], webgpu.WEBGPU_OPTIONS)
     descriptor = json.loads(json.dumps(asdict(device())))
@@ -63,6 +70,7 @@ def test_production_options_resolve_native_handles_locally(monkeypatch: pytest.M
         "device_id": 1,
         "metadata": [["pci_bus_id", "0000:00:01.0"]],
         "vulkan_device": None,
+        "dedicated_memory_bytes": None,
         "kind": "unknown",
         "kind_source": "unknown",
         "unified_memory": None,
@@ -136,16 +144,17 @@ def test_linux_routes_only_five_models(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(onnx, "sys", SimpleNamespace(platform="linux"))
     select = Mock(return_value=OnnxSelection("gpu", device(), backend="webgpu"))
     factory = Mock(return_value=SimpleNamespace(get_providers=lambda: [webgpu.WEBGPU_PROVIDER]))
-    monkeypatch.setattr(onnx, "resolve_onnx_device", select)
+    monkeypatch.setattr(get_config().model, "small_backend", "onnx")
+    monkeypatch.setattr(onnx_device, "resolve_onnx_device", select)
     monkeypatch.setattr(onnx, "create_ort_session", factory)
     for kind in ("layout", "mfr", "ocr_det", "ocr_rec", "unet"):
         onnx.ort_session("test.onnx", model_kind=kind)
         assert factory.call_args.kwargs["adapter"] == device()
-    assert select.call_count == 5
+    assert select.call_count == 1
     for kind in ("", "seal_det", "table", "slanet_plus", "mfr_tail_cpu"):
         onnx.ort_session("test.onnx", model_kind=kind)
         assert factory.call_args.kwargs["adapter"] is None
-    assert select.call_count == 5
+    assert select.call_count == 1
 
 
 def test_webgpu_creation_and_two_session_runs_share_lock(monkeypatch: pytest.MonkeyPatch) -> None:

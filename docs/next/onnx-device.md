@@ -19,9 +19,9 @@ Windows 的分类依据为 D3D12 UMA，Linux 为 Vulkan 原生设备类型，mac
 统一内存属性单独保存，不将 Apple Silicon 的集显分类解释为低性能设备。
 
 ONNX 先应用显式配置、设备可见性及兼容限制，再按“确认独显 → 确认集显 → 虚拟 GPU → 类型未知”排序；
-同类设备保留 Windows 高性能排序或 Vulkan 原生顺序。自动 tier 不再查询显存容量。
+同类设备保留 Windows 高性能排序或 Vulkan 原生顺序。自动 tier 直接复用选型结果，不独立查询显存。
 身份匹配优先使用 LUID、PCI 地址，再使用双方唯一的厂商/设备型号；名称只用于原生库存的唯一关联。
-重复库存或原生查询失败时保留未知类型，不据此授予独显免校准资格。
+通用身份关联遇到重复库存时仍保留未知；ONNX auto 可将同型号且全部为独显的可见设备按组确认，并取最小总容量。原生查询失败直接使用 CPU。
 
 llama.cpp 的 CPU/GPU 自动决策直接复用小模型后端，具体显卡交给原生引擎。
 MinerU 不在启动推荐或模型构造时枚举 ggml、匹配 ONNX/llama 显卡、绑定 Vulkan 编号或重映射设备名。
@@ -32,7 +32,11 @@ MinerU 不在启动推荐或模型构造时枚举 ggml、匹配 ONNX/llama 显�
 |---|---|---|
 | `cpu` | 全部使用 CPU，不枚举显卡、不测速 | 全部使用 CPU，不加载插件、不探测 GPU |
 | `gpu` | 首次使用时发现 GPU，独显优先，不测速 | 通过 Intel 架构检查后使用 GPU，不测速；旧 Intel 回退 CPU |
-| `auto` | 独显直接使用；集显或类型未知执行 rec 测速 | 通过架构检查且唯一确认的独显直接使用；集显或类型未知执行自适应 rec 测速 |
+| `auto` | 独显总显存四舍五入后至少 6 GB 才直接使用；不足或未知直接 CPU；集显或类型未知执行 rec 测速 | 通过架构检查的独显按相同总显存门槛选型；集显或类型未知执行自适应 rec 测速 |
+
+仅 `model.onnx_device=auto` 对确认的独显检查总显存，GB 按 `1024**3` 字节换算并四舍五入到整数，结果至少为 6 才返回 GPU；例如 5.49 GB 返回 CPU，5.50 GB 返回 GPU。Windows 在已有 DXGI 枚举中读取 `DedicatedVideoMemory`，Linux 在已有 Vulkan 枚举中读取独显 device-local 堆总量，每个堆只计一次。不计算剩余预算、不加载 Torch 或额外 Python 绑定。同型号多张独显采用最小总容量，不因无法区分物理卡而退为未知。
+
+独显容量不足、为零或读取失败时直接返回 CPU，不下载校准模型、不执行集显/CPU OCR 测速，也不继续尝试集显；CPU 结果只缓存于当前进程，不写回配置。显式或历史保存的 `cpu/gpu` 不增加显存门槛。Torch 及 macOS 的既有设备选择保持不变。
 
 Windows 使用 DXGI 高性能顺序、D3D12 UMA 属性和 LUID 匹配；适配器编号不写入配置。
 已保存的 `gpu` 使用 Windows 高性能排序及无设备创建的 D3D12 能力检查，避免逐张创建设备查询 UMA；
@@ -46,8 +50,7 @@ WebGPU 0.4 的 ORT 设备枚举项用于注册 EP，并不绑定 Dawn 的物理�
 `powerPreference=high-performance`；参数固定为 `preferredLayout=NHWC`、`enableGraphCapture=0`、
 `dawnBackendType=Vulkan`，其他计算参数沿用运行时默认值。
 独显/集显分类读取 Vulkan 的 `VkPhysicalDeviceProperties.deviceType`，不依据厂商名称、显存大小或 ORT 元数据猜测。
-只有 ORT 描述与 Vulkan 可见设备唯一匹配、类型为 `DISCRETE_GPU` 且会话采用物理设备约束时，才跳过自动校准。
-同型号多卡、重复 EP 描述或无法确认类型时保留校准；虚拟 GPU 不视为独显。
+自动模式按 ORT 已有厂商/设备型号关联 Vulkan 可见库存；同型号候选全部为 `DISCRETE_GPU` 且会话限制到该型号时，按组检查最小总显存并决定是否免校准。重复 EP 描述或多张同型号独显不再要求逐卡唯一匹配；无法确认类型时保留校准，虚拟 GPU 不视为独显。
 
 ### Linux Intel 架构策略
 
@@ -105,20 +108,37 @@ MinerU 的 WebGPU 运行时锁覆盖过滤与会话初始化，后续每次会�
 自动决策成功后原子更新有效配置文件中的 `model.onnx_device`，保留其余键；进程间通过文件锁协调。
 校准证据显式保存设备、运行时与线程指纹；分类来源等诊断字段不进入指纹，原有有效记录可继续复用。
 实际设备或物理绑定改变后，诊断报告会显示旧记录不再匹配；这不会覆盖配置中的设备偏好，也不会单独限制已选 GPU 的档位。
-Windows/Linux 免校准独显都只在首次真实 GPU 会话成功后保存 `gpu`；仅运行硬件推荐时仍保留 `auto`，
+Windows/Linux 自动模式下容量达标的免校准独显，只在首次真实 GPU 会话成功后保存 `gpu`；仅运行硬件推荐时仍保留 `auto`，
 不下载校准权重、不生成性能校准记录。初始化错误或静默回退 CPU 不保存 GPU 偏好。
-环境变量覆盖不写入文件；只读配置保留本进程选择。测速失败不保存为 CPU 性能优胜，同进程不重复尝试。设备偏好和自动 tier 均不设置显存容量门槛。
+环境变量覆盖不写入文件；只读配置保留本进程选择。测速失败不保存为 CPU 性能优胜，同进程不重复尝试。已配置的设备偏好不受新增门槛限制；显存门槛只位于 ONNX 自动选型的独显分支，自动 tier 继续消费最终设备结论。
 Linux 插件缺失、没有可用设备、物理绑定失败、校准超时或输出不一致时保留 `auto`。
 通过环境变量强制 `auto` 时，每个新进程重新选择，并使用选择锁避免同时测速。
 显式或已保存的 `cpu` 不会因后来接入独显而改变。
 
 要重新测量，将配置改回 `auto` 并重启应用。修改程序阈值也不主动覆盖已保存的选择。
 
+## 进程设备快照
+
+`model.onnx_device` 是选型输入和跨进程保存的偏好，不承担模块间运行状态传递。
+自动 tier、llama 自动模式及默认小模型加载统一调用 `resolve_runtime_device()`，
+首次选型后固定本进程后端、CPU/GPU 模式及具体设备；配置写回或运行期间修改环境不会创建第二份决策。
+模型卸载后再次加载仍复用原决策；修改默认设备需要新进程。
+
+`cached_runtime_device()` 只读，尚未初始化时返回 None，不执行探测或校准。
+GPU 泛指非 CPU 加速模式，包括 Torch MPS、XPU、NPU 等；它不保证每个模型或远程 VLM 都在 GPU 上执行。
+单个模型回退 CPU、显式设备覆盖和 llama 原生选卡不修改默认快照。
+显式模型覆盖通过构造作用域传给嵌套会话，不影响其他线程。
+
+正式离线运行缺少校准权重而采用 CPU 后，该决策也固定到进程结束；后续允许下载不会重新选型。
+独立底层预探测和 `hardware info` 不发布正式决策，因此预探测失败不会污染后续正式初始化。
+具体契约见 [ADR-0036](decisions/0036-process-runtime-device.md)。
+
+
 ## llama.cpp 自动模式与手动覆盖 {#llama-auto-mode}
 
 Windows/Linux 的 Engine 和 `llama-server` 复用同一 CPU/GPU 决策：
 
-- 小模型为 ONNX：使用 `resolve_onnx_device()` 的结果和进程缓存。兼容独显免测速；集显或类型未知按既有 OCR 校准决定。
+- 小模型为 ONNX：使用 `resolve_runtime_device()` 快照中的 ONNX 具体选型。兼容独显免测速；集显或类型未知按既有 OCR 校准决定。
 - 小模型为 Torch：使用已核验的 Torch 加速器可用性，不调用 ONNX、不下载 OCR 校准模型。
 - CPU：模型、视觉投影均使用 CPU，server 同时关闭额外算子卸载。
 - GPU：允许原生运行时按默认规则选择显卡；不要求它与 ONNX 使用同一物理卡，不新增 VLM 测速。
@@ -147,7 +167,7 @@ GPU 开放全部四档；CPU 至少 12 核开放到 Standard，至少 4 核开�
 | 印章检测 / 表格分类 / SLANet Plus | CPU | CPU |
 
 普通文字检测和印章检测在模型入口通过 `ocr_det` / `seal_det` 明确区分。
-UNet 与其他模型共享 `model.onnx_device` 的进程内选择，不单独测速；ONNX 栈的 UNet 不受旧 `MINERU_TABLE_DEVICE` 覆盖。
+UNet 与其他模型共享 `RuntimeDevice` 中的 ONNX 选型，不单独测速；ONNX 栈的 UNet 不受旧 `MINERU_TABLE_DEVICE` 覆盖。
 Torch 栈中的表格仍使用其原有 CPU/CUDA 策略。旧实验引擎和实验开关已经移除。
 
 | 厂商 | layout | MFR | rec | UNet |
