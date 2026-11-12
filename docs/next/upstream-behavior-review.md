@@ -92,14 +92,20 @@ D1 skip 标记同时删除。`test_vlm_config` 那条环境断言按 fork 事实
    分类，再对两边都有的文件比顶层符号与路由字面量。结论写进本页，不靠记忆。
 2. **处理 delete/modify**：`mineru/doclib/services/parse_svc.py` 默认保持删除（结构优化轮删过、
    D-14 S2 又删一次），合完 grep 一遍确认新代码没引用它。不要为了消除冲突把它带回来。
-3. **跑三条门禁**：`scripts/ci/check_tasks_parity.py`（Tasks 面失败位置与基线比对）、
-   `test_doclib_architecture.py` 的 doclib→`mineru.queue` 禁令、`test_tasks_architecture.py` 的队列
-   消费者清单。它们都防「上游结构重新接线」，红了就是引用面变了。
+3. **跑四条门禁**：`scripts/ci/check_tasks_parity.py`（Tasks 面失败位置与基线比对）、
+   `scripts/ci/check_full_suite_identity.py`（完整套件按测试身份比对，新增红自动单跑复核定性，
+   见「D-26 结案」一节）、`test_doclib_architecture.py` 的 doclib→`mineru.queue` 禁令、
+   `test_tasks_architecture.py` 的队列消费者清单。前两条防「行为静默改变」，后两条防「上游结构
+   重新接线」，红了就是引用面变了。
 4. **检查跳过表**：`tests/unittest/conftest.py` 的 `collect_ignore` 与 `SYNC_DEFERRED_SKIPS`。上游
    结构接入后应删条目，并整组跑一次拿**真实通过数**（D-14 S1 那轮是这么发现「八个模块其实
    只差接线」的，P3 那轮同样：五个模块解跳 = 310 passed / 0 failed），不要按条目估工作量。
-   当前存量：**ignore 22 条 ＋跳过表 17 个模块**（均属 D1／D2）。改了清单就要用
-   `check_tasks_parity.py --update` 重写门禁基线，并写清基线数字为什么变。
+   当前存量（**2026-11-12 实测**，别再照抄本节旧数字——这里曾长期写着「ignore 22 条 ＋跳过表
+   17 个模块」，实际早已缩到一半）：**`collect_ignore` 8 条**（7 条属 D1／D2 延后，1 条是 D-29 的
+   `test_resource_retention.py`）＋**跳过表 8 个模块**（1 条理由：api-server 采用上游 Tasks／tier
+   协商／启动校准结构）。重测方法：`import tests.unittest.conftest` 后数 `collect_ignore` 与
+   `SYNC_DEFERRED_SKIPS`，不要凭记忆。改了清单就要用 `check_tasks_parity.py --update` 重写门禁
+   基线，并写清基线数字为什么变。
 5. **重启语义对表**：若上游改了 jobs／tasks 的恢复路径，对照 `mineru/tasks/journal.py::recover`
    的非终态扫描与 `mineru/doclib/app.py` 的启动恢复。两边的 pending 含义不同（jobs 侧镜像行没有
    执行体→标中断；doclib 侧 pending 行就是队列→保持 pending），不要互相「对齐」。
@@ -596,15 +602,53 @@ job 的回收决定）。fork 的 `create_file_for_output_path` 早就有同一�
 - `test_resource_retention.py`：7 红 → 5 红，**无一条由绿转红**（余下 5 条见 D-29）。
 - 完整套件 `-n 8` 按测试身份对照 HEAD：**HEAD 16 红 → 2 红**，**精确消失的正是那 14 条**，新增红
   **0**；剩下的 2 条是 HEAD 就有的 `test_kit_launch` 真红（GPU 拓扑参数、端口竞态，属 D-26 残留）。
-- **套件对照必须独占 CPU 跑。** 改动树前两次套件跑与 parity gate／ruff format 并发，各自多冒出
-  1–3 条一次性红（`test_gradio_lifecycle::test_real_launch_queue_and_first_interrupt`、
+- **`套件对照要按身份比，且新增红必须单跑复核定性`。** 改动树前两次套件跑各多出 1–3 条一次性红
+  （`test_gradio_lifecycle::test_real_launch_queue_and_first_interrupt`、
   `test_kit_launch::test_supervise_stops_siblings_when_one_exits`、
-  `test_runtime_ownership::test_owner_close_waits_for_document_and_allows_its_lazy_models`）；
-  三条在改动树上单跑全绿，独占复跑全部消失。真实启动 Gradio／真实 HTTP／多进程监督这类用例对
-  负载敏感，并发跑会把负载红误记成回归——判据是「独占跑 + 测试身份」，不是总数。
+  `test_runtime_ownership::test_owner_close_waits_for_document_and_allows_its_lazy_models`），
+  三条在同一棵树上单跑全绿。本轮把它们定性时先写成「套件必须独占 CPU 跑」，**那条结论是错的**：
+  这台开发机 1 分钟负载常驻就在 45–320 之间（编辑器、浏览器、Docker/VM 都在跑），独占前台跑也
+  躲不掉。真实判据是「身份集合 + 对每条新增红单跑一次」——单跑绿的是负载 flake，单跑仍红的才是
+  真红。这条已由 `scripts/ci/check_full_suite_identity.py` 固化，见下一节。
 
 **残留**：`test_resource_retention` 那 5 条是 fork 保留期模型与上游的实质差异（租约读回退、
 亚秒 TTL 边界、启动孤儿清理），不是名字漂移，登记为 D-29。
+
+## D-26 结案：完整套件首次 0 红，并把「怎么算红」变成机器活
+
+这一轮把完整套件里最后 2 条真红消掉，并把前面几轮靠人肉做的身份对照固化成门禁。到此
+`tests/unittest` 在完整套件里 **0 红**（6261 passed / 208 skipped）。
+
+**红 1：`test_kit_launch::test_pick_port_moves_past_a_busy_port`——真实启动器的端口探测 bug。**
+`_port_is_free` 只用 `bind(("0.0.0.0", port))` 判断可用性。macOS/BSD 下，端口已被
+`127.0.0.1:port` 占用时，绑 `0.0.0.0:port` **仍然成功**（实测带不带 `SO_REUSEADDR` 都一样，
+所以「去掉 SO_REUSEADDR」不是解法）。探测因此把「已有人监听」报成可用，`pick_port` 会把两个
+服务派到同一个端口，第二个起来就绑不上。修法是**两个信号都要看**：先 `connect` 探测
+（直接回答「有没有人在监听」），再 bind 兜底（抓那种绑了但没监听的占用）。这条不是测试写错：
+测试用 `127.0.0.1` 占端口是正当用法，错在探测只问了一半。
+
+**红 2：`test_single_gpu_stays_the_default_topology`——断言随平台变红。**
+引擎按平台解析（darwin/arm64 → `mlx`，ADR-0038），而 mlx 的 server 合法地不接受 vllm 的调度
+参数，所以这条「默认拓扑」断言在 Mac 上必然取不到 `--data-parallel-size`。修法是**在测试里
+显式钉 `--vlm-engine vllm`**，并补一条 `test_mlx_engine_omits_vllm_scheduling_flags` 把 mlx
+分支的行为也钉住——否则「为什么必须钉引擎」这个理由只存在于注释里。
+
+**新门禁 `scripts/ci/check_full_suite_identity.py`。** 它做两件此前只能靠人的事：
+
+1. 按**测试身份**（`模块::用例`）与 `tests/unittest/full_suite_baseline.json` 比对，不按红数；
+2. 对每条**新增红自动单跑一次**：单跑通过 → 报 `LOAD FLAKE` 但不算门禁失败；单跑仍红 →
+   `NEW FAILURE`，门禁失败。新增转绿算 drift，提醒去缩短 conftest 跳过表里那条理由。
+
+**基线里不写负载 flake。** 首轮 `--update` 把 `test_gradio_lifecycle::test_real_launch_queue_and_first_interrupt`
+带进了基线（那条要真实拉起 Gradio、单跑就要 12–22 秒，负载一紧就超时）。已把它从基线里删掉：
+**把 flake 写成预期红，等于给它发了永久通行证**。现在基线是空集合，这条 flake 只在文档里记名，
+门禁每次靠单跑复核定性。它为什么对负载敏感（真实启动 + 队列重叠 + 20 秒等待上限）留作后续，
+归 D-26 的同类竞态。
+
+**已知负载 flake（单跑稳定绿，套件跑偶发）**：
+`test_gradio_lifecycle::test_real_launch_queue_and_first_interrupt`、
+`test_kit_launch::test_supervise_stops_siblings_when_one_exits`、
+`test_runtime_ownership::test_owner_close_waits_for_document_and_allows_its_lazy_models`。
 
 ## 开发环境基线（会被误读成回归）
 

@@ -107,6 +107,9 @@ DEFAULT_MODE = "api"
 PASS_THROUGH_MODES: tuple[str, ...] = ("monitor",)
 PORT_SCAN_SPAN_DEFAULT = 98
 POLL_INTERVAL_SECONDS = 0.5
+# 端口可用性探测里 connect 的等待上限。被拒绝的连接立刻返回，只有被防火墙静默丢弃时
+# 才会等满，所以这个值只影响「扫过一串被过滤的端口」这种病态场景的耗时。
+_PORT_CONNECT_TIMEOUT = 0.2
 
 
 class LauncherError(RuntimeError):
@@ -289,6 +292,19 @@ def resolve_options(argv: list[str] | None = None) -> Options:
 
 
 def _port_is_free(host: str, port: int) -> bool:
+    """端口是否真的可用——connect 与 bind 两个信号都要看。
+
+    bind 只回答「这个地址组合能不能占」。macOS/BSD 下，``:port`` 已被 ``127.0.0.1`` 占用时
+    绑 ``0.0.0.0:port`` **仍然成功**（实测带不带 ``SO_REUSEADDR`` 都一样），只看 bind 会把
+    「已有人监听」误报成可用，启动器于是把两个服务派到同一个端口，第二个起来就绑不上。
+    connect 直接回答「有没有人在这个端口上监听」；两个信号任一表示占用就换下一个端口。
+    """
+    probe_host = "127.0.0.1" if host in {"", "0.0.0.0", "::"} else host
+    try:
+        with socket.create_connection((probe_host, port), timeout=_PORT_CONNECT_TIMEOUT):
+            return False
+    except OSError:
+        pass
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
         probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
@@ -606,10 +622,8 @@ def is_service_process(args: str, checkout: Path) -> bool:
 def read_process_table() -> list[tuple[int, str]]:
     """读取系统进程表；拿不到就报错，而不是默默当作“没在跑”。"""
     if os.name == "nt":
-        query = "Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId)|$($_.CommandLine)\" }"
-        completed = subprocess.run(
-            ["powershell", "-NoProfile", "-Command", query], capture_output=True, text=True, check=False
-        )
+        query = 'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId)|$($_.CommandLine)" }'
+        completed = subprocess.run(["powershell", "-NoProfile", "-Command", query], capture_output=True, text=True, check=False)
     else:
         completed = subprocess.run(["ps", "-eo", "pid=,args="], capture_output=True, text=True, check=False)
     if completed.returncode != 0:

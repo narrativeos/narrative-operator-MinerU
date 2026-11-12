@@ -176,9 +176,21 @@ def test_api_mode_chains_local_vlm_server() -> None:
 
 
 def test_single_gpu_stays_the_default_topology() -> None:
-    vlm_flags = flags(services(resolve_options(["api"]))[0].args)
+    """vllm 引擎下的默认并行拓扑：单数据并行 ＋ 0.4 显存占比。
+
+    引擎按平台解析（darwin/arm64 → mlx，见 ADR-0038），而 mlx 的 server 不接受 vllm 的调度
+    参数，所以这条断言必须**显式钉住 vllm**——否则它随平台变红，量的不是拓扑而是这台机器。
+    """
+    vlm_flags = flags(services(resolve_options(["api", "--vlm-engine", "vllm"]))[0].args)
     assert value_of(vlm_flags, "--data-parallel-size") == "1"
     assert value_of(vlm_flags, "--gpu-memory-utilization") == "0.4"
+
+
+def test_mlx_engine_omits_vllm_scheduling_flags() -> None:
+    """mlx 分支不发 vllm 的调度参数——上面那条拓扑断言因此必须钉引擎。"""
+    vlm_flags = flags(services(resolve_options(["api", "--vlm-engine", "mlx"]))[0].args)
+    assert "--data-parallel-size" not in vlm_flags
+    assert "--gpu-memory-utilization" not in vlm_flags
 
 
 def test_all_mode_points_webui_at_vlm_server() -> None:
