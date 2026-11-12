@@ -64,7 +64,8 @@ def test_creation_rejects_all_caller_file_ids(service: tuple[TestClient, FastAPI
 
 def test_split_responses_keep_ids_and_cancellation_results(service: tuple[TestClient, FastAPI]) -> None:
     """完整 HTTP 链路验证预留 ID、独立回执、同名产物和取消后直接下载。"""
-    client, _app = service
+    client, app = service
+    router_surface = hasattr(app.state, "test_transport")
     contents = [HTML, SECOND, b"<p>not uploaded</p>"]
     created = _create(client, contents)
     assert set(created) == {"task_id", "status", "files"}
@@ -76,7 +77,15 @@ def test_split_responses_keep_ids_and_cancellation_results(service: tuple[TestCl
         assert set(item) == {"file_id", "file_name", "status", "upload"}
         for suffix in ("", "/content"):
             assert client.get(f"/v1/files/{item['file_id']}{suffix}").status_code == 404
-        assert client.delete(f"/v1/files/{item['file_id']}").status_code == 405
+        # fork 的 api-server 保留 DELETE /v1/files/{id}（上游删了这条路由，Router 面也不暴露）。
+        # 此刻该 id 只是任务预留、字节还没上传，FileStore 里没有记录 —— 得到 file_not_found 404，
+        # 而不是上游的「方法不存在」405。
+        deleted = client.delete(f"/v1/files/{item['file_id']}")
+        if router_surface:
+            assert deleted.status_code == 405
+        else:
+            assert deleted.status_code == 404, deleted.text
+            assert deleted.json()["error"]["code"] == "file_not_found"
     detail = client.get(f"/v1/tasks/{created['task_id']}").json()
     assert detail["progress"] == {"completed": 0, "failed": 0, "total": 3}
     assert {"started_at", "finished_at", "error"}.isdisjoint(detail)
@@ -105,10 +114,19 @@ def test_split_responses_keep_ids_and_cancellation_results(service: tuple[TestCl
         with zipfile.ZipFile(io.BytesIO(downloaded.content)) as archive:
             assert archive.read("markdown.md").strip()
     assert client.post(f"/v1/tasks/{created['task_id']}" + "/cancel").status_code == 409
-    assert client.delete(f"/v1/files/{file_ids[0]}").status_code == 405
+    # 已上传并进入终态的文件记录确实存在：api-server 上 DELETE 删掉的就是 result_url 指向的那条
+    # 记录，删完元数据与下载都变 404。Router 面不暴露 DELETE，仍是 405 且文件照常可读。
+    deleted = client.delete(f"/v1/files/{file_ids[0]}")
+    assert deleted.status_code == (405 if router_surface else 200), deleted.text
     client.get(f"/v1/tasks/{created['task_id']}")
-    assert client.get(f"/v1/files/{file_ids[0]}").status_code == 200
-    assert client.get(canceled["files"][0]["result_url"]).status_code == 200
+    if router_surface:
+        assert client.get(f"/v1/files/{file_ids[0]}").status_code == 200
+        assert client.get(canceled["files"][0]["result_url"]).status_code == 200
+    else:
+        assert deleted.json()["id"] == file_ids[0] and deleted.json()["deleted"] is True
+        assert client.get(f"/v1/files/{file_ids[0]}").status_code == 404
+        assert client.get(canceled["files"][0]["result_url"]).status_code == 404
+    assert client.get(f"/v1/files/{file_ids[2]}").status_code == 404
     assert client.get(f"/v1/files/{file_ids[2]}").status_code == 404
 
 
@@ -127,7 +145,8 @@ def test_cached_source_uses_new_public_result_id(service: tuple[TestClient, Fast
 
 def test_openapi_separates_operation_schemas(service: tuple[TestClient, FastAPI]) -> None:
     """OpenAPI 显式区分四类成功响应，查询的可选字段不再声明为必填。"""
-    client, _app = service
+    client, app = service
+    router_surface = hasattr(app.state, "test_transport")
     schema = client.get("/openapi.json").json()
     for path, method, status, model in (
         ("/v1/tasks", "post", "202", "CreateTaskResponse"),
@@ -138,9 +157,15 @@ def test_openapi_separates_operation_schemas(service: tuple[TestClient, FastAPI]
         reference = schema["paths"][path][method]["responses"][status]["content"]["application/json"]["schema"]["$ref"]
         assert reference.endswith("/" + model)
     assert "delete" not in schema["paths"]["/v1/tasks/{task_id}"]
-    assert "delete" not in schema["paths"]["/v1/files/{file_id}"]
+    # DELETE /v1/files/{id} 与它的响应模型只在 api-server 面上保留（D1-a 的 files 投影）；
+    # Router 面不暴露它，形状与上游一致。
+    if router_surface:
+        assert "delete" not in schema["paths"]["/v1/files/{file_id}"]
+        assert "FileDeletionResponse" not in schema["components"]["schemas"]
+    else:
+        assert set(schema["paths"]["/v1/files/{file_id}"]) == {"get", "delete"}
+        assert "FileDeletionResponse" in schema["components"]["schemas"]
     models = schema["components"]["schemas"]
-    assert "FileDeletionResponse" not in models
     assert set(models["TaskFileDetail"]["required"]) == {"file_id", "file_name", "status"}
     assert set(models["CreateTaskResponse"]["properties"]) == {"task_id", "status", "files"}
     assert "upload" not in models["CanceledTaskFile"]["properties"]

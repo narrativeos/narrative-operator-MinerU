@@ -230,7 +230,16 @@ def test_manifest_uploads_and_zip_only_status(service: tuple[TestClient, FastAPI
     assert result["status"] == "completed" and _job_count(app) == 2
     assert result["task_id"] == task["task_id"]
     assert all("content" not in file and "output_files" not in file for file in result["files"])
-    assert client.get(f"/v1/parse/jobs/{task['task_id']}").status_code == 404
+    # D1-a（ADR-0041；docs/zh/usage/http_api.md「jobs 表面」）：jobs 轮询在 api-server 上长期保留，
+    # 是 Tasks 之上的只读投影，job_id 就是 task_id。上游把该面整段删掉并在此断言 404；fork 断的是
+    # **投影一致性**——状态只有一份，由 Tasks 内核持有，jobs 不维护第二个状态机。Router 面不暴露
+    # 这个投影（D-14：Router 只转发 Tasks 面），两侧断言因此不同。
+    projection = client.get(f"/v1/parse/jobs/{task['task_id']}")
+    if hasattr(app.state, "test_transport"):
+        assert projection.status_code == 404
+    else:
+        assert projection.status_code == 200, projection.text
+        assert projection.json()["job_id"] == task["task_id"] and projection.json()["status"] == result["status"]
     assert b"Second content" in _archive(client, result, 1)["markdown.md"]
     members = _archive(client, result)
     assert "manifest.json" not in members and "model_output.json" not in members
@@ -1143,11 +1152,18 @@ def test_router_ends_local_result_lease_even_if_worker_rejects_release(tmp_path:
 
 
 def test_removed_lists_preserve_task_creation_query_and_cancel(service: tuple[TestClient, FastAPI]) -> None:
-    """删除全局枚举后，已知任务的创建、查询和取消仍使用完整的新协议。"""
-    client, _ = service
+    """删除任务枚举后，已知任务的创建、查询和取消仍使用完整的新协议。"""
+    client, app = service
     task = _submit(client, [("input.html", HTML)])
     assert client.get("/v1/tasks").status_code == 405
-    assert client.get("/v1/files").status_code == 404
+    # 全局任务枚举两侧都删了；全局文件枚举 GET /v1/files 只有 api-server 保留——它只是 FileStore
+    # 的只读分页视图，不引入第二份状态（上游把它删了，Router 面也不暴露）。
+    listing = client.get("/v1/files")
+    if hasattr(app.state, "test_transport"):
+        assert listing.status_code == 404
+    else:
+        assert listing.status_code == 200, listing.text
+        assert set(listing.json()) == {"object", "data", "first_id", "last_id", "has_more"}
     assert "uploads" not in task and "include_model_output" not in task
     assert {"tier", "status_url", "pending_uploads"}.isdisjoint(task)
     assert set(pending_files(task)[0].get("upload")) == {"url", "headers", "expires_at"}
@@ -1158,30 +1174,63 @@ def test_removed_lists_preserve_task_creation_query_and_cancel(service: tuple[Te
     assert canceled.json()["status"] == "canceled" and pending_files(canceled.json()) == []
 
 
-def test_tasks_only_routes_and_health(service: tuple[TestClient, FastAPI]) -> None:
-    """所有旧入口均消失，嵌套 Task 上传及独立 Files 仍然存在。"""
-    client, _ = service
+def test_removed_entries_gone_and_projection_surface_kept(service: tuple[TestClient, FastAPI]) -> None:
+    """上游删掉的入口在两侧都消失；fork 只在 api-server 上保留 jobs／uploads／files 投影。
+
+    两侧一起钉住（D1-a 与 D-14，ADR-0041；`docs/zh/usage/http_api.md`「jobs 表面」一节）：
+
+    * **上游侧**删掉的入口必须继续是 404／405，fork 不复活它们。
+    * **api-server** 保留 jobs 轮询、`/v1/uploads` 与 `GET／DELETE /v1/files`。状态只有一份，
+      由 Tasks 内核持有，投影不维护第二个状态机（一致性断言见 `test_manifest_uploads_and_zip_only_status`）。
+    * **Router** 面不暴露这些投影，形状与上游一致。
+
+    旧版这条只写了上游侧（要求 OpenAPI 里没有 `/v1/uploads*` 与 `/v1/parse/jobs*`），而
+    `/v1/uploads` 的 URL 是 api-server 自己发给客户端的（上传链接），删除属公共 API 删除——
+    按立场保留，不按红处理。
+    """
+    client, app = service
+    router_surface = hasattr(app.state, "test_transport")
     schema = client.get("/openapi.json").json()
-    assert not any(path.startswith(("/v1/uploads", "/v1/parse/jobs")) for path in schema["paths"])
-    for method, path in [
-        ("POST", "/v1/uploads"),
-        ("GET", "/v1/uploads/a"),
-        ("PUT", "/v1/uploads/a/content"),
-        ("POST", "/v1/uploads/a/complete"),
-        ("POST", "/v1/uploads/a/cancel"),
-        ("POST", "/v1/parse/jobs"),
-        ("GET", "/v1/parse/jobs"),
-        ("GET", "/v1/parse/jobs/a"),
-        ("DELETE", "/v1/parse/jobs/a"),
+    for method, path, expected in [
+        ("POST", "/v1/file_parse", 404),
+        ("POST", "/tasks", 404),
+        ("GET", "/v1/tasks", 405),
+        ("DELETE", "/v1/tasks/a", 405),
     ]:
-        assert client.request(method, path).status_code == 404
+        assert client.request(method, path).status_code == expected, f"{method} {path}"
     features = client.get("/v1/health").json()["features"]
     assert set(features["sources"]) == {"upload", "url"}
-    assert "output_formats" not in features and "task_model_output" not in features
     assert set(features["task_output_formats"]) == {"default", "html", "docx", "latex"}
+    assert "task_model_output" not in features
     assert "get" not in schema["paths"]["/v1/tasks"]
-    assert "/v1/files" not in schema["paths"]
-    assert {"TaskListItem", "TaskListResponse", "FileListResponse"}.isdisjoint(schema["components"]["schemas"])
+    assert {"TaskListItem", "TaskListResponse"}.isdisjoint(schema["components"]["schemas"])
+    if router_surface:
+        assert not any(path.startswith(("/v1/uploads", "/v1/parse/jobs")) for path in schema["paths"])
+        assert "/v1/files" not in schema["paths"]
+        assert "output_formats" not in features and "FileListResponse" not in schema["components"]["schemas"]
+    else:
+        for path, methods in [
+            ("/v1/parse/jobs", {"get", "post"}),
+            ("/v1/parse/jobs/{job_id}", {"get", "delete"}),
+            ("/v1/uploads", {"post"}),
+            ("/v1/uploads/{upload_id}", {"get"}),
+            ("/v1/uploads/{upload_id}/content", {"put"}),
+            ("/v1/uploads/{upload_id}/complete", {"post"}),
+            ("/v1/uploads/{upload_id}/cancel", {"post"}),
+            ("/v1/files", {"get"}),
+            ("/v1/files/{file_id}", {"get", "delete"}),
+        ]:
+            assert set(schema["paths"][path]) == methods, path
+        # jobs 面保留，它的产物槽词表也保留；两套词表各自存在，不互相冒充。
+        assert set(features["output_formats"]) == {
+            "markdown",
+            "middle_json",
+            "structured_content",
+            "layout_quality",
+            "layout_pdf",
+            "zip",
+        }
+        assert "FileListResponse" in schema["components"]["schemas"]
     status_properties = schema["components"]["schemas"]["TaskDetailResponse"]["properties"]
     assert {"status_url", "tier", "pending_uploads", "uploads", "include_model_output"}.isdisjoint(status_properties)
     file_properties = schema["components"]["schemas"]["TaskFileDetail"]["properties"]

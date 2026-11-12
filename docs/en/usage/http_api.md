@@ -34,10 +34,15 @@ Upstream exposes one async entry point, Tasks: `POST /v1/tasks` to create, `GET 
 `POST /v1/tasks/{task_id}/cancel` to cancel, plus per-file upload and result download.
 
 This fork additionally keeps the jobs surface: `POST /v1/parse/jobs`, `GET /v1/parse/jobs/{job_id}`,
-`GET /v1/parse/jobs` (listing), `/v1/uploads` and `GET /v1/files`. It is a **read-only projection** on top of
-Tasks: task state exists once, owned by the Tasks kernel, and jobs keeps no second state machine. A `job_id` *is*
+`GET /v1/parse/jobs` (listing), `/v1/uploads`, plus `GET /v1/files` (listing) and `DELETE /v1/files/{file_id}`. The
+jobs surface is a **read-only projection** on top of Tasks: task state exists once, owned by the Tasks kernel, and
+jobs keeps no second state machine. A `job_id` *is*
 the `task_id`, so `GET /v1/tasks/{job_id}` and `GET /v1/parse/jobs/{job_id}` describe the same task — only the status
 vocabulary differs (jobs receipts report `queued`, Tasks report `pending`／`running`／`completed`／`partial`).
+`GET／DELETE /v1/files` is a direct view of the FileStore: the listing is a paginated read, and `DELETE` removes the
+very file record the result link points at — afterwards both metadata and result download return 404. These extra
+surfaces exist only on the API Server; the Router surface matches upstream and exposes neither jobs／uploads nor the
+global file listing.
 
 Three behaviours exist only on the jobs surface: admission returns 429 when the queue is full, the receipt carries
 `queued_ahead`, and records survive a restart. Tasks that had not finished when the server stopped are marked

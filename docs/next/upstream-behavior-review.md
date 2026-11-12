@@ -454,7 +454,9 @@ Authorization（`forwarded_headers` 只滤 hop-by-hop 与 proxy 头），所以�
   `/v1/uploads*` 与 `/v1/parse/jobs*` 都不存在。`/v1/parse/jobs` 是立场；但 `/v1/uploads`
   在 fork 是**自引用**的——`api_server.py` 就把这个 URL 发给客户端。删它是公共 API 删除，
   需要决定；把它从 OpenAPI 里藏起来只为测试变绿更糟（路线存在而文档不写）。
-  **按立场保留，此处记录代价。**
+  **按立场保留，此处记录代价。**（2026-11-12 续：这条已落成断言——api-server 侧断投影存在且与
+  Tasks 状态一致，Router 侧断与上游同形；函数改名为 `test_removed_entries_gone_and_projection_surface_kept`，
+  见本文 D-13 一节。代价没有变，变的是它不再是红。）
 - 2 条 `test_task_split_responses`：OpenAPI 里 `DELETE /v1/files/{file_id}` 的存在性
   （上游是 405/不存在，fork 保留了 jobs 时代的删除路由）。同 D1-a。
 - 2 条 `test_engine_dead_lifecycle`：engine 失败时上游要求 `503` + `engine_dead`，fork 发
@@ -807,4 +809,34 @@ D-13 的验收是「逐个删除 `tests/unittest/conftest.py` 里 D1 的 skip／
   2 条是 D1-a 立场，按立场保留。
 - 中途曾在跳过表外的文件里改了两处测试，发现同一文件还有 10 处引用同一个已删除的辅助——
   改一半会留下 lint 红，已整体回退，整份文件的重构留给它自己那一轮。
+
+### D1-a 立场项：立场要写成断言，不能写成红（同日续）
+
+跳过表里最后两条「立场」项（`test_task_api` 4 条、`test_task_split_responses` 2 条）记的是
+「上游要求这些路由 404」。按 D1-a，jobs 面作为长期只读投影保留，为绿删表面正好违背已定立场——
+所以**该修的是断言，不是表面**。逐条实测后落地：
+
+- `GET /v1/parse/jobs/{task_id}`：api-server 侧从「断 404」改成断**投影一致性**（`job_id == task_id`
+  且状态与 Tasks 一致）。这才是 D1-a 真正承诺的东西——状态只有一份；只断「路由存在」会把第二个
+  状态机放过来。
+- `GET /v1/files` 与 `DELETE /v1/files/{id}`：api-server 侧断存在且形状正确（列表键集
+  `{object,data,first_id,last_id,has_more}`；删除回执 `{id,object,deleted}`）。
+- 路由与 OpenAPI 的存在性按**入口分侧**：`/v1/uploads*`、`/v1/parse/jobs*`、全局文件枚举只在
+  api-server 上暴露，**Router 面与上游同形**（D-14）。这些测试的 `service` fixture 同时跑
+  api／router 两侧，旧断言却把 api-server 的形状套到两侧——router 侧此前一直是靠「上游也没这些
+  路由」蒙绿的。
+- 实测纠正一处旧诊断：`DELETE /v1/files/{id}` 对已上传文件返回 **200 并真的删掉** `result_url`
+  指向的那条记录（删后元数据与下载都 404），不是「路由存在但拒绝」。Router 侧才是 405。
+- 文档同步：`docs/{zh,en}/usage/http_api.md` 的保留面清单补上 `DELETE /v1/files/{file_id}`，
+  并写明这些保留面只在 API Server 暴露。
+
+验收：两文件常规模式 **131 passed／0 failed**；Tasks parity 门禁基线从 6 failing 改写为
+**0 failing／243 passing**，复跑 no drift；完整套件身份门禁 **no new red**（1 条
+`test_kit_gradio_document_io[range]` 单跑通过＝负载 flake，跑完时 1 分钟负载 200）。
+**跳过表从 4 个模块缩到 2 个**：只剩 `test_parser_api_contract`（69 红，整份按上游对齐）与
+`test_server_tiers`（16 红＋真实 ONNX 设备选型，需隔离 fixture）。
+
+教训：**「立场」不是跳过表的合法终态**。立场要落成断言——哪一侧、什么形状、和上游差在哪；
+留在表里只会让下一轮把它当成「已知红」再抄一遍。
+
 

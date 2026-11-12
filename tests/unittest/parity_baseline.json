@@ -1,11 +1,4 @@
 {
-  "failed": [
-    "test_task_api::test_manifest_uploads_and_zip_only_status[api-False]",
-    "test_task_api::test_manifest_uploads_and_zip_only_status[api-True]",
-    "test_task_api::test_removed_lists_preserve_task_creation_query_and_cancel[api]",
-    "test_task_api::test_tasks_only_routes_and_health[api]",
-    "test_task_split_responses::test_openapi_separates_operation_schemas[api]",
-    "test_task_split_responses::test_split_responses_keep_ids_and_cancellation_results[api]"
-  ],
-  "passed": 237
+  "failed": [],
+  "passed": 243
 }

@@ -43,9 +43,11 @@ ModelJson 仅在解析内部使用，API、SDK、CLI 和 Gradio 均不输出模�
 `POST /v1/tasks/{task_id}/cancel` 取消，另有逐文件上传与结果下载。
 
 本 fork 额外保留 jobs 表面：`POST /v1/parse/jobs`、`GET /v1/parse/jobs/{job_id}`、`GET /v1/parse/jobs`（列表）、
-`/v1/uploads` 与 `GET /v1/files`。它是 Tasks 之上的**只读投影**：任务状态只有一份，由 Tasks 内核持有，
+`/v1/uploads`，以及 `GET /v1/files`（列表）与 `DELETE /v1/files/{file_id}`。jobs 面是 Tasks 之上的**只读投影**：任务状态只有一份，由 Tasks 内核持有，
 jobs 不维护第二个状态机。`job_id` 就是 `task_id`，`GET /v1/tasks/{job_id}` 与 `GET /v1/parse/jobs/{job_id}`
 查的是同一个任务，只是状态词表不同（jobs 回执用 `queued`，Tasks 用 `pending`／`running`／`completed`／`partial`）。
+`GET／DELETE /v1/files` 是 FileStore 的直接视图：列表只是分页读取，`DELETE` 删掉的就是结果链接指向的那条文件记录，
+删后元数据与结果下载都变 404。这些保留面只在 API Server 上暴露；Router 面与上游同形，不暴露 jobs／uploads 与全局文件枚举。
 
 只有 jobs 面提供的三件事：队列已满时提交返回 429；回执带 `queued_ahead`；跨重启仍能查到记录。
 服务重启时未结束的任务标为中断（`server_restarted`），不自动续跑；这类记录的详情 `files` 为空、

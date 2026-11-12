@@ -43,9 +43,11 @@ _COLLECT_IGNORE = [
     #
     # 剩下的分四类，理由必须分开写，不能混成一句「延后」：
     #
-    # 立场（D1-a：jobs 轮询路由与全局 /v1/files 的存在性，见 ADR-0041）：
-    #   test_task_api           — 4 条「上游要求这些路由 404」的计数断言；
-    #   test_task_split_responses — OpenAPI 里 DELETE /v1/files 的存在性 2 条。
+    # 立场（D1-a：jobs 轮询路由与全局 /v1/files 的存在性，见 ADR-0041）——**2026-11-12 已按立场
+    # 写进断言并移出两张表**：test_task_api 4 条、test_task_split_responses 2 条原先只写了上游
+    # 形状（要求这些路由 404／405、OpenAPI 里没有 DELETE /v1/files）。fork 的立场是 api-server 保留
+    # 投影面、Router 面不暴露，因此断言按 `test_transport` 分侧：api-server 断投影存在且与 Tasks
+    # 状态一致，Router 断与上游同形。立场本身没变，变的是它终于被写成了断言而不是红。
     #
     # 环境（与差异无关）——**2026-11-12 已解决**：本 venv 的 DocVortex 原生扩展此前缺失，
     # 现已按 fork 的 DocVortex checkout（`origin narrativeos/DocVortex`，`cb384b5`＝merge
@@ -84,8 +86,6 @@ _COLLECT_IGNORE = [
     "test_resource_retention.py",
     "test_engine_dead_lifecycle.py",
     "test_parser_api_contract.py",
-    "test_task_api.py",
-    "test_task_split_responses.py",
 ]
 
 # 复核开关打开时整表失效：这些文件全部照常收集，理由是否过期由实测回答，不由表格回答。
@@ -93,13 +93,16 @@ collect_ignore = [] if SYNC_PROBE else _COLLECT_IGNORE
 
 # 门禁给出的 8 条失败身份，逐条读过断言（旧结论建立在只数一个文件的漏测之上，作废）：
 #
-# 【fork 立场，保持不修】5 条
+# 【fork 立场，已写成断言】5 条 — **2026-11-12 收口**
 #   test_task_api:234 ×2 —— 上游断言 GET /v1/parse/jobs/{task_id} 404，该面在上游已删。
 #   test_task_api:1151  —— 上游断言 GET /v1/files 404，全局枚举在上游已删。
 #   test_split_responses:79 —— 404 对 405，同一族「上游删了这条路由」。
 #   test_split_responses:141、test_openapi_separates_operation_schemas ——
 #     OpenAPI 里 DELETE /v1/files 的存在性。
-#   依据 D1-a：jobs 面作为长期只读投影保留。为绿删表面正好违背已定立场。
+#   依据 D1-a：jobs 面作为长期只读投影保留。为绿删表面正好违背已定立场——所以修的是**断言**：
+#   api-server 侧断投影存在且与 Tasks 状态一致，Router 侧断与上游同形（Router 不暴露投影）。
+#   实测复核还纠正了一处旧诊断：DELETE 已上传文件在 api-server 上是 200 并**真的删掉**
+#   result_url 指向的那条记录（删后元数据与下载都 404），不是「路由存在但拒绝」。
 #
 # 【已修】test_task_http::test_router_keeps_tls_proxy_headers_on_the_public_hop_only
 #   根因不在 router，在 api-server：结果下载入口不支持 Range，`Range: bytes=0-31` 得到 200
@@ -114,10 +117,12 @@ collect_ignore = [] if SYNC_PROBE else _COLLECT_IGNORE
 #   invalid_upstream_response，状态码也从 401 掉进 502 分支。改成「只有 jobs 面保留 type」的
 #   反向判定；/v1/usage 不算 jobs 面——它同时是 Router 的能力预检端点，形状只能取上游那个。
 #
-# 【待查】1 条
+# 【已按立场写成断言】1 条 — **2026-11-12 收口**
 #   test_task_api::test_tasks_only_routes_and_health[api] —— 上游要求 OpenAPI 里没有
 #   /v1/uploads* 与 /v1/parse/jobs*；两者都是 fork 自引用的公共面（api_server.py:949 把
-#   /v1/uploads URL 发给客户端），删除属公共 API 删除，按立场保留。
+#   /v1/uploads URL 发给客户端），删除属公共 API 删除。断言改为按入口分侧：api-server 断
+#   投影存在且与 Tasks 一致，Router 断与上游同形。函数随之改名
+#   test_removed_entries_gone_and_projection_surface_kept。
 #
 PARITY_PROBE_ENV = "MINERU_PARITY_PROBE"
 
@@ -214,15 +219,13 @@ SYNC_DEFERRED_SKIPS: dict[str, list[str]] = {
     #       「推荐上限」与「API 开放集合」拆成两个变量，不再用一个变量同时断两件事。
     #   test_task_http                0 红：实测 60 passed，原先记的两条 WebUI 状态面板差异
     #       已不存在，移出两张表。
-    # 仍留在表里的四项：test_parser_api_contract（69 红，整份文件比上游旧，分桶见
+    # 仍留在表里的两项：test_parser_api_contract（69 红，整份文件比上游旧，分桶见
     # _COLLECT_IGNORE）、test_server_tiers（16 红且单跑会挂在真实 ONNX 设备选型上，启用前需要
-    # 隔离设备选型的 fixture）、test_task_api（4 条 D1-a 立场）、test_task_split_responses
-    # （2 条 D1-a 立场）。
+    # 隔离设备选型的 fixture）。原先记为「D1-a 立场」的 test_task_api（4 条）与
+    # test_task_split_responses（2 条）已按立场写成断言并移出，见 _COLLECT_IGNORE 的说明。
     "ADR-0039 延后项：api-server 采用上游 Tasks / tier 协商 / 启动校准结构": [
         "test_parser_api_contract",
         "test_server_tiers",
-        "test_task_api",
-        "test_task_split_responses",
     ],
     # ADR-0039 D2 / D-14 的 doclib 拆分已接线（入口与日志签名、每应用一个健康对象、
     # 入库/队列/执行平级组装、ParseWorkerPool 按两个服务构造），那 8 个模块实测
