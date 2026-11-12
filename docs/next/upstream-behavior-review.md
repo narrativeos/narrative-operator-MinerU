@@ -737,3 +737,74 @@ fork 的 `main` = 上游 `main` 的 merge + `block_id` 补丁，MinerU 的 git p
 | 装了 `onnxruntime-ep-webgpu` | 校准前多一次 adapter 探测子进程 | 测试定位「带请求 JSON 的那次调用」，不再取「最后一次调用」 |
 
 另注：0.6.16+ 会把 pypdfium2 解析到 5.15.x，仍在 `>=5.10.1,<6` 范围内，无需改 pin。
+
+## D-13 存量复核：一个坏掉的复核开关与四条真实差异（2026-11-12）
+
+D-13 的验收是「逐个删除 `tests/unittest/conftest.py` 里 D1 的 skip／ignore 条目并全绿」。这一轮
+数存量的时候，先发现的是**量具坏了**，不是差异。
+
+### 复核开关只对一半的表生效
+
+`MINERU_SYNC_PROBE=1` 的声明是「把两张延后清单**整体放开来跑**」，但实现里它只放开了
+`PARITY_PROBE_MODULES` 那六个 Tasks 面文件；`SYNC_DEFERRED_SKIPS` 里其余模块在开关打开时**仍然
+整片报 skipped**。于是上一轮写下的「`test_api_server_logging`／`test_api_offline_docs`／
+`test_hardware_recommendation` 单文件跑全绿，只有完整套件跑红」这句诊断，测量的时候三个文件
+一条都没跑过——skipped 被读成了绿。开关本身已修（两个探测开关的作用域分开），修完第一次实测：
+**21／2／1 条红，在单文件里就是红的**，与并行套件无关，也就不是「测试隔离缺失」。
+
+教训：**复核开关必须能用一条命令自证它放开了什么**。否则「我实测过了」这句话可以整段是假的，
+而且比没测过更糟——它带着实测的口气。
+
+### 四条真实差异
+
+1. **`--log-level` 越界改全局日志**（`test_api_server_logging` 21 红 → 0）。模块入口
+   `mineru.parser.api_server:main` 把 CLI 级别灌进 `configure_global_log_level(log_level)`，
+   于是 `--log-level` 连带改掉模型日志的 Loguru sink。fork 自己的
+   `docs/next/cli/mineru-kit-api-server.md`「服务日志级别」写的是「该参数**仅**控制服务侧日志，
+   Loguru 默认 sink 始终跟随全局 `log.level`」，kit 入口 `mineru/kit/commands/api_server.py` 也
+   早就是上游形（`configure_global_log_level()` 不带参数）。两个入口同一参数两种语义，代码还留着
+   一句与文档相反的 help 文本。改回上游形：全局级取全局配置，服务级取 `log_level or 全局级`。
+2. **离线文档整段没接线**（`test_api_offline_docs` 2 红 → 1 条立场）。`create_app` 用裸
+   `FastAPI(...)`，`/docs` 因此是 FastAPI 自带的 CDN 版页面，`/docs/assets/*` 404——而
+   `docs/zh/usage/http_api.md` 明写「JS/CSS/图标位于 `/docs/assets` 下并来自安装包」。
+   `fastapi-offline` 在 `pyproject.toml` 里是**声明依赖**却与 DocVortex 扩展不同：这里连装都没装。
+   按上游 `mineru/parser/api_server.py:1928-1985` 落地 `FastAPIOffline(static_url="/docs/assets/vendor")`
+   ＋四个文档路由（Swagger／ReDoc／替换 ReDoc 硬编码 CDN 图标的脚本／OAuth 回调）。
+3. **`root_path` 没从判据里剥掉**（同一文件的 401）。`_auth_middleware` 与所有
+   `_error_response_for_path(...)` 都用 `request.url.path`。Starlette 只在**路由匹配**时剥
+   `root_path`，`url.path` 里前缀还在，于是反代前缀部署下 `/mineru/docs` 不再命中公开前缀——
+   公开文档页平白 401；同一处判据还管错误体选形，`/mineru/v1/parse/jobs` 会被当成 Tasks 面，
+   错误体少一个 `type`，Router 的转发口把它判成无效上游响应，401 变 502（就是此前那串问题的
+   前缀版本）。新增 `_route_path(request)`，七处判据统一走它；文档页另用 `_route_root(request)`
+   拼资源 URL，与上游同形。
+4. **OpenAPI 不声明 bearer scheme**（同一文件的 `securitySchemes` KeyError）。fork 用中间件执行
+   鉴权，于是 OpenAPI 里没有 `securitySchemes`，`/docs` 里没有 Authorize 按钮，用户没法在文档里
+   试任何需要 key 的端点。上游用 app 级 `Depends(HTTPBearer(auto_error=False, ...))` **声明**它。
+   声明与执行分离着落地：契约按上游声明，拒绝行为仍由中间件决定，`auto_error=False` 保证这个
+   依赖不改变任何判定。
+
+### 一条被写歪的立场
+
+`test_hardware_recommendation` 那 1 条原先记成「ADR-0024：fork 的 standard 上限含 advanced」。
+实测两边**推荐**都是 `flash,basic,standard`；差异在 `/v1/tiers` 报的是**上限映射**而不是推荐集合
+——fork 的 `TIERS_BY_SERVER_TIER["standard"]` 含 advanced（`mineru/types.py:129`，语义是
+「advanced 不被自动选中，但显式请求合法」）。测试用一个变量同时断「推荐上限」和「API 开放集合」，
+就把立场显示成了 bug。断言据此拆成两个变量。写立场要写到**具体判据**，写到「某 ADR 的立场」就停手，
+下一轮会照着错的那句再错一遍。
+
+### 存量与验收
+
+- 移出两张表：`test_api_offline_docs`、`test_api_server_logging`、`test_hardware_recommendation`、
+  `test_task_http`（后者实测 60 passed，原先记的两条 WebUI 状态面板差异已不存在）。四文件常规
+  合跑 **169 passed / 0 failed**。
+- 完整套件身份门禁：**failing 0（基线 0）、passing 6260 → 6430、skipped 208 → 99、no drift**；
+  跑完时 1 分钟负载 142.6，没有需要单跑复核的新增红。
+- 跳过表从 8 个模块缩到 4 个。仍红的两项：`test_parser_api_contract` **69 条**（整份文件比上游旧：
+  `api_server.JobStore` 8、`mineru_config` 4、`MinerUApiParser` 的私有方法 16、
+  `include_model_output` 7、`OutputFileRef`／`_parse_result_from_job` 13 处引用等——旧说明写成
+  「一处 import」正是因为开关把整片 skip 掉了）；`test_server_tiers` 16 红且单跑会挂在真实 ONNX
+  设备选型上，启用前需要隔离设备选型的 fixture。`test_task_api` 4 条与 `test_task_split_responses`
+  2 条是 D1-a 立场，按立场保留。
+- 中途曾在跳过表外的文件里改了两处测试，发现同一文件还有 10 处引用同一个已删除的辅助——
+  改一半会留下 lint 红，已整体回退，整份文件的重构留给它自己那一轮。
+

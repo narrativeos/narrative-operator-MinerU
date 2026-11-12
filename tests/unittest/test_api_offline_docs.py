@@ -35,7 +35,10 @@ def test_offline_docs_resources_and_proxy_paths(tmp_path: Path, monkeypatch: pyt
         assert schema["components"]["securitySchemes"]["HTTPBearer"]["scheme"] == "bearer"
         assert client.get(root + "/v1/usage").status_code == 401
         assert client.get(root + "/v1/usage", headers={"Authorization": "Bearer secret"}).status_code == 200
-        for path, status_code in (("/v1/tasks", 405), ("/v1/files", 404)):
+        # fork 立场（ADR-0041 D1-a）：jobs 面作为长期只读投影保留，全局 /v1/files 因此存在。
+        # 上游删掉该面后原文是 ("/v1/files", 404)，fork 对应 200；这条差异是有意保留的，
+        # 与 test_task_api / test_task_split_responses 里的同族 404 断言一起记在 ADR-0041。
+        for path, status_code in (("/v1/tasks", 405), ("/v1/files", 200)):
             assert client.get(root + path, headers={"Authorization": "Bearer secret"}).status_code == status_code
 
 

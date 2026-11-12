@@ -54,27 +54,37 @@ _COLLECT_IGNORE = [
     # `test_task_tiers` 随即实测 101 passed，前两项因此移出本表；`test_task_http` 的真实文档／
     # URL／大页数用例同时转绿，门禁回到 failing 6 / passing 237 无 drift。构建配方见
     # docs/next/upstream-behavior-review.md 的「开发环境基线」。
+    # 同一类问题当天又犯了一次：pyproject 声明了 `fastapi-offline>=1.7.7,<2` 而 venv 里没装，
+    # 于是 test_api_offline_docs 的文档资源断言整片红，被读成「fork 没实现离线文档」。
+    # **声明的依赖没装 = 环境红，不是差异**；先查 `importlib.util.find_spec` 再下结论。
     #
     # 真实差异：
     #   test_engine_dead_lifecycle — 2 条：engine 失败时上游要求 503/engine_dead，fork 发
     #                               200/model_preload_failed；
-    #   test_task_http             — 2 条：fork 的 WebUI 状态面板结构（D-15）。原先同列的
-    #                               真实文档／URL／大页数用例是环境红，已随原生扩展修复转绿；
-    #   test_parser_api_contract   — 文件里有一处运行时 import
-    #                               api_client._parse_result_from_job，该私有辅助在上游
-    #                               7f250e23 已删除，启用前要改写这条测试走 Tasks 路径，
-    #                               不是加回兼容别名。
+    #   test_parser_api_contract   — **69 条红**，整份文件比上游旧，不是「一处运行时 import」：
+    #                               api_server.JobStore 8 条（D-13 P1 已退役）、
+    #                               api_server.mineru_config 4 条、MinerUApiParser 的
+    #                               _build_payload／_poll／_do_parse／_async_poll／
+    #                               _output_formats 16 条、include_model_output 7 条（fork 与
+    #                               上游的 api_client 里都没有这个参数）、api_server.OutputFileRef
+    #                               与 _parse_result_from_job 共 13 处引用（前者住在
+    #                               mineru.tasks.contracts，后者上游在 7f250e23 已删）、
+    #                               ParseResult(_model_output=…) 3 条、tier.HYBRID_EFFORT_CHOICES
+    #                               1 条。旧说明之所以写成「一处」，是因为当时的复核开关把整片
+    #                               都 skip 掉了，没人看得见。收口＝整份按上游当前版本对齐，
+    #                               不是补兼容别名，也不是逐处替换调用点（改一半会留下 lint 红）。
     #
-    # 测试隔离缺失（**单文件跑绿，完整套件 -n 8 跑红**，2026-11-12 用 HEAD 与改动后各跑一遍
-    # 全套按测试身份对照得出）：这三项依赖进程级的一次性状态（设备快照 / 日志与配置快照 /
-    # 资源保留计时），并行套件里邻居测试会先改到它们。移出本表前必须先在完整套件里绿。
+    # 测试隔离缺失：只剩下面三项（设备快照／素材租约／资源保留计时都是进程级一次性状态，
+    # -n 8 里邻居测试会先改到它们）。原先同列的 test_api_server_logging／test_api_offline_docs／
+    # test_hardware_recommendation **不是**隔离问题：它们在单文件里就红 21／2／1 条，根因在代码
+    # 与立场，已实测修复并移出两张表（见 SYNC_DEFERRED_SKIPS 的说明与
+    # docs/next/upstream-behavior-review.md 的 D-13 一节）。
     "test_parse_result_assets.py",
     "test_pdf_page_id.py",
     "test_resource_retention.py",
     "test_engine_dead_lifecycle.py",
     "test_parser_api_contract.py",
     "test_task_api.py",
-    "test_task_http.py",
     "test_task_split_responses.py",
 ]
 
@@ -173,9 +183,6 @@ SYNC_DEFERRED_SKIPS: dict[str, list[str]] = {
     # 具体分桶见 docs/next/decisions/0041-tasks-jobs-coexistence.md 的 P2 一节。
     #
     # test_v1_router 与 router 系列已复核转绿并移出本表。
-    # test_parser_api_contract 另有一条具体阻塞：文件里有一处运行时 import
-    # api_client._parse_result_from_job，该私有辅助在上游 7f250e23（Tasks 成为唯一异步
-    # 解析 API）里已删除。启用该文件前要把这条测试改写 Tasks 路径，不是加回兼容别名。
     # 2026-11-12 复核。判据是**完整套件（-n 8）里不新增红**，不是单文件跑绿——第一轮只按单文件
     # 结果把这一组从 16 项缩到 5 项，完整套件对照多出 75 条红，已按实测把 4 项放回。
     # 移出且完整套件对照确认不新增红：test_file_parse、test_hardware_info、
@@ -185,19 +192,36 @@ SYNC_DEFERRED_SKIPS: dict[str, list[str]] = {
     # 一律 eager import 全部命令模块，于是 mineru-kit --help 也把 fastapi / httpx /
     # mineru.parser 拖进进程。现在按显式映射惰性加载，帮助与版本路径不再触发重依赖。
     #
-    # test_api_server_logging / test_api_offline_docs / test_hardware_recommendation 是
-    # **测试隔离缺失**：单文件跑全绿，完整套件 -n 8 跑红 21 / 2 / 1 条。它们读的是进程级的一次
-    # 性状态（loguru 与配置快照、静态资源与代理路径的装配、设备与推荐的缓存），并行套件里会被
-    # 邻居测试先改到。修法是给这些测试显式隔离 fixture，不是把它们永久留在表里——见
-    # docs/next/backlog.md。
+    # 2026-11-12 第二轮（D-13）。上一轮把 test_api_server_logging／test_api_offline_docs／
+    # test_hardware_recommendation 记成「测试隔离缺失，单文件跑全绿」——**那句话是假的**：
+    # 当时的复核开关只对 PARITY_PROBE_MODULES 生效，这三个文件在开关打开时整片报 skipped
+    # （开关本身已修，见 pytest_collection_modifyitems 的说明）。按测试身份实测后：
+    #   test_api_server_logging      21 红 → **0**：模块入口 main() 把 --log-level 灌进
+    #       configure_global_log_level，而 fork 自己的
+    #       docs/next/cli/mineru-kit-api-server.md「服务日志级别」与 kit 入口写的都是
+    #       「仅服务侧，全局 loguru 始终跟随 log.level」。改回上游形（全局级与服务级分离），
+    #       CLI 帮助文本里那句「Also filters the Loguru default model-log sink」同步删掉。
+    #   test_api_offline_docs         2 红 → **1 条立场**：离线文档装配整段缺失（按上游
+    #       mineru/parser/api_server.py:1928-1985 落地 FastAPIOffline + /docs/assets 四路由）、
+    #       root_path 没从认证与错误体选形里剥掉（前缀部署下 /mineru/docs 平白 401，
+    #       /mineru/v1/parse/jobs 的错误体会少一个 type）、OpenAPI 不声明 bearer scheme
+    #       （/docs 里没有 Authorize 按钮）。剩下的一条是 D1-a 立场：GET /v1/files 在 fork
+    #       存在（200）而上游已删（404），断言已按 fork 事实改准并写明出处。
+    #   test_hardware_recommendation  1 红 → **0**：不是「12 核推荐含 advanced」——推荐在 fork
+    #       与上游都是 flash/basic/standard。差异在 `/v1/tiers` 报的是**上限映射**：fork 的
+    #       TIERS_BY_SERVER_TIER["standard"] 含 advanced（mineru/types.py:129，ADR-0024——
+    #       advanced 不被自动选中但显式请求合法），上游在那里只开到 standard。断言据此把
+    #       「推荐上限」与「API 开放集合」拆成两个变量，不再用一个变量同时断两件事。
+    #   test_task_http                0 红：实测 60 passed，原先记的两条 WebUI 状态面板差异
+    #       已不存在，移出两张表。
+    # 仍留在表里的四项：test_parser_api_contract（69 红，整份文件比上游旧，分桶见
+    # _COLLECT_IGNORE）、test_server_tiers（16 红且单跑会挂在真实 ONNX 设备选型上，启用前需要
+    # 隔离设备选型的 fixture）、test_task_api（4 条 D1-a 立场）、test_task_split_responses
+    # （2 条 D1-a 立场）。
     "ADR-0039 延后项：api-server 采用上游 Tasks / tier 协商 / 启动校准结构": [
-        "test_api_offline_docs",
-        "test_api_server_logging",
-        "test_hardware_recommendation",
         "test_parser_api_contract",
         "test_server_tiers",
         "test_task_api",
-        "test_task_http",
         "test_task_split_responses",
     ],
     # ADR-0039 D2 / D-14 的 doclib 拆分已接线（入口与日志签名、每应用一个健康对象、
@@ -222,16 +246,22 @@ SYNC_DEFERRED_SKIPS: dict[str, list[str]] = {
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
     """按 ADR-0039 的延后清单给相关测试打上 skip，保留可 grep 的理由。"""
     reasons = {module: reason for reason, modules in SYNC_DEFERRED_SKIPS.items() for module in modules}
-    # 上游对齐门禁（scripts/ci/check_tasks_parity.py）用这个开关把 Tasks 面的延后文件
-    # **放开来跑**，然后按「失败位置集合」与基线比对。跳过表是给人看的长期状态，
+    # 上游对齐门禁（scripts/ci/check_tasks_parity.py）用这两个开关把延后文件**放开来跑**，
+    # 然后按「失败身份集合」与基线比对。跳过表是给人看的长期状态，
     # 门禁要的是每次都能重新数一遍——靠人临时删表项去核对，就是这几轮里出过错的做法。
-    probing = os.environ.get(PARITY_PROBE_ENV) == "1" or SYNC_PROBE
+    #
+    # 两个开关的作用域**必须分开**。`MINERU_SYNC_PROBE` 的声明是「两张延后清单整体放开来跑」，
+    # 此前却只对 `PARITY_PROBE_MODULES` 生效——那三个「隔离缺失」模块在开关打开时仍然整片报
+    # skipped，于是「我实测过了」这句话是假的（2026-11-12 数 D-13 存量时暴露）。
+    parity_probing = os.environ.get(PARITY_PROBE_ENV) == "1"
     for item in items:
         module_module = getattr(item, "module", None)
         if module_module is None:
             continue
         module = module_module.__name__.rsplit(".", 1)[-1]
-        if probing and module in PARITY_PROBE_MODULES:
+        if SYNC_PROBE:
+            continue
+        if parity_probing and module in PARITY_PROBE_MODULES:
             continue
         reason = reasons.get(module)
         if reason is not None:

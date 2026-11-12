@@ -19,7 +19,7 @@ from mineru.kit.commands import hardware as hardware_cmd
 from mineru.kit.main import app as kit_app
 from mineru.model.runtime import device, llama_device, onnx_calibration_cache, onnx_device, tier_recommendation
 from mineru.parser import api_server
-from mineru.types import TIERS
+from mineru.types import TIERS, TIERS_BY_SERVER_TIER
 
 
 @pytest.fixture
@@ -150,14 +150,18 @@ def test_auto_cpu_api_defaults_and_rejects_higher_tiers(
     rendered = hardware_cmd.render_detection(data)
     assert f"推荐启动上限：{expected[-1]}" in rendered
     assert "5.5" not in rendered and "GPU 内存" not in rendered
+    # fork 立场：`/v1/tiers` 报的是**上限映射**而不是推荐集合——standard 上限仍接受 advanced
+    # 请求（mineru/types.py 的 TIERS_BY_SERVER_TIER，ADR-0024：advanced 不被自动选中，但显式
+    # 请求合法）。上游在这里直接等于推荐集合，因此 12 核时上游只开到 standard。
+    accepted = TIERS_BY_SERVER_TIER[expected[-1]]
     app = api_server.create_app(upload_dir=str(tmp_path))
     with TestClient(app) as client:
-        assert tuple(row["id"] for row in client.get("/v1/tiers").json()["data"]) == expected
+        assert tuple(row["id"] for row in client.get("/v1/tiers").json()["data"]) == accepted
         for options in ({}, {"tier": None}, {"tier": expected[-1]}):
             response = client.post("/v1/tasks", json={"files": [{"file_name": "test.pdf", "bytes": 1}], **options})
             assert response.status_code == 202
             assert app.state.task_store._records[response.json()["task_id"]].options.tier == expected[-1]
-        for tier in TIERS[len(expected) :]:
+        for tier in [tier for tier in TIERS if tier not in accepted]:
             response = client.post("/v1/tasks", json={"files": [{"file_name": "test.pdf", "bytes": 1}], "tier": tier})
             assert response.status_code == 400 and response.json()["error"]["code"] == "invalid_request"
             assert response.json()["error"]["param"] == "tier"

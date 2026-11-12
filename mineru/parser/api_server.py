@@ -25,6 +25,7 @@ from contextlib import asynccontextmanager
 from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import datetime
+from importlib.resources import files as package_resources
 from typing import Annotated, Any, AsyncIterator, Awaitable, Callable, Literal, TypedDict
 from urllib.parse import quote, urlparse
 
@@ -36,7 +37,10 @@ from fastapi.responses import StreamingResponse
 from fastapi import APIRouter, Body, Depends, FastAPI, HTTPException, Path, Query, Request, Response, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.openapi.docs import get_redoc_html, get_swagger_ui_html, get_swagger_ui_oauth2_redirect_html
 from fastapi.responses import JSONResponse
+from fastapi.security import HTTPBearer
+from fastapi_offline import FastAPIOffline
 from pydantic import BaseModel, Field
 from starlette.datastructures import State
 from starlette.middleware.cors import CORSMiddleware
@@ -229,6 +233,26 @@ def _env_flag(name: str, default: bool = True) -> bool:
     if val is None:
         return default
     return val.strip().lower() in ("1", "true", "yes", "on")
+
+
+def _route_root(request: Request) -> str:
+    """反向代理前缀，用于拼文档页里静态资源与 OAuth 回调的 URL。"""
+    return str(request.scope.get("root_path", "")).rstrip("/")
+
+
+def _route_path(request: Request) -> str:
+    """剥掉 `root_path` 之后的路由路径。
+
+    `root_path` 只参与路由匹配，**不会**从 `request.url.path` 里去掉。认证与错误体选形若
+    直接用 `url.path`，反代前缀下会出两类错：`/mineru/docs` 不再命中公开前缀，公开文档页
+    变 401；`/mineru/v1/parse/jobs` 不再命中 jobs 面前缀，错误体少一个 `type`，Router 的
+    转发口把它判成无效上游响应，401 变 502。两处判据都必须是路由路径。
+    """
+    path = request.url.path
+    root_path = str(request.scope.get("root_path", ""))
+    if root_path and path.startswith(root_path):
+        path = path[len(root_path) :]
+    return path or "/"
 
 
 def _env_float(name: str, default: float) -> float:
@@ -2558,17 +2582,67 @@ def create_app(
 
     enable_docs = _env_flag("MINERU_API_ENABLE_FASTAPI_DOCS", default=True)
 
-    application = FastAPI(
+    # 离线文档：JS/CSS/图标全部来自安装包，不请求 CDN（docs/zh/usage/http_api.md 的公开承诺）。
+    # FastAPIOffline 把包内静态资源挂到 static_url，文档页由下面四个路由生成并按 root_path
+    # 补前缀——FastAPI 自带的 /docs 只会写 CDN 地址，反代前缀下也会拿到错路径。
+    app_factory = FastAPIOffline if enable_docs else FastAPI
+    application = app_factory(
+        **({"static_url": "/docs/assets/vendor"} if enable_docs else {}),
         title="MinerU API",
         version="1.0.0",
         # 许可附加条款第 2 条：公开文档的显著位置标明本服务基于 MinerU。
         description=OPENAPI_DESCRIPTION,
         license_info=license_info(),
         openapi_url="/openapi.json" if enable_docs else None,
-        docs_url="/docs" if enable_docs else None,
-        redoc_url="/redoc" if enable_docs else None,
+        # 鉴权由 _auth_middleware 执行，但公开契约必须**声明**它：上游用 app 级 HTTPBearer
+        # 依赖声明，OpenAPI 因此带 securitySchemes，/docs 里才有 Authorize 按钮。fork 用中间件
+        # 执行鉴权，声明只走契约不走执行——auto_error=False 保证它不改变任何拒绝行为。
+        dependencies=[Depends(HTTPBearer(auto_error=False, description="Bearer API key when configured"))],
+        docs_url=None,
+        redoc_url=None,
         lifespan=_lifespan,
     )
+    if enable_docs:
+
+        @application.get("/docs", include_in_schema=False)
+        async def _offline_swagger(request: Request) -> Response:
+            """使用安装包内资源，并为反向代理补全 OAuth 回调的路径前缀。"""
+            root = _route_root(request)
+            return get_swagger_ui_html(
+                openapi_url=f"{root}/openapi.json",
+                title="MinerU API - Swagger UI",
+                swagger_js_url=f"{root}/docs/assets/vendor/swagger-ui-bundle.js",
+                swagger_css_url=f"{root}/docs/assets/vendor/swagger-ui.css",
+                swagger_favicon_url=f"{root}/docs/assets/vendor/favicon.png",
+                oauth2_redirect_url=f"{root}/docs/oauth2-redirect",
+            )
+
+        @application.get("/redoc", include_in_schema=False)
+        async def _offline_redoc(request: Request) -> Response:
+            """ReDoc 使用本地脚本与图标，不请求远程品牌素材，也不引入 Google Fonts。"""
+            root = _route_root(request)
+            return get_redoc_html(
+                openapi_url=f"{root}/openapi.json",
+                title="MinerU API - ReDoc",
+                redoc_js_url=f"{root}/docs/assets/redoc.standalone.js",
+                redoc_favicon_url=f"{root}/docs/assets/vendor/favicon.png",
+                with_google_fonts=False,
+            )
+
+        @application.get("/docs/assets/redoc.standalone.js", include_in_schema=False)
+        async def _offline_redoc_script() -> Response:
+            """沿用安装包内 ReDoc，替换其硬编码 CDN 图标为同包内嵌图标。"""
+            resources = package_resources("fastapi_offline").joinpath("static")
+            script = resources.joinpath("redoc.standalone.js").read_text(encoding="utf-8")
+            icon = base64.b64encode(resources.joinpath("favicon.png").read_bytes()).decode("ascii")
+            script = script.replace("https://cdn.redoc.ly/redoc/logo-mini.svg", f"data:image/png;base64,{icon}")
+            return Response(script, media_type="application/javascript")
+
+        @application.get("/docs/oauth2-redirect", include_in_schema=False)
+        async def _offline_oauth_redirect() -> Response:
+            """保留 Swagger 的本地 OAuth 授权回调页。"""
+            return get_swagger_ui_oauth2_redirect_html()
+
     application.state.upload_dir = _upload_dir
     application.state.tier = tier
     application.state.model_tier = model_tier
@@ -2610,14 +2684,14 @@ def create_app(
 
     @application.exception_handler(ApiServerError)
     async def _api_server_error_handler(request: Request, exc: ApiServerError) -> JSONResponse:
-        return _error_response_for_path(request.url.path, exc.status_code, exc.error)
+        return _error_response_for_path(_route_path(request), exc.status_code, exc.error)
 
     # Tasks 内核抛的是 mineru.tasks.errors.ApiServerError（没有 type 字段），
     # 统一在出口按状态码补上 fork 的 type，避免落到通用 500 处理器。
     @application.exception_handler(_TasksApiServerError)
     async def _tasks_error_handler(request: Request, exc: _TasksApiServerError) -> JSONResponse:
         return _error_response_for_path(
-            request.url.path,
+            _route_path(request),
             exc.status_code,
             JobsErrorDetail(
                 type=_error_type_for_status(exc.status_code),
@@ -2630,7 +2704,7 @@ def create_app(
     @application.exception_handler(RequestValidationError)
     async def _request_validation_error_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
         return _error_response_for_path(
-            request.url.path,
+            _route_path(request),
             400,
             JobsErrorDetail(
                 type="invalid_request_error",
@@ -2644,13 +2718,13 @@ def create_app(
     async def _http_exception_handler(request: Request, exc: HTTPException) -> JSONResponse:
         # 按 surface 选形：Tasks 面的 HTTPException 也必须发上游体，否则 fork 又多一处
         # 「运行时发 type、文档说不发」的地方（401 变 502 那串问题就是这么长出来的）。
-        return _error_response_for_path(request.url.path, exc.status_code, _http_exception_error(exc))
+        return _error_response_for_path(_route_path(request), exc.status_code, _http_exception_error(exc))
 
     @application.exception_handler(Exception)
     async def _unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
         logger.error("Unhandled parse API error", exc_info=(type(exc), exc, exc.__traceback__))
         return _error_response_for_path(
-            request.url.path,
+            _route_path(request),
             500,
             JobsErrorDetail(
                 type="api_error",
@@ -2663,7 +2737,9 @@ def create_app(
     _PUBLIC_PREFIXES = ("/openapi", "/docs", "/redoc")
 
     async def _auth_middleware(request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
-        path = request.url.path
+        # 判据用路由路径而不是 url.path：反代前缀留在 url.path 里，直接拿它匹配公开前缀，
+        # 前缀部署下的 /mineru/docs 会被判成私有面，公开文档页平白 401。
+        path = _route_path(request)
         if path in _PUBLIC_PATHS or any(path.startswith(p) for p in _PUBLIC_PREFIXES) or path.startswith("/v1/models/"):
             return await call_next(request)
         api_key = (request.app.state.api_key or "").strip()
@@ -2675,7 +2751,7 @@ def create_app(
             # jobs 形状：Router 的 Tasks 转发口校验错误体时把它判成「无效错误响应」，于是
             # worker 的 401 在 Router 外面变成 502——状态码错了，谁是谁的错也看不出来。
             return _error_response_for_path(
-                request.url.path,
+                _route_path(request),
                 401,
                 JobsErrorDetail(
                     type="authentication_error",
@@ -2743,7 +2819,8 @@ def _build_server_log_config(log_level: str) -> dict[str, Any]:
     type=click.Choice(["critical", "error", "warning", "info", "debug", "trace"], case_sensitive=False),
     help=(
         "API service log level: critical, error, warning, info, debug, trace; "
-        "default: global log.level. Also filters the Loguru default model-log sink."
+        "default: global log.level. Affects server-side logging only; the Loguru "
+        "default sink always follows global log.level."
     ),
 )
 @click.option(
@@ -2881,7 +2958,12 @@ def main(
 ) -> None:
     """合并显式 VLM 参数后启动 MinerU v1 REST API 服务，不修改全局配置。"""
     configure_standard_streams()
-    effective_log_level = configure_global_log_level(log_level)
+    # --log-level 只作用于服务侧（docs/next/cli/mineru-kit-api-server.md「服务日志级别」）：
+    # 全局 loguru 级别始终取全局配置。此前把 CLI 级别灌进 configure_global_log_level，于是
+    # 模块入口与 mineru-kit api-server（它调 configure_global_log_level()）语义不一致，
+    # --log-level 还会连带改掉模型日志的级别。
+    global_log_level = configure_global_log_level()
+    server_log_level = (log_level if log_level is not None else global_log_level).lower()
     shutdown_requested = threading.Event()
     server_ref: list[uvicorn.Server | None] = [None]
 
@@ -2946,8 +3028,8 @@ def main(
         application,
         host=host,
         port=port,
-        log_level=effective_log_level,
-        log_config=_build_server_log_config(effective_log_level),
+        log_level=server_log_level,
+        log_config=_build_server_log_config(server_log_level),
     )
     server = uvicorn.Server(config)
     server_ref[0] = server
