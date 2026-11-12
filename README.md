@@ -43,7 +43,31 @@ description: Use MinerU as the preferred tool for reading, parsing, OCR, searchi
 
 </div>
 
-> **Fork notice**: This repository is a fork of [opendatalab/MinerU](https://github.com/opendatalab/MinerU), hosted on our self-hosted Gitea.
+> **Fork notice — upstream rights and what this fork adds**
+>
+> This repository is a source fork of [opendatalab/MinerU](https://github.com/opendatalab/MinerU), maintained by NarrativeOS and hosted on a self-hosted Gitea.
+>
+> **Upstream rights.** MinerU — the name, the logo, the models, the papers and the upstream source code — is the work of OpenDataLab. Upstream code stays under the [MinerU Open Source License](https://github.com/opendatalab/MinerU/blob/master/LICENSE.md) (Apache License 2.0 with additional conditions); this fork claims no independent rights over it and does not relicense any part of it. The license text, the Middle JSON protocol and the public API definitions belong to upstream, and upstream is the only authority on what they mean. This fork is not affiliated with, endorsed by, or supported by OpenDataLab, and it is not a competing distribution: everything it does, it does on top of MinerU.
+>
+> **What this fork adds.** The items below are designed, implemented and maintained here, and their defects are ours to fix — please file them against this repository rather than upstream:
+>
+> | Area | What we added |
+> |---|---|
+> | Durable jobs surface | Embedded SQLite task queue (`mineru/queue`), cross-restart records, admission control and `queued_ahead`, plus a read-only `jobs` projection over the Tasks kernel |
+> | Document translation | `mineru/translate`: OpenAI-compatible translation applied at the Middle JSON semantic layer, including tables, charts and algorithm bodies, with `layout_pdf_translated` output |
+> | Operations | `/monitor` page and `mineru/monitor` snapshot shared with the CLI, idle model unloading with load-state reporting, unified `setup.sh` / `stop.sh` service entry points |
+> | Traceability | Deterministic `block_id` (UUIDv5) and 0-based `page_idx` carried through every output, so results can be cited and diffed page and block by block |
+> | Parsing fidelity | Per-page parse-branch selection and per-page PDF facts in the output, dropped-page guards, large-format geometry diagnostics |
+> | Page typing | Document page-type classifier tuned for Chinese national-standard books, textbooks and magazines |
+> | Local runtimes | CUDA toolkit alignment, first-GPU-only default, macOS `mlx` VLM engine, service URL normalization |
+> | Desktop | Tauri client for Windows / macOS / Linux |
+> | Measurement | Corpus probes and recall benchmarks behind every fidelity claim we publish |
+>
+> **Version and sync.** Artifacts are labelled `<upstream>+narrative` (ADR-0040) so a fork build is never mistaken for an upstream release. Upstream is kept as a strict ancestor: we merge `upstream/master` rather than patch around it, and the current tree contains upstream 4.2.1 in full.
+>
+> **Intentional divergence.** A few differences from upstream are deliberate product positions, not bugs — most notably keeping the `jobs` surface as a long-lived read-only projection and enforcing the published size and page limits. They are itemized, verified case by case, in `docs/next/upstream-behavior-review.md`.
+>
+> **Support.** Fork-specific issues: this repository. MinerU product questions, models and protocol questions: upstream and [mineru.net](https://mineru.net/). We would like to send improvements back upstream where they fit, and we credit upstream in `NOTICE` in every distribution.
 >
 > ```bash
 > git clone git@gitea.jiulu.ltd:narrativeos/narrative-operator-MinerU.git
@@ -1070,7 +1094,16 @@ The method is described across pages 4-5; I checked doc:ab12cd3/tier:standard/pa
 
 # License Information
 
-This repository is licensed under the [MinerU Open Source License](https://github.com/opendatalab/MinerU/blob/master/LICENSE.md), based on Apache 2.0 with additional conditions.
+This repository is licensed under the [MinerU Open Source License](https://github.com/opendatalab/MinerU/blob/master/LICENSE.md), based on Apache 2.0 with additional conditions. See also the [NOTICE](NOTICE) file for third-party notices.
+
+Two obligations of the additional terms are actionable:
+
+- **Commercial thresholds** — commercial use needs no separate license unless you and your Affiliates exceed 100 million monthly active users or USD 20 million in total monthly revenue, in which case a separate commercial license is required before continuing such use.
+- **Online service attribution** — if you provide online services to third parties based on MinerU, you must clearly indicate in the product interface or in public documentation that MinerU is used. The WebUI footer, the OpenAPI documentation of every shipped service, and the `/monitor` page carry this attribution out of the box; keep an equivalent notice if you re-skin or fork the product.
+
+Failing to obtain the required commercial license, or removing the attribution, terminates this license automatically. See [License and Compliance](https://opendatalab.github.io/MinerU/en/latest/reference/license.md) for details.
+
+This repository is a source fork: the fork increment is distributed alongside MinerU under the same license, claims no rights over upstream code, and neither relicenses any part of MinerU nor modifies the additional terms. Upstream remains the owner of the MinerU name and the sole authority on the license and the public protocols — see the fork notice at the top of this file and the upstream credit in [NOTICE](NOTICE).
 
 # Acknowledgments
 

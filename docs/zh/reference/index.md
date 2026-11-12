@@ -11,6 +11,7 @@
 - [Python SDK](../usage/sdk_api.md)
 
 - [输出文件说明](./output_files.md) - 详细介绍所有输出文件及其格式
+- [许可与合规](./license.md) - 许可条款、商业门槛与在线服务标识义务
 - [更新日志](./changelog.md) - 版本更新历史和发布说明
 
 ## 文档概览

@@ -1,0 +1,45 @@
+MinerU
+Copyright (c) Opendatalab. All rights reserved.
+
+This product includes software developed at OpenDataLab, and is licensed under
+the MinerU Open Source License (Apache License 2.0 with additional conditions),
+see LICENSE.md. The full text of Apache License 2.0 is available at
+https://www.apache.org/licenses/LICENSE-2.0.
+
+Fork and upstream rights
+------------------------
+
+This distribution is a source fork of MinerU, maintained by NarrativeOS at
+https://github.com/narrativeos/narrative-operator-MinerU. MinerU, its name and
+marks, and the upstream source code are the work of OpenDataLab. The fork
+increment is distributed together with MinerU under the same MinerU Open Source
+License and grants no rights over upstream code, does not relicense any part of
+it, and does not alter the additional terms published by the MinerU Team.
+Upstream remains the only authority on the license text, the Middle JSON
+protocol and the public API. This distribution is not affiliated with, endorsed
+by, or supported by OpenDataLab; fork-specific defects are maintained by the
+fork maintainers and should not be reported upstream.
+
+If you provide online services to third parties based on this product, the
+attribution obligation in Section 2 of the additional terms applies: the product
+interface or the publicly available documentation must clearly indicate that
+MinerU is used.
+
+Third-party notices
+-------------------
+
+Portions of this product are derived from or bundled with third-party works,
+each retained under its own license and copyright notice:
+
+- PaddleOCR / PaddleOCR2Pytorch (Apache License 2.0) — model code under
+  mineru/model/_internal/pytorchocr and mineru/model/table/rec/slanet_plus.
+- DocVortex — shared document model, rendering and export implementation.
+- PDF.js (Apache License 2.0) with bundled WebAssembly components under
+  mineru/resources/pdf_preview/vendor/pdfjs; see the LICENSE and LICENSE_*
+  files in that directory and its manifest.json provenance record.
+- Lucide icons (ISC License) — mineru/resources/gradio_header.html.
+- JSZip (MIT license) — mineru/resources/epub_preview.
+
+The upstream source revisions and checksums of vendored artifacts are recorded
+next to each artifact; redistributions must keep both this NOTICE file and the
+per-artifact license files alongside the corresponding sources.

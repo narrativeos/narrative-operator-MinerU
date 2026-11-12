@@ -50,6 +50,7 @@ from ..filetypes import (
     file_type_for_extension,
     is_flash_only_parse_extension,
 )
+from ..licensing import OPENAPI_DESCRIPTION, license_info
 from ..model.ocr.language import PUBLIC_OCR_LANGUAGES, validate_public_ocr_lang
 from ..model.runtime.lifecycle import models_warm, unload_idle_models
 from ..tasks.http import build_task_router
@@ -2592,6 +2593,9 @@ def create_app(
     application = FastAPI(
         title="MinerU API",
         version="1.0.0",
+        # 许可附加条款第 2 条：公开文档的显著位置标明本服务基于 MinerU。
+        description=OPENAPI_DESCRIPTION,
+        license_info=license_info(),
         openapi_url="/openapi.json" if enable_docs else None,
         docs_url="/docs" if enable_docs else None,
         redoc_url="/redoc" if enable_docs else None,

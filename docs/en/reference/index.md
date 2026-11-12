@@ -11,6 +11,7 @@ This section provides detailed reference materials for MinerU project. Here you 
 - [Python SDK](../usage/sdk_api.md)
 
 - [Output Files Documentation](./output_files.md) - Detailed explanation of all output files and their formats
+- [License and Compliance](./license.md) - License terms, commercial thresholds, and the online service attribution obligation
 - [Changelog](./changelog.md) - Version update history and release notes
 
 ## Documentation Overview

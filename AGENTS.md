@@ -211,3 +211,14 @@ PDF 字符、片段、行和矩形类型由 DocVortex 维护；项目不再依�
 - MinerU：共享 DocVortex 能力 → model/backend → parser/kit/doclib/cli。
 - `model/runtime` 继续负责 MinerU 设备、显存、ONNX 与本地模型生命周期；`model/registry.py`、`model/download.py` 保持产品模型管理职责。
 - 已迁移的 Flash、通用后处理、renderer 私有目录及共享 leaf utilities 不在 MinerU 中保留第二份实现。
+
+## 上游权益与署名规范
+
+本仓库是 `opendatalab/MinerU` 的 fork，写作与实现都要同时做到「说清自己的价值」和「承认上游的权益」。
+
+- 上游代码继续适用 MinerU 开源许可协议；fork 的增量与上游一同在同一协议下分发，**不主张对上游代码的权利、不重新授权、不改动 `LICENSE.md` 的附加条款**。`LICENSE.md` 的版权行归 MinerU Team，不得替换成本仓库。
+- 许可条款、Middle JSON 协议与公共 API 的解释权归上游。文档描述行为时区分「MinerU（上游）行为」与「fork 行为」，不要把 fork 的实现写成上游行为；有意差异记进 `docs/next/upstream-behavior-review.md`。
+- 归属与标识文案的唯一来源是 `mineru/licensing.py`（`LICENSE_URL` / `UPSTREAM_REPO_URL` / `FORK_REPO_URL` / `ATTRIBUTION_*`）。新增在线服务入口（WebUI、HTTP 服务、桌面端、监控页等）时必须从那里取标识并出现在界面或公开文档中，禁止在各入口自写一份文案。
+- 再分发必须带 `LICENSE.md` 与 `NOTICE`；`NOTICE` 保留上游与第三方署名，新增 vendored 资源时同步补一段第三方声明。
+- fork 自有模块（`mineru/queue`、`mineru/translate`、`mineru/monitor`、`mineru/parser/jobs_*`、`mineru/licensing.py`、`desktop/` 等）的缺陷由本仓库负责，issue 与 PR 不要提到上游；符合上游方向的改进可回流，回流时在 PR 中说明与 MinerU 的关系。
+- 防回归：`tests/unittest/test_licensing_compliance.py` 检查条款完整、入口标识存在、fork 声明同时含上游署名与增量清单。改动上述任一文件后必须跑它。

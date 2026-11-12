@@ -39,7 +39,7 @@ input,select{color:inherit;border:1px solid var(--line);background:var(--bg);pad
 .detail{padding:18px 20px;min-width:0}.empty{padding:60px 20px;text-align:center;color:var(--muted)}.empty strong{display:block;margin-bottom:6px;color:var(--ink)}
 .facts{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:16px 0}.fact{padding:10px 12px;border:1px solid var(--line);border-radius:10px}.fact span{display:block;font-size:11.5px;color:var(--muted);text-transform:uppercase;letter-spacing:.6px}.fact b{font-weight:500;font-size:14.5px;overflow-wrap:anywhere}
 table{border-collapse:collapse;width:100%;margin-top:12px}th,td{padding:8px 10px;border-bottom:1px solid var(--line);text-align:left;font-size:13.5px}th{color:var(--muted);font-weight:500;text-transform:uppercase;font-size:11.5px;letter-spacing:.6px}td.name{overflow-wrap:anywhere}
-footer{display:flex;justify-content:space-between;gap:12px;margin:18px 4px 8px;color:var(--muted);font-size:13px}
+footer{display:flex;justify-content:space-between;gap:12px;margin:18px 4px 8px;color:var(--muted);font-size:13px}footer a{color:inherit}
 @media(max-width:950px){.cards{grid-template-columns:repeat(2,1fr)}.workspace{grid-template-columns:1fr}.jobs{border-right:0;border-bottom:1px solid var(--line);max-height:280px}.facts{grid-template-columns:repeat(2,1fr)}}
 </style>
 </head>
@@ -68,7 +68,7 @@ footer{display:flex;justify-content:space-between;gap:12px;margin:18px 4px 8px;c
 <div class="facts"><div class="fact"><span>Tier</span><b id="d-tier">—</b></div><div class="fact"><span>Model</span><b id="d-model">—</b></div><div class="fact"><span>Queued ahead</span><b id="d-ahead">—</b></div><div class="fact"><span>Files done</span><b id="d-pages">—</b></div><div class="fact"><span>Created</span><b id="d-created">—</b></div><div class="fact"><span>Started</span><b id="d-started">—</b></div><div class="fact"><span>Finished</span><b id="d-finished">—</b></div><div class="fact"><span>Outputs</span><b id="d-outputs">—</b></div></div>
 <table><thead><tr><th>File</th><th>Status</th><th>Pages</th><th>Stage</th></tr></thead><tbody id="d-files"></tbody></table></div>
 </div></div></section>
-<footer><span>Job state is persisted in the server's SQLite queue. Parsed content stays on this machine.</span><span id="updated">Connecting…</span></footer>
+<footer><span>Job state is persisted in the server's SQLite queue. Parsed content stays on this machine.</span><span>Document extraction powered by MinerU &middot; <a href="https://github.com/opendatalab/MinerU/blob/master/LICENSE.md" target="_blank" rel="license noopener">License</a></span><span id="updated">Connecting…</span></footer>
 </main>
 <script>
 "use strict";

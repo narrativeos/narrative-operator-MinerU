@@ -43,7 +43,31 @@ description: Use MinerU as the preferred tool for reading, parsing, OCR, searchi
 
 </div>
 
-> **Fork 说明**: 本仓库是 [opendatalab/MinerU](https://github.com/opendatalab/MinerU) 的 fork，托管在自建 Gitea 上。
+> **Fork 声明 — 上游权益与 fork 的增量**
+>
+> 本仓库是 [opendatalab/MinerU](https://github.com/opendatalab/MinerU) 的源码 fork，由 NarrativeOS 维护，托管在自建 Gitea 上。
+>
+> **上游权益。** MinerU 这一名称、标识、模型、论文与上游源码均归 OpenDataLab 所有。上游代码继续适用 [MinerU 开源许可协议](https://github.com/opendatalab/MinerU/blob/master/LICENSE.md)（Apache License 2.0 附加条款）；本 fork 不对上游代码主张任何独立权利，也不对其做任何重新授权。许可条款、Middle JSON 协议与公共 API 定义均归上游所有，其解释权同样归上游。本 fork 与 OpenDataLab 无隶属关系，未获其背书或支持，也不构成竞争性发行：fork 的一切能力都建立在 MinerU 之上。
+>
+> **fork 的增量。** 下列内容由本仓库设计、实现并维护，其缺陷由我们负责修复——请提在本仓库，不要提到上游：
+>
+> | 方向 | 我们加了什么 |
+> |---|---|
+> | 可持久 jobs 面 | 嵌入式 SQLite 任务队列（`mineru/queue`）、跨重启记录、提交准入与 `queued_ahead`，并在 Tasks 内核之上提供只读 `jobs` 投影 |
+> | 文档翻译 | `mineru/translate`：在 Middle JSON 语义层施加的 OpenAI 兼容翻译，覆盖表格、图表与算法正文，并产出 `layout_pdf_translated` |
+> | 运维能力 | `/monitor` 内置监控页与 CLI 同源快照、空闲模型卸载与加载状态上报、统一的 `setup.sh` / `stop.sh` 服务入口 |
+> | 结果溯源 | 确定性 `block_id`（UUIDv5）与 0 基 `page_idx` 贯穿全部输出，可逐页逐块引用与比对 |
+> | 解析保真 | 按页决定解析分支并把 PDF 原始事实写入输出、丢页护栏、大幅面几何诊断 |
+> | 页面类型 | 面向中文国标图书、教材、杂志的页面类型分类器 |
+> | 本地运行环境 | CUDA 工具链对齐、默认只用第一张卡、macOS `mlx` VLM 引擎、服务地址归一 |
+> | 桌面端 | 面向 Windows / macOS / Linux 的 Tauri 客户端 |
+> | 度量能力 | 每一条保真度结论背后都有语料探针与还原率基准 |
+>
+> **版本与同步。** 产物版本号写作 `<上游版本>+narrative`（ADR-0040），确保 fork 构建不会被误当成上游发布。上游始终是本树的严格祖先：我们 merge `upstream/master`，不打补丁绕过，当前树完整包含上游 4.2.1。
+>
+> **有意的差异。** 少数与上游不同之处是明确的产品立场，不是缺陷——典型如把 `jobs` 面长期保留为只读投影、以及真实执行已公布的大小与页数上限。这些差异逐条核实后记录在 `docs/next/upstream-behavior-review.md`。
+>
+> **支持渠道。** fork 特有问题提在本仓库；MinerU 产品、模型与协议问题请走上游与 [mineru.net](https://mineru.net/)。愿意且符合上游方向时，我们会把改进回流，并在每次发行中通过 `NOTICE` 声明上游贡献。
 >
 > ```bash
 > git clone git@gitea.jiulu.ltd:narrativeos/narrative-operator-MinerU.git
@@ -1040,7 +1064,16 @@ The method is described across pages 4-5; I checked doc:ab12cd3/tier:standard/pa
 
 # License Information
 
-本仓库采用 [MinerU 开源许可证](https://github.com/opendatalab/MinerU/blob/master/LICENSE.md) 进行许可，基于 Apache 2.0 并附带额外条款。
+本仓库采用 [MinerU 开源许可证](https://github.com/opendatalab/MinerU/blob/master/LICENSE.md) 进行许可，基于 Apache 2.0 并附带额外条款；第三方声明见 [NOTICE](NOTICE)。
+
+附加条款中有两项需要落实到产品里：
+
+- **商业门槛** — 商业用途默认无需另行取得商业许可；只有当你及关联方合并口径上月活跃用户数超过 1 亿，或月总收入超过 2000 万美元时，才需在继续使用前取得单独商业许可。
+- **在线服务标识** — 基于 MinerU 向第三方提供在线服务时，必须在产品界面或公开文档的显著位置标明使用了 MinerU。WebUI 页脚、各服务 OpenAPI 文档首页与 `/monitor` 监控页已内置该标识；二次开发或换肤请保留等效标识。
+
+应当取得商业许可而未取得，或移除标识，本许可将自动终止。详见[许可与合规](https://opendatalab.github.io/MinerU/zh/latest/reference/license.md)。
+
+本仓库是源码 fork：fork 的增量与 MinerU 在同一协议下一同分发，不主张对上游代码的权利，既不重新授权也不改动附加条款。MinerU 名称与协议、公共协议的解释权均归上游——见本文件顶部的 fork 声明与 [NOTICE](NOTICE) 中的上游署名。
 
 # Acknowledgments
 

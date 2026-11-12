@@ -22,6 +22,7 @@ from ...filetypes import (
     PARSEABLE_EXTENSIONS,
     PDF_EXTENSIONS,
 )
+from ...licensing import LICENSE_URL
 from ...types import TIERS, ServerStartupTier, Tier, select_default_task_tier
 from ...utils.logger import configure_global_log_level
 from ...utils.stdio import configure_standard_streams
@@ -314,6 +315,18 @@ def _render_header() -> str:
     for placeholder, value in values.items():
         rendered = rendered.replace(placeholder, html.escape(value, quote=True))
     return rendered
+
+
+def _render_attribution() -> str:
+    """渲染许可附加条款第 2 条要求的在线服务标识，固定出现在界面底部。"""
+    return (
+        '<div class="mineru-kit-attribution">'
+        f"{localized_text('attribution_powered')}"
+        '<span class="mineru-kit-attribution-sep">·</span>'
+        f'<a class="mineru-kit-attribution-link" href="{LICENSE_URL}" target="_blank" rel="license noopener">'
+        f"{localized_text('attribution_license')}</a>"
+        "</div>"
+    )
 
 
 def _supported_file_types() -> list[str]:
@@ -641,6 +654,13 @@ def build_gradio_app(
                                 elem_classes=[f"mineru-kit-download-{format_name}"],
                             )
                 download_notice = gr.HTML(value="", elem_classes=["mineru-kit-download-notice"])
+
+        # 许可附加条款第 2 条：基于 MinerU 的在线服务必须在界面标明其使用了 MinerU。
+        gr.HTML(
+            _render_attribution(),
+            elem_classes=["mineru-kit-attribution-html"],
+            apply_default_css=False,
+        )
 
         artifact_state = gr.State(value=None)
         active_run_id = gr.Textbox(value="", visible=False)

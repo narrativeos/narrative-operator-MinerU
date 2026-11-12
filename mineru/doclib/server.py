@@ -15,6 +15,7 @@ from pydantic import ValidationError
 from ..config import Config, validate_doclib_token
 from ..errors import InvalidRequestError, MineruError, NotFoundError, error_response, http_status_for
 from ..filetypes import TEXT_EXTENSIONS, TEXT_FILE_TYPES
+from ..licensing import OPENAPI_DESCRIPTION, license_info
 from ..model.download import verify_model_repo
 from ..model.registry import ModelRepo, model_repos_for_tier
 from ..parser.page_range import (
@@ -165,6 +166,9 @@ class DoclibServer(AsyncDoclibInterface):
         validate_doclib_token(config.doclib.auth.token.get_secret_value())
         self.app = FastAPI(
             title=title,
+            # 许可附加条款第 2 条：公开文档的显著位置标明本服务基于 MinerU。
+            description=OPENAPI_DESCRIPTION,
+            license_info=license_info(),
             docs_url="/api/docs",
             redoc_url="/api/redoc",
             openapi_url="/api/openapi.json",

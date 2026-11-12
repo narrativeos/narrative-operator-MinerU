@@ -116,6 +116,7 @@ nav:
       - Migration to 4.1: reference/migration_4_1.md
       - Interface Migration: reference/api_migration.md
       - Output File Format: reference/output_files.md
+      - License: reference/license.md
       - Developer Reference: reference/development.md
       - Changelog: reference/changelog.md
     - &nav_faq
@@ -181,6 +182,7 @@ plugins:
             FAQ: 常见问题解答
             Reference: 参考资料
             Output File Format: 输出文件格式
+            License: 许可与合规
             Changelog: 更新日志
             Demo: 在线演示
   - mkdocs-video

@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "mineru"
 dynamic = ["version"]
 license = "LicenseRef-MinerU-Open-Source-License"
-license-files = ["LICENSE.md"]
+license-files = ["LICENSE.md", "NOTICE"]
 description = "A practical document parsing tool for converting PDF, OFD, EPUB, HTML, images, CSV, RTF, OOXML, and OpenDocument files into Markdown and JSON"
 readme = "README.md"
 requires-python = ">=3.11,<3.15"

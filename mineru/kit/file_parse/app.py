@@ -23,6 +23,7 @@ from starlette.requests import ClientDisconnect
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from ...filetypes import validate_parse_filename
+from ...licensing import OPENAPI_DESCRIPTION, license_info
 from ...task_types import TASK_OUTPUT_FORMATS
 from ...types import TIERS
 from .models import GatewayError, ParseOptions, Record
@@ -270,7 +271,14 @@ def create_app(settings: FileParseSettings, *, transport: httpx.AsyncBaseTranspo
         finally:
             await service.close()
 
-    application = FastAPI(title="MinerU File Parse", version="1", lifespan=lifespan)
+    application = FastAPI(
+        title="MinerU File Parse",
+        version="1",
+        # 许可附加条款第 2 条：公开文档的显著位置标明本服务基于 MinerU。
+        description=OPENAPI_DESCRIPTION,
+        license_info=license_info(),
+        lifespan=lifespan,
+    )
     application.add_middleware(ReceiveTimeoutMiddleware, timeout=settings.transfer_timeout)
 
     @application.exception_handler(GatewayError)

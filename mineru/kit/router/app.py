@@ -15,6 +15,7 @@ import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 
+from ...licensing import OPENAPI_DESCRIPTION, license_info
 from ...tasks.errors import ApiServerError
 from ...tasks.execution import TaskExecution
 from ...tasks.http import build_task_router
@@ -271,6 +272,9 @@ def create_app(
     application = FastAPI(
         title="MinerU V1 Router",
         version="1.0.0",
+        # 许可附加条款第 2 条：公开文档的显著位置标明本服务基于 MinerU。
+        description=OPENAPI_DESCRIPTION,
+        license_info=license_info(),
         lifespan=_lifespan,
     )
     application.state.settings = resolved_settings

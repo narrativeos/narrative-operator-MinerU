@@ -5,6 +5,8 @@ from __future__ import annotations
 import html
 import re
 
+from ...licensing import ATTRIBUTION_EN, ATTRIBUTION_ZH, LICENSE_LABEL_EN, LICENSE_LABEL_ZH
+
 # 每项依次为英文和简体中文；同时供 Gradio 属性、Python HTML 和前端事件使用。
 MESSAGES: dict[str, tuple[str, str]] = {
     "header_title": ("MinerU 4: Document Extraction", "MinerU 4：文档提取"),
@@ -25,6 +27,8 @@ MESSAGES: dict[str, tuple[str, str]] = {
     "homepage": ("Homepage", "主页"),
     "download": ("Download", "下载"),
     "header_api_docs_link": ("API Docs", "API 文档"),
+    "attribution_powered": (ATTRIBUTION_EN, ATTRIBUTION_ZH),
+    "attribution_license": (LICENSE_LABEL_EN, LICENSE_LABEL_ZH),
     "upload": ("Select a document to parse", "请选择要解析的文件"),
     "upload_drop": ("Choose, drop or paste a document or image", "选择、拖放或粘贴文件或图片"),
     "upload_choose": ("Choose", "选择"),
