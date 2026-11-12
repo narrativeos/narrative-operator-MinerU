@@ -100,18 +100,6 @@ def test_webui_console_script_targets_modern_command() -> None:
     assert project["project"]["scripts"]["mineru-webui"] == "mineru.kit.commands.webui:main"
 
 
-ADR_0039_GRADIO_DEFERRED = (
-    "ADR-0039: webui/gradio 的命令与托管参数结构本轮保留 fork 实现，"
-    "上游 mineru.cli.gradio_app.launch 结构留到 gradio 收口轮"
-)
-
-
-def _skip_deferred_webui_contract(value: object) -> None:
-    """webui 的参数面属于 ADR-0039 延后项，跳过上游形状的断言。"""
-    if value in {"webui", "mineru-webui", "mineru-webui-main"}:
-        pytest.skip(ADR_0039_GRADIO_DEFERRED)
-
-
 @pytest.mark.parametrize(
     ("args", "expected"),
     [
@@ -237,8 +225,6 @@ def test_standalone_command_help(
     expected_options: tuple[str, ...],
 ) -> None:
     """校验独立命令直接展示新版参数，且不暴露补全或额外子命令。"""
-    _skip_deferred_webui_contract(entrypoint.__name__ if callable(entrypoint) else "")
-    _skip_deferred_webui_contract(script)
     code = _invoke_standalone_command(monkeypatch, entrypoint, script, ["--help"])
     output = capsys.readouterr().out
 
@@ -435,7 +421,6 @@ def test_selected_commands_use_original_implementation_callbacks() -> None:
     ],
 )
 def test_directly_registered_command_help(command: str, expected_options: tuple[str, ...]) -> None:
-    _skip_deferred_webui_contract(command)
     result = runner.invoke(app, [command, "--help"])
 
     assert result.exit_code == 0
@@ -711,7 +696,6 @@ def test_api_server_rejects_backend_and_effort_options() -> None:
     ],
 )
 def test_server_commands_reject_startup_ocr_configuration(command: str, option: str) -> None:
-    _skip_deferred_webui_contract(command)
     """服务启动命令不再接受或展示 OCR 与语言配置，单次解析命令继续提供 OCR 参数。"""
     result = runner.invoke(app, [command, option, "ocr"])
     assert result.exit_code != 0

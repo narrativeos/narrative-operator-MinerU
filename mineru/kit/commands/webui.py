@@ -5,13 +5,11 @@ from __future__ import annotations
 import importlib.util
 import os
 from importlib.metadata import version
-from typing import Literal
 
 import typer
 from packaging.specifiers import SpecifierSet
 
-from ...model.ocr.language import validate_public_ocr_lang
-from ...types import SERVER_TIERS, ServerTier
+from ...types import SERVER_STARTUP_TIERS, ServerStartupTier
 from ...utils.i18n import t
 from ...utils.logger import configure_global_log_level
 from ...utils.stdio import configure_standard_streams
@@ -32,17 +30,22 @@ def _require_gradio_dependencies() -> None:
         )
 
 
-def _validate_server_tier(value: str) -> ServerTier:
-    """校验自动启动的本地 API server 能力档位。"""
-    if value not in SERVER_TIERS:
+def _validate_server_tier(value: str) -> ServerStartupTier:
+    """校验自动启动的本地 API server 能力档位。
+
+    启动面含 `auto`（`SERVER_STARTUP_TIERS`），与 `ManagedLocalApiServer` 和
+    `launch_gradio(tier=...)` 用的是同一套取值；实体档位集合 `SERVER_TIERS` 只用于
+    上限映射，不接受 `auto`。
+    """
+    if value not in SERVER_STARTUP_TIERS:
         exit_with_message(
             "invalid_request",
             t(
                 "Unsupported API server tier '{tier}'. Supported tiers: {tiers}",
                 tier=value,
-                tiers=", ".join(SERVER_TIERS),
+                tiers=", ".join(SERVER_STARTUP_TIERS),
             ),
-            "api_server_tier",
+            "tier",
         )
     return value  # type: ignore[return-value]
 
@@ -71,25 +74,24 @@ def launch_webui(
     max_pages: int | None = None,
     enable_example: bool = True,
     enable_api: bool = True,
-    latex_delimiters_type: Literal["a", "b", "all"] = "all",
-    api_server_tier: str = "standard",
+    tier: ServerStartupTier = "auto",
     api_server_concurrency: int = 1,
-    api_server_language: str = "ch",
     api_server_disable_image_analysis: bool = False,
     api_server_preload_models: bool = False,
 ) -> None:
-    """启动基于 MinerU V1 API 的 Gradio 文档解析界面（核心逻辑，可直接调用）。"""
+    """启动基于 MinerU V1 API 的 Gradio 文档解析界面（核心逻辑，可直接调用）。
+
+    转发的关键字必须是 `launch_gradio` 实际接受的参数集：`latex_delimiters_type` 与
+    `api_server_language` 不在其中，也不在托管 server 的命令行里（`--tier` 是唯一的
+    托管配置入口），曾照原样转发导致真实启动必然 TypeError。
+    """
     _require_gradio_dependencies()
     if server_port is not None:
         _validate_server_port(server_port)
     if max_pages is not None:
         _validate_positive_option(max_pages, name="max_pages")
     _validate_positive_option(api_server_concurrency, name="api_server_concurrency")
-    normalized_tier = _validate_server_tier(api_server_tier)
-    try:
-        normalized_language = validate_public_ocr_lang(api_server_language)
-    except ValueError as exc:
-        exit_with_message("invalid_request", str(exc), "api_server_language")
+    normalized_tier = _validate_server_tier(tier)
 
     from ..gradio.app import launch_gradio
 
@@ -104,10 +106,8 @@ def launch_webui(
             max_pages=max_pages,
             enable_example=enable_example,
             enable_api=enable_api,
-            latex_delimiters_type=latex_delimiters_type,
-            api_server_tier=normalized_tier,
+            tier=normalized_tier,
             api_server_concurrency=api_server_concurrency,
-            api_server_language=normalized_language,
             api_server_disable_image_analysis=api_server_disable_image_analysis,
             api_server_preload_models=api_server_preload_models,
         )
@@ -128,19 +128,14 @@ def webui_cmd(
     ),
     enable_example: bool = typer.Option(True, "--enable-example/--no-enable-example", help=t("Show local examples")),
     enable_api: bool = typer.Option(True, "--enable-api/--no-enable-api", help=t("Expose the Gradio event API")),
-    latex_delimiters_type: Literal["a", "b", "all"] = typer.Option(
-        "all", "--latex-delimiters-type", help=t("LaTeX delimiters used by the Markdown preview")
-    ),
-    api_server_tier: str = typer.Option(
-        "standard", "--api-server-tier", "--tier", help=t("Managed API server capability tier")
-    ),
+    tier: str = typer.Option("auto", "--tier", help=t("Managed API server capability tier")),
     api_server_concurrency: int = typer.Option(
         1, "--api-server-concurrency", "--concurrency", help=t("Managed server job concurrency")
     ),
-    api_server_language: str = typer.Option("ch", "--api-server-language", "--language", help=t("Managed server OCR language")),
     api_server_disable_image_analysis: bool = typer.Option(
         False,
-        "--api-server-disable-image-analysis", "--disable-image-analysis",
+        "--api-server-disable-image-analysis",
+        "--disable-image-analysis",
         help=t("Disable managed server image analysis"),
     ),
     api_server_preload_models: bool = typer.Option(
@@ -157,10 +152,8 @@ def webui_cmd(
         max_pages=max_pages,
         enable_example=enable_example,
         enable_api=enable_api,
-        latex_delimiters_type=latex_delimiters_type,
-        api_server_tier=api_server_tier,
+        tier=tier,
         api_server_concurrency=api_server_concurrency,
-        api_server_language=api_server_language,
         api_server_disable_image_analysis=api_server_disable_image_analysis,
         api_server_preload_models=api_server_preload_models,
     )

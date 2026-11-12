@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Iterator
 
 import pytest
 
@@ -205,19 +206,16 @@ SYNC_DEFERRED_SKIPS: dict[str, list[str]] = {
     # mineru/queue 退化为可选后端）不再由跳过表承载，见 docs/next/backlog.md 的 D-14
     # 与 docs/next/upstream-behavior-review.md 的 D-14 一节。
     #
-    # 「webui 采用上游 Gradio 命令与托管参数结构」这一组（test_kit_gradio）**留在表里，但理由换了**。
-    # 原先写的「结构延后」不是它红的原因。实测（2026-11-12，环境已按声明对齐：gradio 6.31.0、
-    # DocVortex 原生扩展已构建）：
-    #   环境项已消失——升级 gradio 后该文件从 36 红降到 14 红，PDF／转换类全部转绿。
-    #   剩下 14 条是真实缺陷加顺序依赖：`launch_webui` 向 `launch_gradio` 转发三个它不接受的关键字
-    #   （api_server_tier／api_server_language／latex_delimiters_type），真实路径必然 TypeError；
-    #   测试 mock 了 launch_gradio 所以看不见。命令门面还留着 `--api-server-tier` 别名并按
-    #   SERVER_TIERS 校验，于是 `--tier auto` 被拒——而 launch_gradio 与类型系统要的是
-    #   ServerStartupTier（含 auto，默认 auto）。明细与验收见 docs/next/backlog.md 的 D-28。
-    #   顺序依赖：同一批断言在与其他 kit 文件同跑时曾整文件通过，单跑则 14 红，属 D-26 一类。
-    "ADR-0039 延后项：webui 采用上游 Gradio 命令与托管参数结构": [
-        "test_kit_gradio",
-    ],
+    # 「webui 采用上游 Gradio 命令与托管参数结构」这一组（test_kit_gradio）已整组移出。
+    # D-28 实测修复（2026-11-12）：`launch_webui` 曾向 `launch_gradio` 转发三个它不接受的
+    # 关键字（api_server_tier／api_server_language／latex_delimiters_type），真实启动必然
+    # TypeError；命令门面还留着 `--api-server-tier` 别名并按 SERVER_TIERS 校验，于是
+    # `--tier auto` 被拒。三处都按 fork 自己已发布的规范改回：只留 `--tier`、默认 auto、
+    # 按 ServerStartupTier（含 auto）校验、以 `tier=` 转发；两个没有任何消费者的 CLI 选项
+    # （`--api-server-language`／`--latex-delimiters-type`）删除。测试侧同时删掉
+    # test_kit_commands.py 里的 ADR-0039 webui 跳过 helper（145 passed / 0 skipped），并新增
+    # tests/unittest/test_kit_webui_forwarding.py 用 AST 静态钉住转发关键字 ⊆ launch_gradio
+    # 参数集——当初 mock 掩盖了签名漂移，静态比对不再依赖 mock。
 }
 
 
@@ -238,3 +236,22 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         reason = reasons.get(module)
         if reason is not None:
             item.add_marker(pytest.mark.skip(reason=reason))
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _wide_terminal_for_cli_output() -> Iterator[None]:
+    """把测试环境的终端宽度钉宽，让 CLI 帮助断言与终端大小无关。
+
+    这类断言按**可见文本**匹配选项名（`"--max-pages" in unstyle(output)`），而 rich 会在
+    窄终端把选项名折行——同一个断言在 80 列终端红、在宽终端绿，红的是终端宽度而不是代码。
+    真实终端里选项始终完整存在，所以宽度属于环境，这里显式钉住并在使用后还原。
+    """
+    previous = os.environ.get("COLUMNS")
+    os.environ["COLUMNS"] = "200"
+    try:
+        yield
+    finally:
+        if previous is None:
+            os.environ.pop("COLUMNS", None)
+        else:
+            os.environ["COLUMNS"] = previous

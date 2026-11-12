@@ -507,6 +507,45 @@ jobs 面的体一个字没变。
 它不只盖住已知差异，也盖住新长出来的差异**——所以每轮收敛都要跑一次完整套件对照，光看
 `check_tasks_parity.py` 那 6 个 Tasks 文件是不够的。
 
+## D-28 修复：命令门面与 `launch_gradio` 的签名漂移
+
+**这条不需要产品决定。** 我上一轮把它登记成「要先决定两个 CLI 选项的去留」，那是错的——fork
+自己的规范早就定了，只是代码没跟上。三处依据：
+
+- `docs/next/cli/mineru-kit-webui.md` 的选项表只有 `--tier`（默认 `auto`），**没有** latex／language 选项；
+- `docs/{en,zh}/usage/cli_tools.md` 明写「旧参数 `--api-server-tier` 已移除」；
+- 上游派生的 `test_kit_gradio.py:805-817` **要求** `launch_gradio` 对 `api_server_language`／
+  `api_server_ocr_mode`／`api_server_no_*` 抛 `TypeError`。也就是说这些关键字被明确禁止存在，
+  而命令门面正在传它们。
+
+改的只有 `mineru/kit/commands/webui.py`：只留 `--tier`（删 `--api-server-tier` 别名）、默认 `auto`、
+按 `SERVER_STARTUP_TIERS`（含 `auto`，与 `ManagedLocalApiServer` 和 `launch_gradio` 同一套取值）
+校验、以 `tier=` 转发；删掉两个**没有任何消费者**的选项 `--api-server-language`／
+`--latex-delimiters-type`——全仓 grep：`latex_delimiters` 在 `mineru/kit` 下零引用，托管 server 的
+命令行里也没有 `--language`（`test_kit_gradio.py:803` 还专门断言不能有）。顺带这个入口不再顶层
+import `model.ocr.language`，帮助路径更轻。
+
+**当初测试为什么看不见**：唯一覆盖它的 `test_kit_gradio` mock 掉了 `launch_gradio`，签名漂移因此
+不可见。现在由 `tests/unittest/test_kit_webui_forwarding.py` 用 AST 静态断言「命令门面转发的关键字
+⊆ `launch_gradio` 参数集」，不导入 gradio、不 mock——这类缺陷再长一次就会直接红。同时删掉
+`test_kit_commands.py` 里的 ADR-0039 webui 跳过 helper（常量＋4 处调用）：那 145 条现在全绿，
+「结构延后」的理由对它已经不再成立。`test_kit_gradio` 整组从跳过表移出。
+
+**顺带治好一类伪红，也修正了 D-26 的边界。** CLI 帮助断言按**可见文本**匹配选项名
+（`"--max-pages" in unstyle(output)`），rich 在 80 列终端会把选项名折行——同一个断言单跑红、进
+完整套件绿。`tests/unittest/conftest.py` 因此加了一个 session 级 fixture 把 `COLUMNS` 钉到 200
+并在结束后还原：终端宽度属于环境，不是被测行为。这解释了一件事：`test_kit_commands`（4 条）与
+`test_kit_gradio_page_range`（2 条）**不是**「并行抖动」，是终端宽度；套件里剩下的真红只有
+`test_kit_launch` 的 2 条（GPU 拓扑参数 + 端口竞态，属环境/竞态，不是进程隔离）。
+
+**当前完整套件的真相（`-n 8`，按测试身份对照 HEAD）**：16 红 = 14 条 `test_url_source_security`
+（D-27）+ 2 条 `test_kit_launch`。本轮改动新增红 0、消失红 0，但多跑 192 个测试
+（6244 passed vs 6052，跳过 395→208）。下一个真实缺口是 D-27。
+
+**量数之前先认 flake**：`test_kit_launch.py::test_supervise_stops_siblings_when_one_exits` 在 `-n 8`
+负载下偶发（同一树两次套件跑一次 16 红一次 17 红，单跑 3/3 稳定通过）。所以套件红数在 16↔17 之间
+抖动时先按**测试身份**比，不要按总数比——这条属 D-26 的竞态一类，不是本轮改动造成的。
+
 ## 开发环境基线（会被误读成回归）
 
 本 venv 此前相对 `pyproject.toml` 落后三处，2026-11-12 全部按**声明**补齐。在此之前任何
@@ -527,12 +566,14 @@ jobs 面的体一个字没变。
    直接拒。升到 6.31.0（连带 gradio-client 2.7.2、新增 hf-gradio）后 `test_kit_commands` 5 条、
    `test_kit_gradio_page_range` 2 条、`test_kit_gradio` 22 条转绿。
 
-补齐之后完整套件从 **534 红** 降到 **17 红**，其中 14 条是 D-27、其余是 D-26 的并行抖动。
+补齐之后完整套件从 **534 红**降到 **16 红**，其中 14 条是 D-27、2 条是 `test_kit_launch`。
+
+（此处结论在 D-28 修复轮被修正：当时把另外 8 条 `test_kit_commands`／`test_kit_gradio_page_range` 说成「D-26 的并行抖动」，实测它们其实是**终端宽度**造成的伪红——完整套件里它们一直是绿的。见上一节。）
 
 **教训记在这里**：跳过表里的「环境」理由必须能被消掉。三项都消掉之后才第一次看见真实红集合，
 而它翻出了一条此前谁都不知道的缺陷——`mineru-kit webui` 的真实启动路径必然 `TypeError`
 （`launch_webui` 转发 `launch_gradio` 不接受的三个关键字），因为唯一覆盖它的测试 mock 了
-`launch_gradio`。详见 backlog 的 D-28。
+`launch_gradio`。详见 backlog 的 D-28（已修）。
 
 
 ## 复核开关
