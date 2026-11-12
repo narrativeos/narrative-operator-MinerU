@@ -74,10 +74,12 @@ D1 skip 标记同时删除。`test_vlm_config` 那条环境断言按 fork 事实
   `mineru.parser`、`mineru.model.download` 拖进了进程——重依赖没有按需惰性。与 P3 无关，
   是入口惰性问题。
 - `test_hardware_recommendation` 1 条（`[12-expected3]`）：12 核 CPU 时期望开放
-  `flash,basic,standard`，fork 实测多一个 `advanced`。根源是 `TIERS_BY_SERVER_TIER["standard"]`
-  按 ADR-0024 **含** advanced，上游不含。这是立场差异，不是接线缺失。
+  `flash,basic,standard`，fork 实测多一个 `advanced`。当时写作「`TIERS_BY_SERVER_TIER["standard"]`
+  按 ADR-0024 **含** advanced，上游不含，是立场差异」——**该诊断已作废**，它既违反 fork 自己的
+  ADR-0017 也违反现行 CLI 文档 §3，见下方「D-13 存量复核」的两处更正。
 - `test_server_tiers`：65 条里 16 红，而且**会挂在真实 ONNX 设备选型上**（单跑 600s 不退出）。
-  它假设 `create_app` 不碰设备；启用前要先给它一套隔离设备选型的 fixture，否则整文件不可跑。
+  当时写作「它假设 `create_app` 不碰设备，需要隔离 fixture」——**该诊断也已作废**，挂死另有原因，
+  见下方「D-13 存量复核」续。
 
 门禁基线随之从 `6 failing / 322 passing` 改为 `6 failing / 237 passing`：**失败位置不变**，
 少的 85 条来自 `test_task_tiers` 与 `test_native_server_contract`——它们已解跳、由正常套件
@@ -785,14 +787,21 @@ D-13 的验收是「逐个删除 `tests/unittest/conftest.py` 里 D1 的 skip／
    声明与执行分离着落地：契约按上游声明，拒绝行为仍由中间件决定，`auto_error=False` 保证这个
    依赖不改变任何判定。
 
-### 一条被写歪的立场
+### 一条被写歪的立场——以及它歪了两层
 
 `test_hardware_recommendation` 那 1 条原先记成「ADR-0024：fork 的 standard 上限含 advanced」。
 实测两边**推荐**都是 `flash,basic,standard`；差异在 `/v1/tiers` 报的是**上限映射**而不是推荐集合
-——fork 的 `TIERS_BY_SERVER_TIER["standard"]` 含 advanced（`mineru/types.py:129`，语义是
-「advanced 不被自动选中，但显式请求合法」）。测试用一个变量同时断「推荐上限」和「API 开放集合」，
-就把立场显示成了 bug。断言据此拆成两个变量。写立场要写到**具体判据**，写到「某 ADR 的立场」就停手，
-下一轮会照着错的那句再错一遍。
+——fork 的 `TIERS_BY_SERVER_TIER["standard"]` 含 advanced。测试用一个变量同时断「推荐上限」和
+「API 开放集合」，就把一个真 bug 显示成了立场。断言据此拆成两个变量——这一步是对的，但当时给
+它配的**结论是错的**：那不是什么 fork 立场。`mineru/types.py` 把 standard 上限开成含 advanced，
+同时违反 fork 自己的 ADR-0017（「Standard 上限不再隐含 Advanced」）与现行
+`docs/next/cli/mineru-kit-api-server.md` §3 的表格（`--tier standard` → 公开
+`flash`、`basic`、`standard`）；引入它的 commit `02b899ed` 理由是「上游把映射缩了，`/v1/tiers`
+少公告一档」，量的其实是**推荐集合**而不是**上限展开**，两件事被当成一件。映射已按文档收口为
+三档，与上游同形；需要 advanced 时显式用 advanced 上限。
+
+教训有两条：**「立场」不是跳过表的合法终态**，而且**写成立场前先查 fork 自己的文档怎么说**——
+文档与代码矛盾时，先假设其中一边写错了，而不是先假设代码代表某个未记录的立场。
 
 ### 存量与验收
 
@@ -838,5 +847,38 @@ D-13 的验收是「逐个删除 `tests/unittest/conftest.py` 里 D1 的 skip／
 
 教训：**「立场」不是跳过表的合法终态**。立场要落成断言——哪一侧、什么形状、和上游差在哪；
 留在表里只会让下一轮把它当成「已知红」再抄一遍。
+
+### test_server_tiers：旧开关残留与两处入口不一致（同日续）
+
+`test_server_tiers` 的 16 红加一次挂死，两条旧诊断（「需要设备选型 fixture」「`create_app` 不碰
+设备」）都不成立：整文件跑完只用 7 秒，红的是**表面**，挂的是**测试自己把服务起了起来**。
+
+1. **ADR-0017 已移除的开关还在独立模块入口上**。`mineru/parser/api_server.py` 的 CLI 仍带
+   `--no-flash` / `--no-advanced`，`create_app` 仍收 `tier=` / `no_flash=` / `no_advanced=`，并
+   把它们公告成 `state.flash_enabled`。同一件事在三处口径不一致：ADR-0017 写「均直接移除」，
+   `docs/next/cli/mineru-kit-api-server.md` 写「均不接受，也不保留别名」，`mineru-kit api-server`
+   入口确实没有——只有 `python -m mineru.parser.api_server` 这条有。测试
+   `test_removed_cli_options` 用 `CliRunner().invoke(api_server.main, ["--no-flash"])` 断「No such
+   option」，选项存在时它不报错而是**真的启动 uvicorn**，于是整份文件挂死。这就是那 600s 不退出
+   的全部原因，与 ONNX 设备选型无关。三处一并删掉，档位只由 `tiers=` / `--tier` 表达。
+2. **默认档公告与 Tasks 内核不同形**。`create_app` 用 `select_default_quality_tier`（只含
+   standard/basic）算 `state.default_tier`，而 `mineru/tasks/service.resolve_task_tier`、Gradio
+   与上游都用 `select_default_task_tier`（`standard → basic → flash → advanced`），CLI 文档 §3
+   的表格也按后者写。结果是只开放 flash 或 advanced 的服务把默认档公告成 `None`：同一个 PDF
+   不带 `tier` 打到 Tasks 面得 `flash`，打到 Jobs 投影面得 503。改回 task 顺序后两个面一致。
+3. **Jobs 面的轻量归一被挂在错误的前提上**。旧分支是「默认档为 `None` 时才把全轻量输入归一到
+   flash」，而 `resolve_task_tier` 是无条件先归一。按 ADR-0024（轻量输入不得产生 basic/standard
+   缓存）这条归一不该有前提，顺序改成与内核同形。
+
+这三条都不是 fork 立场：第 1 条被 fork 自己的 ADR 与 CLI 文档否掉，第 2、3 条是同一产品里两个
+入口各写一份规则，与昨天 `--log-level` 那一类完全同形。
+
+验收：`test_server_tiers` **65 passed／0 failed**（不再挂），`test_hardware_recommendation`
+**78 passed**；Tasks parity 门禁 **0 failing／243 passing、no drift**；完整套件身份门禁见下。
+**跳过表从 2 个模块缩到 1 个**：只剩 `test_parser_api_contract`（69 红，整份按上游对齐）。
+
+教训：**「测试跑不完」优先当成测试自己的问题去查**。一次挂死先怀疑用例里有没有真的起了进程，
+而不是先给被测代码安一个「它会碰硬件」的解释——后者写进跳过表后，下一轮就会照着去写一个用不上的
+fixture。
 
 

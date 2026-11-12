@@ -33,7 +33,7 @@ from mineru.parser.api_server import create_app
 def _app(tmp_path: Path, **kwargs: Any) -> Any:
     return create_app(
         upload_dir=str(tmp_path / "api"),
-        tier="flash",
+        tiers=("flash",),
         job_db_path=str(tmp_path / "queue.db"),
         **kwargs,
     )

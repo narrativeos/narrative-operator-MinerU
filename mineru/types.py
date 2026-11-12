@@ -126,8 +126,9 @@ SERVER_STARTUP_TIERS: tuple[ServerStartupTier, ...] = ("auto", *SERVER_TIERS)
 TIERS_BY_SERVER_TIER: dict[ServerTier, tuple[Tier, ...]] = {
     "flash": ("flash",),
     "basic": ("flash", "basic"),
-    # standard 是产品默认上限，仍接受 advanced 请求（ADR-0024）；advanced 作为显式上限等价于不封顶。
-    "standard": ("flash", "basic", "standard", "advanced"),
+    # 上限包含自身及全部较低档位；standard 上限不再隐含 advanced（ADR-0017 与
+    # docs/next/cli/mineru-kit-api-server.md §3），需要 advanced 时显式用 advanced 上限。
+    "standard": ("flash", "basic", "standard"),
     "advanced": ("flash", "basic", "standard", "advanced"),
 }
 

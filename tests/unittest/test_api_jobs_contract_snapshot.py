@@ -133,7 +133,7 @@ PDF_BYTES = b"%PDF-1.7\n%\xf6\xe4\xfc\xdf\n%%EOF\n"
 def _app(tmp_path: Path, **kwargs: Any) -> Any:
     return create_app(
         upload_dir=str(tmp_path / "api"),
-        tier="flash",
+        tiers=("flash",),
         job_db_path=str(tmp_path / "queue.db"),
         **kwargs,
     )

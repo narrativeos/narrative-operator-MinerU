@@ -22,7 +22,7 @@ def _app(tmp_path: Path) -> object:
     with mock.patch.object(api_server, "_preflight_tier_dependencies", lambda *a, **k: None):
         app = api_server.create_app(
             upload_dir=str(tmp_path / "api"),
-            tier="standard",
+            tiers=("flash", "basic", "standard"),
             allow_local_source=True,
             job_db_path=str(tmp_path / "queue.db"),
         )

@@ -45,7 +45,7 @@ def _app(tmp_path: Path, **overrides: Any) -> object:
     with mock.patch.object(api_server, "_preflight_tier_dependencies", lambda *a, **k: None):
         return api_server.create_app(
             upload_dir=str(tmp_path / "api"),
-            tier="flash",
+            tiers=("flash",),
             job_db_path=str(tmp_path / "queue.db"),
             **overrides,
         )

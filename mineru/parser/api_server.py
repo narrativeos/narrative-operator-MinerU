@@ -63,13 +63,11 @@ from ..tasks.service import TaskRecord, TaskStore
 from ..types import (
     OcrMode,
     SERVER_TIERS,
-    TIERS,
-    TIERS_BY_SERVER_TIER,
     DeploymentTier,
     PageInfo,
     ServerTier,
     Tier,
-    select_default_quality_tier,
+    select_default_task_tier,
 )
 from ..utils.async_utils import drain_future, run_sync
 from ..model.runtime.ownership import RuntimeOwner, runtime_owner
@@ -99,7 +97,7 @@ from .page_range import (
     format_page_range as _compact_page_numbers,
 )
 from .process_control import ManagedProcessControlWatcher
-from .server_tiers import model_tier_for_server_tiers, resolve_server_tiers
+from .server_tiers import model_tier_for_server_tiers, parse_server_tier, resolve_server_tiers
 from .url_source import UrlSourceTransport
 from .tier import (
     ParserRuntimeOptions,
@@ -135,7 +133,6 @@ from .payload_bytes import (
     text_utf8_bytes,
 )
 
-_DEFAULT_API_SERVER_TIER: ServerTier = "standard"
 _API_SERVER_LANGUAGES = PUBLIC_OCR_LANGUAGES
 _MAX_INLINE_BYTES_DEFAULT = 1024 * 1024
 _MAX_FILES_PER_JOB_DEFAULT = 100
@@ -1494,10 +1491,6 @@ def _job_can_default_to_flash(req: CreateJobRequest, file_store: FileStore) -> b
     )
 
 
-def _job_has_any_flash_only_inputs(req: CreateJobRequest, file_store: FileStore) -> bool:
-    return any(is_flash_only_parse_extension(_source_name(entry.source, file_store)) for entry in req.files)
-
-
 def _page_range_from_result_pages(pages: list[PageInfo]) -> str:
     page_numbers: list[int] = []
     for i, page in enumerate(pages):
@@ -1968,18 +1961,11 @@ async def create_job(
     # 按请求 tier 选择启动时预先解析好的 runtime；全轻量输入可按 ADR-0024 直接归一到 flash 执行。
     default_tier: Tier | None = request.app.state.default_tier
     can_default_to_flash = _job_can_default_to_flash(body, file_store)
-    if not request.app.state.flash_enabled and _job_has_any_flash_only_inputs(body, file_store):
-        _raise_api_error(
-            400,
-            error_type="invalid_request_error",
-            code="invalid_request",
-            message="Flash parsing is disabled in this server, but one or more inputs require the Flash backend",
-            param="files",
-        )
-    if body.tier is None and default_tier is None:
-        if can_default_to_flash:
-            body.tier = "flash"
-        else:
+    if body.tier is None:
+        # 与 tasks/service.resolve_task_tier 同序：全轻量输入先按 ADR-0024 归一到 flash，其余用服务
+        # 默认档；两条接单面因此不会再对同一批输入得出不同档位。
+        body.tier = "flash" if can_default_to_flash else default_tier
+        if body.tier is None:
             _raise_api_error(
                 503,
                 error_type="engine_error",
@@ -1989,8 +1975,6 @@ async def create_job(
                     "Pass tier='flash' explicitly for flash parsing."
                 ),
             )
-    else:
-        body.tier = body.tier or default_tier
     if body.tier is None:
         _raise_api_error(
             500,
@@ -2123,59 +2107,6 @@ def _server_tier_for_request_tiers(tiers: Sequence[Tier]) -> ServerTier:
     if "standard" in tiers or "advanced" in tiers:
         return "standard"
     return "basic" if "basic" in tiers else "flash"
-
-
-def _normalize_server_tier(tier: str | None) -> ServerTier:
-    """规范化 API server 的单个启动能力档位。
-
-    `auto` 归一为产品默认上限，仅用于**不跑启动校准**的路径（显式 `tiers=` 列表等）；
-    真正的 `auto` 在 `create_app` 里走 `resolve_server_tiers()` 的本次启动校准，跟上游同形。
-    其余取值与 `SERVER_TIERS` 一致。
-    """
-    if tier is not None and not isinstance(tier, str):
-        raise ValueError("Server tier must be a single value: auto, flash, basic, standard, or advanced")
-    normalized = (tier or _DEFAULT_API_SERVER_TIER).strip().lower()
-    if normalized == "auto":
-        return _DEFAULT_API_SERVER_TIER
-    if normalized in SERVER_TIERS:
-        return normalized  # type: ignore[return-value]
-    supported = ", ".join(("auto", *SERVER_TIERS))
-    raise ValueError(f"Unsupported server tier '{tier}'. Supported server tiers: {supported}")
-
-
-def _request_tiers_for_server_tier(tier: ServerTier, *, no_flash: bool, no_advanced: bool = False) -> list[Tier]:
-    """将单个启动档位展开为该进程可接受的请求 tier。"""
-    if tier == "flash" and no_flash:
-        raise ValueError("--tier flash cannot be combined with --no-flash")
-    return [
-        request_tier
-        for request_tier in TIERS_BY_SERVER_TIER[tier]
-        if (not no_flash or request_tier != "flash") and (not no_advanced or request_tier != "advanced")
-    ]
-
-
-def _declared_request_tiers(enabled: list[Tier], declared: Collection[Tier] | None) -> list[Tier]:
-    """把显式声明的请求档位限制在本进程已启用的集合内。
-
-    ``tiers`` 声明的是「这台服务对外接受哪些 tier」，不能越过 ``tier`` 与
-    ``--no-flash`` / ``--no-advanced`` 得出的能力上限。越界就在启动时立刻报错，
-    而不是等某次请求撞上 400 才知道配置写错了。
-    """
-    if declared is None:
-        return enabled
-    wanted = set(declared)
-    unknown = sorted(str(tier) for tier in wanted if tier not in TIERS)
-    if unknown:
-        raise ValueError(f"Unknown request tier(s): {', '.join(unknown)}")
-    if not wanted:
-        raise ValueError("tiers must contain at least one request tier")
-    beyond = [tier for tier in TIERS if tier in wanted and tier not in set(enabled)]
-    if beyond:
-        raise ValueError(
-            f"Tiers {', '.join(beyond)} are not served by this server; raise the server tier or drop "
-            "no_flash / no_advanced, or omit tiers to use the server default"
-        )
-    return [tier for tier in TIERS if tier in wanted]
 
 
 def _tiers_for_server_tiers(tiers: list[Tier]) -> list[TierInfoData]:
@@ -2395,10 +2326,7 @@ MONITOR_GPU_TIMEOUT_S = 1.5
 def create_app(
     *,
     upload_dir: str = "",
-    tier: ServerTier | None = None,
     tiers: Collection[Tier] | None = None,
-    no_flash: bool = False,
-    no_advanced: bool = False,
     concurrency: int = 1,
     url_timeout: int = 60,
     allow_local_source: bool = False,
@@ -2421,19 +2349,12 @@ def create_app(
     upload_dir:
         Directory for uploaded files and parse artifacts.
     tiers:
-        Exact request tiers this server accepts.  Must stay inside the ceiling
-        implied by ``tier`` / ``no_flash`` / ``no_advanced``; a wider declaration
-        fails at startup instead of surprising a client at request time.
+        Exact request tiers this server accepts.  Omit to publish the tiers
+        recommended for this host at startup; an explicit non-empty collection
+        is published as-is and skips that calibration.
     retention_seconds:
         Result lease window for both the Tasks store and the execution store.
         Defaults to the execution store's own default when not given.
-    tier:
-        Server capability ceiling. ``"flash"`` exposes Flash, ``"basic"``
-        exposes Flash and Basic, and ``"standard"`` exposes all request tiers.
-    no_flash:
-        Disable Flash advertisement and execution. Invalid with ``tier="flash"``.
-    no_advanced:
-        Disable Advanced advertisement and execution.
     concurrency:
         Maximum concurrent parse jobs (default 1).
     url_timeout:
@@ -2473,24 +2394,15 @@ def create_app(
     """
     upload_dir = upload_dir or ""
     vlm_config = (vlm_config if vlm_config is not None else get_config().model.vlm).model_copy(deep=True)
-    calibrating = tier is None or str(tier).strip().lower() == "auto"
-    tier = _normalize_server_tier(tier)
-    if calibrating and tiers is None:
-        # auto 且未声明 `tiers`：按本次启动的实测能力开放档位。显式 `tier=` 上限或显式
-        # `tiers=` 列表都是人工声明，不跑校准（上游同形）。
-        calibrated = resolve_server_tiers(None, vlm_config=vlm_config)
-        server_tiers = [
-            item for item in calibrated if (not no_flash or item != "flash") and (not no_advanced or item != "advanced")
-        ]
-        if not server_tiers:
-            raise ParseServerStartupError("at least one tier must be exposed")
-        tier = _server_tier_for_request_tiers(server_tiers)
-    else:
-        server_tiers = _declared_request_tiers(
-            _request_tiers_for_server_tier(tier, no_flash=no_flash, no_advanced=no_advanced), tiers
-        )
+    # 显式 `tiers=` 是人工声明的精确集合，跳过启动校准；省略才按本次启动的实测能力选档（上游同形）。
+    server_tiers = resolve_server_tiers(tiers, vlm_config=vlm_config)
+    tier = _server_tier_for_request_tiers(server_tiers)
     tier_runtime_options = _runtime_options_for_server_tiers(server_tiers)
-    default_tier = select_default_quality_tier(tier_runtime_options)
+    # 默认档位与 Tasks 内核（tasks/service.resolve_task_tier）、Gradio 与 CLI 文档同一套顺序：
+    # `standard -> basic -> flash -> advanced`。此前这里用只含 standard/basic 的质量顺序，于是
+    # 只开放 flash 或 advanced 的服务会把默认档公告成 None，同一请求在 Tasks 与 Jobs 两个面上
+    # 得出不同结论。
+    default_tier = select_default_task_tier(tier_runtime_options)
     # 模型准备看实际开放的档位，不看上限：只开放 flash 时不应预检 VLM / 预加载 Hybrid 模型。
     model_tier = model_tier_for_server_tiers(server_tiers)
     effort = effort_for_tier(model_tier or "flash")
@@ -2517,7 +2429,6 @@ def create_app(
         application.state.model_tier = model_tier
         application.state.server_tiers = tuple(server_tiers)
         application.state.default_tier = default_tier
-        application.state.flash_enabled = not no_flash
         application.state.tier_runtime_options = tier_runtime_options
         application.state.model_ids = _model_ids
         application.state.tiers = _tiers
@@ -2648,7 +2559,6 @@ def create_app(
     application.state.model_tier = model_tier
     application.state.server_tiers = tuple(server_tiers)
     application.state.default_tier = default_tier
-    application.state.flash_enabled = not no_flash
     application.state.tier_runtime_options = tier_runtime_options
     application.state.model_ids = _model_ids
     application.state.tiers = _tiers
@@ -2836,18 +2746,8 @@ def _build_server_log_config(log_level: str) -> dict[str, Any]:
     type=click.Choice(("auto", *SERVER_TIERS)),
     help=(
         "Server capability tier ceiling: auto, flash, basic, standard, advanced. "
-        "Defaults to standard, which accepts flash, basic, standard, and advanced requests."
+        "Defaults to auto, which publishes the tiers recommended for this host."
     ),
-)
-@click.option(
-    "--no-flash",
-    is_flag=True,
-    help="Disable Flash tier advertisement and execution.",
-)
-@click.option(
-    "--no-advanced",
-    is_flag=True,
-    help="Disable Advanced tier advertisement and execution.",
 )
 @click.option(
     "--concurrency",
@@ -2935,8 +2835,6 @@ def main(
     port: int,
     upload_dir: str,
     tier: ServerTier | None,
-    no_flash: bool,
-    no_advanced: bool,
     concurrency: int,
     url_timeout: int,
     allow_local_source: bool,
@@ -2998,9 +2896,7 @@ def main(
         )
         application = create_app(
             upload_dir=upload_dir,
-            tier=tier,
-            no_flash=no_flash,
-            no_advanced=no_advanced,
+            tiers=parse_server_tier(tier) if tier is not None else None,
             concurrency=concurrency,
             url_timeout=url_timeout,
             allow_local_source=allow_local_source,

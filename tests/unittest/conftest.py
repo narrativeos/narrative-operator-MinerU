@@ -148,10 +148,10 @@ SYNC_DEFERRED_SKIPS: dict[str, list[str]] = {
     # test_vlm_remote / test_parser_api_ocr 解跳过实测全绿，已整组移出本表。仍红的三个：
     # test_hardware_info 7 条 —— `mineru-kit hardware ... --help` 把 fastapi / mineru.parser
     #   拖进来了，重依赖没有按需惰性；
-    # test_hardware_recommendation 1 条 —— standard 上限是否含 advanced：fork 按 ADR-0024
-    #   含，上游不含，这是立场差异不是接线；
-    # test_server_tiers —— 65 条里 16 红，且**会挂在真实 ONNX 设备选型上**（单跑 600s 不
-    #   退出）。它假设 create_app 不碰设备；启用前要先给它隔离设备选型的 fixture。
+    # test_hardware_recommendation 与 test_server_tiers —— 2026-11-12 复核后转绿并移出：前者那
+    #   条不是立场，`TIERS_BY_SERVER_TIER["standard"]` 含 advanced 同时违反 fork 自己的 ADR-0017
+    #   与 CLI 文档 §3，映射已按文档收口；后者那 16 红加一次挂死是 api-server 还留着 ADR-0017
+    #   已移除的 `--no-flash` / `--no-advanced` 与 `create_app(tier=/no_flash=/no_advanced=)`。
     # test_api_model_ownership 里还剩一条文件内 skip：它要的是跳应用的 native
     # 会话归属（ADR-0039 D2），不是档位协商。
     #
@@ -213,19 +213,23 @@ SYNC_DEFERRED_SKIPS: dict[str, list[str]] = {
     #       （/docs 里没有 Authorize 按钮）。剩下的一条是 D1-a 立场：GET /v1/files 在 fork
     #       存在（200）而上游已删（404），断言已按 fork 事实改准并写明出处。
     #   test_hardware_recommendation  1 红 → **0**：不是「12 核推荐含 advanced」——推荐在 fork
-    #       与上游都是 flash/basic/standard。差异在 `/v1/tiers` 报的是**上限映射**：fork 的
-    #       TIERS_BY_SERVER_TIER["standard"] 含 advanced（mineru/types.py:129，ADR-0024——
-    #       advanced 不被自动选中但显式请求合法），上游在那里只开到 standard。断言据此把
-    #       「推荐上限」与「API 开放集合」拆成两个变量，不再用一个变量同时断两件事。
+    #       与上游都是 flash/basic/standard。差异在 `/v1/tiers` 的上限映射：fork 代码把
+    #       TIERS_BY_SERVER_TIER["standard"] 开成含 advanced，而 fork 自己的 ADR-0017 与
+    #       docs/next/cli/mineru-kit-api-server.md §3 都写「standard 不再隐含 advanced」，上游
+    #       也在那里只开到 standard。按文档收口映射（mineru/types.py），断言把「推荐上限」与
+    #       「API 开放集合」拆成两个变量这件事保留下来，但它不再是立场而是同一件事的两端。
     #   test_task_http                0 红：实测 60 passed，原先记的两条 WebUI 状态面板差异
     #       已不存在，移出两张表。
-    # 仍留在表里的两项：test_parser_api_contract（69 红，整份文件比上游旧，分桶见
-    # _COLLECT_IGNORE）、test_server_tiers（16 红且单跑会挂在真实 ONNX 设备选型上，启用前需要
-    # 隔离设备选型的 fixture）。原先记为「D1-a 立场」的 test_task_api（4 条）与
-    # test_task_split_responses（2 条）已按立场写成断言并移出，见 _COLLECT_IGNORE 的说明。
+    # 仍留在表里的一项：test_parser_api_contract（69 红，整份文件比上游旧，分桶见
+    # _COLLECT_IGNORE）。test_server_tiers 实测 65 passed 已移出：它的 16 红加一次挂死不是
+    # 「需要设备选型 fixture」，而是 api-server 还留着 ADR-0017 已移除的 `--no-flash` /
+    # `--no-advanced` 与 `create_app(tier=/no_flash=/no_advanced=)`——测试 invoke 那个 CLI 时会
+    # 真的起一个 uvicorn，这才是挂死的原因。顺带修掉两处入口不一致：默认档公告改用与
+    # tasks/service.resolve_task_tier、Gradio 与 CLI 文档同形的 select_default_task_tier；Jobs
+    # 面的全轻量输入归一不再只在默认档为 None 时才生效。原先记为「D1-a 立场」的
+    # test_task_api（4 条）与 test_task_split_responses（2 条）已按立场写成断言并移出。
     "ADR-0039 延后项：api-server 采用上游 Tasks / tier 协商 / 启动校准结构": [
         "test_parser_api_contract",
-        "test_server_tiers",
     ],
     # ADR-0039 D2 / D-14 的 doclib 拆分已接线（入口与日志签名、每应用一个健康对象、
     # 入库/队列/执行平级组装、ParseWorkerPool 按两个服务构造），那 8 个模块实测

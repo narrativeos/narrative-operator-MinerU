@@ -150,9 +150,9 @@ def test_auto_cpu_api_defaults_and_rejects_higher_tiers(
     rendered = hardware_cmd.render_detection(data)
     assert f"推荐启动上限：{expected[-1]}" in rendered
     assert "5.5" not in rendered and "GPU 内存" not in rendered
-    # fork 立场：`/v1/tiers` 报的是**上限映射**而不是推荐集合——standard 上限仍接受 advanced
-    # 请求（mineru/types.py 的 TIERS_BY_SERVER_TIER，ADR-0024：advanced 不被自动选中，但显式
-    # 请求合法）。上游在这里直接等于推荐集合，因此 12 核时上游只开到 standard。
+    # `/v1/tiers` 报的是推荐上限的上限展开（ADR-0017：上限包含自身及全部较低档位，standard 不再
+    # 隐含 advanced），因此 12 核 CPU 只开到 flash/basic/standard，与上游同形。advanced 需要显式
+    # 用 advanced 上限，自动推荐不会把请求默认档选成 advanced。
     accepted = TIERS_BY_SERVER_TIER[expected[-1]]
     app = api_server.create_app(upload_dir=str(tmp_path))
     with TestClient(app) as client:
