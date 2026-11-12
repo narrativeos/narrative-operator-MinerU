@@ -17,39 +17,68 @@ def isolate_onnx_device_selection(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(device_state, "_states", {})
 
 
+# 收敛复核开关：把上面两张延后清单**整体放开来跑**，用来回答「这条延后理由今天还成立吗」。
+# MINERU_PARITY_PROBE 只放开 Tasks 面并按失败位置比对基线；这个开关是给人做逐条收口用的，
+# 不参与常规套件。跳过表是长期状态，长期状态必须能被重新数一遍，否则差异会在没人看的时候
+# 自己长大——这几轮里出过的错就是这么来的。
+SYNC_PROBE_ENV = "MINERU_SYNC_PROBE"
+SYNC_PROBE = os.environ.get(SYNC_PROBE_ENV) == "1"
+
 # ADR-0039 记录本轮上游同步的两处延后：api-server 的 Tasks/tier/启动校准结构，以及
 # doclib 的 ingest/queue/execution 拆分。下列模块断言的是尚未接入的上游结构，在收口
 # 轮之前按模块跳过，避免把“有意延后”误读成“回归”。收口时删除本表并逐模块恢复。
 # doclib 那一组已在 D-14 S1 接线后整组恢复（见下方 SYNC_DEFERRED_SKIPS 的说明）。
 # ADR-0039：这些模块在导入期就依赖尚未接入的上游 Tasks / api-server 内部符号，
 # 因此整文件忽略（等价于按模块跳过）。收口轮接入上游结构后删除本列表。
-collect_ignore = [
-    "test_api_error_contract.py",
-    "test_async_job_lifecycle.py",
-    "test_engine_dead_lifecycle.py",
-    "test_file_parse_http.py",
-    "test_flash_csv.py",
-    "test_flash_epub.py",
-    "test_flash_html.py",
-    "test_flash_odf.py",
-    "test_flash_ofd.py",
-    "test_gradio_task_cancellation.py",
-    "test_kit_gradio_image_names.py",
+_COLLECT_IGNORE = [
+    # 2026-11-12 复核。先记方法上的教训：**「单文件放开来跑绿」不等于「可以移出跳过表」**。
+    # 第一轮用 MINERU_SYNC_PROBE 把这些文件单文件跑，144 passed / 2 failed，于是把表从 22 项
+    # 缩到 7 项；再用完整套件（-n 8）与 HEAD 逐测试身份对照，结果是**多 75 条红、0 条转绿**。
+    # 现在按完整套件的结果定表，判据是「完整套件里不新增红」，不是「单独跑绿」。
+    #
+    # 已移出且完整套件对照确认不新增红：test_api_error_contract、test_async_job_lifecycle、
+    # test_flash_csv/epub/html/ofd、test_gradio_task_cancellation、test_kit_gradio_image_names、
+    # test_task_file_states、test_task_outputs、test_task_response_contract。
+    #
+    # 剩下的分四类，理由必须分开写，不能混成一句「延后」：
+    #
+    # 立场（D1-a：jobs 轮询路由与全局 /v1/files 的存在性，见 ADR-0041）：
+    #   test_task_api           — 4 条「上游要求这些路由 404」的计数断言；
+    #   test_task_split_responses — OpenAPI 里 DELETE /v1/files 的存在性 2 条。
+    #
+    # 环境（与差异无关）——**2026-11-12 已解决**：本 venv 的 DocVortex 原生扩展此前缺失，
+    # 现已按 fork 的 DocVortex checkout（`origin narrativeos/DocVortex`，`cb384b5`＝merge
+    # upstream 0.6.21 ＋ block_id rebase）用 cargo 构建并装进 editable 源码树，
+    # `PROTOCOL_VERSION` 45 与 Python 侧一致。`test_file_parse_http`／`test_flash_odf`／
+    # `test_task_tiers` 随即实测 101 passed，前两项因此移出本表；`test_task_http` 的真实文档／
+    # URL／大页数用例同时转绿，门禁回到 failing 6 / passing 237 无 drift。构建配方见
+    # docs/next/upstream-behavior-review.md 的「开发环境基线」。
+    #
+    # 真实差异：
+    #   test_engine_dead_lifecycle — 2 条：engine 失败时上游要求 503/engine_dead，fork 发
+    #                               200/model_preload_failed；
+    #   test_task_http             — 2 条：fork 的 WebUI 状态面板结构（D-15）。原先同列的
+    #                               真实文档／URL／大页数用例是环境红，已随原生扩展修复转绿；
+    #   test_parser_api_contract   — 文件里有一处运行时 import
+    #                               api_client._parse_result_from_job，该私有辅助在上游
+    #                               7f250e23 已删除，启用前要改写这条测试走 Tasks 路径，
+    #                               不是加回兼容别名。
+    #
+    # 测试隔离缺失（**单文件跑绿，完整套件 -n 8 跑红**，2026-11-12 用 HEAD 与改动后各跑一遍
+    # 全套按测试身份对照得出）：这三项依赖进程级的一次性状态（设备快照 / 日志与配置快照 /
+    # 资源保留计时），并行套件里邻居测试会先改到它们。移出本表前必须先在完整套件里绿。
     "test_parse_result_assets.py",
-    "test_parser_api_contract.py",
     "test_pdf_page_id.py",
     "test_resource_retention.py",
-    # P2：create_app(tiers=..., retention_seconds=...) 已被 fork 接受；Router 的
-    # /v1/health 现在聚合 task_sources，级联后不再把自己降成「无上传通道」（原 503）。
-    # test_router_admin / test_router_cascade 已移出跳过表。
+    "test_engine_dead_lifecycle.py",
+    "test_parser_api_contract.py",
     "test_task_api.py",
-    "test_task_file_states.py",
     "test_task_http.py",
-    "test_task_outputs.py",
-    "test_task_response_contract.py",
     "test_task_split_responses.py",
-    "test_vlm_app_and_parser_snapshot_configuration.py",
 ]
+
+# 复核开关打开时整表失效：这些文件全部照常收集，理由是否过期由实测回答，不由表格回答。
+collect_ignore = [] if SYNC_PROBE else _COLLECT_IGNORE
 
 # 门禁给出的 8 条失败身份，逐条读过断言（旧结论建立在只数一个文件的漏测之上，作废）：
 #
@@ -134,11 +163,11 @@ SYNC_DEFERRED_SKIPS: dict[str, list[str]] = {
     # 第二轮复核（zip 结果包 + 真实下载 MIME + Tasks 能力声明按 build_task_output 取值之后）：
     # 这 6 个文件解除跳过 = 213 passed / 30 failed（原为 217 / 111）。
     # 第四轮收敛（file_name 改名、Tasks 面错误体去 type、_tiers_for_server_tiers 同名、
-# 逐文件回上报实际档位 parse.tier）之后：约 311 条里只剩 9 failed。
+    # 逐文件回上报实际档位 parse.tier）之后：约 311 条里只剩 9 failed。
     # 剩余差异集中在
     # test_task_api 的 4 条计数断言、结果流式读取守卫 2 条、OpenAPI DELETE /v1/files
     # 的表面差异 1 条、features.sources 词表归属 1 条、split_responses 计数 1 条。
-# 已消除：Files 词表、tier 档位列表、逐文件实际档位、Tasks 面错误体。
+    # 已消除：Files 词表、tier 档位列表、逐文件实际档位、Tasks 面错误体。
     # test_task_tiers / test_native_server_contract 仍属同一条「上游 tier 协商与校准」理由。
     # 具体分桶见 docs/next/decisions/0041-tasks-jobs-coexistence.md 的 P2 一节。
     #
@@ -146,22 +175,28 @@ SYNC_DEFERRED_SKIPS: dict[str, list[str]] = {
     # test_parser_api_contract 另有一条具体阻塞：文件里有一处运行时 import
     # api_client._parse_result_from_job，该私有辅助在上游 7f250e23（Tasks 成为唯一异步
     # 解析 API）里已删除。启用该文件前要把这条测试改写 Tasks 路径，不是加回兼容别名。
+    # 2026-11-12 复核。判据是**完整套件（-n 8）里不新增红**，不是单文件跑绿——第一轮只按单文件
+    # 结果把这一组从 16 项缩到 5 项，完整套件对照多出 75 条红，已按实测把 4 项放回。
+    # 移出且完整套件对照确认不新增红：test_file_parse、test_hardware_info、
+    # test_parse_result_assets、test_pdf_page_id、test_resource_retention、test_task_file_states、
+    # test_task_outputs、test_task_response_contract。
+    # test_hardware_info 那 7 条是真红，根因是入口惰性缺失：mineru.kit.commands 的包 __init__
+    # 一律 eager import 全部命令模块，于是 mineru-kit --help 也把 fastapi / httpx /
+    # mineru.parser 拖进进程。现在按显式映射惰性加载，帮助与版本路径不再触发重依赖。
+    #
+    # test_api_server_logging / test_api_offline_docs / test_hardware_recommendation 是
+    # **测试隔离缺失**：单文件跑全绿，完整套件 -n 8 跑红 21 / 2 / 1 条。它们读的是进程级的一次
+    # 性状态（loguru 与配置快照、静态资源与代理路径的装配、设备与推荐的缓存），并行套件里会被
+    # 邻居测试先改到。修法是给这些测试显式隔离 fixture，不是把它们永久留在表里——见
+    # docs/next/backlog.md。
     "ADR-0039 延后项：api-server 采用上游 Tasks / tier 协商 / 启动校准结构": [
-        "test_api_server_logging",
         "test_api_offline_docs",
-        "test_file_parse",
-        "test_hardware_info",
+        "test_api_server_logging",
         "test_hardware_recommendation",
-        "test_parse_result_assets",
         "test_parser_api_contract",
-        "test_pdf_page_id",
-        "test_resource_retention",
         "test_server_tiers",
         "test_task_api",
-        "test_task_file_states",
         "test_task_http",
-        "test_task_outputs",
-        "test_task_response_contract",
         "test_task_split_responses",
     ],
     # ADR-0039 D2 / D-14 的 doclib 拆分已接线（入口与日志签名、每应用一个健康对象、
@@ -169,6 +204,17 @@ SYNC_DEFERRED_SKIPS: dict[str, list[str]] = {
     # 78 passed，已整组移出本表。D-14 未完的部分（parse_svc 自持 QueueStore、
     # mineru/queue 退化为可选后端）不再由跳过表承载，见 docs/next/backlog.md 的 D-14
     # 与 docs/next/upstream-behavior-review.md 的 D-14 一节。
+    #
+    # 「webui 采用上游 Gradio 命令与托管参数结构」这一组（test_kit_gradio）**留在表里，但理由换了**。
+    # 原先写的「结构延后」不是它红的原因。实测（2026-11-12，环境已按声明对齐：gradio 6.31.0、
+    # DocVortex 原生扩展已构建）：
+    #   环境项已消失——升级 gradio 后该文件从 36 红降到 14 红，PDF／转换类全部转绿。
+    #   剩下 14 条是真实缺陷加顺序依赖：`launch_webui` 向 `launch_gradio` 转发三个它不接受的关键字
+    #   （api_server_tier／api_server_language／latex_delimiters_type），真实路径必然 TypeError；
+    #   测试 mock 了 launch_gradio 所以看不见。命令门面还留着 `--api-server-tier` 别名并按
+    #   SERVER_TIERS 校验，于是 `--tier auto` 被拒——而 launch_gradio 与类型系统要的是
+    #   ServerStartupTier（含 auto，默认 auto）。明细与验收见 docs/next/backlog.md 的 D-28。
+    #   顺序依赖：同一批断言在与其他 kit 文件同跑时曾整文件通过，单跑则 14 红，属 D-26 一类。
     "ADR-0039 延后项：webui 采用上游 Gradio 命令与托管参数结构": [
         "test_kit_gradio",
     ],
@@ -181,7 +227,7 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     # 上游对齐门禁（scripts/ci/check_tasks_parity.py）用这个开关把 Tasks 面的延后文件
     # **放开来跑**，然后按「失败位置集合」与基线比对。跳过表是给人看的长期状态，
     # 门禁要的是每次都能重新数一遍——靠人临时删表项去核对，就是这几轮里出过错的做法。
-    probing = os.environ.get(PARITY_PROBE_ENV) == "1"
+    probing = os.environ.get(PARITY_PROBE_ENV) == "1" or SYNC_PROBE
     for item in items:
         module_module = getattr(item, "module", None)
         if module_module is None:

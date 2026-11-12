@@ -440,21 +440,115 @@ Authorization（`forwarded_headers` 只滤 hop-by-hop 与 proxy 头），所以�
 
 ## 已知未对齐项
 
-上游 Tasks 面测试当前 7 条失败：
+上游 Tasks 面测试当前 8 条真实失败（另有一批**环境**红，见下面「当前 venv 的 DocVortex
+原生扩展缺失」一节，别把它们读成回归）：
 
-- 5 条是 jobs 轮询路由与全局 `/v1/files` 的存在性（上节的实现替换所致，按 D1-a 保留）。
+- 4 条是 jobs 轮询路由与全局 `/v1/files` 的存在性（上节的实现替换所致，按 D1-a 保留）。
 - `test_tasks_only_routes_and_health[api]`（`test_task_api.py:1166`）：上游要求 OpenAPI 里
   `/v1/uploads*` 与 `/v1/parse/jobs*` 都不存在。`/v1/parse/jobs` 是立场；但 `/v1/uploads`
-  在 fork 是**自引用**的——`api_server.py:949` 就把这个 URL 发给客户端，并且它列在
-  `api_errors.py:62` 的 Tasks 面前缀里。删它是公共 API 删除，需要决定；把它从 OpenAPI 里藏起来
-  只为测试变绿更糟（路线存在而文档不写）。**按立场保留，此处记录代价。**
-- `test_hash_preflight_sends_only_missing_file_bytes[router]`（`test_task_http.py:379`）：
-  带错误凭证的请求经 Router 应返回 401，fork 返回 **502**。症状已测到：不是 worker 的状态码被
-  改写，而是 `proxy.py:116` 把 `httpx.HTTPError` 统一包成 `upstream_unavailable`。
-  **这是可对齐的代码项**，需要带 router 日志定位那一次请求为什么走成传输错误。
+  在 fork 是**自引用**的——`api_server.py` 就把这个 URL 发给客户端。删它是公共 API 删除，
+  需要决定；把它从 OpenAPI 里藏起来只为测试变绿更糟（路线存在而文档不写）。
+  **按立场保留，此处记录代价。**
+- 2 条 `test_task_split_responses`：OpenAPI 里 `DELETE /v1/files/{file_id}` 的存在性
+  （上游是 405/不存在，fork 保留了 jobs 时代的删除路由）。同 D1-a。
+- 2 条 `test_engine_dead_lifecycle`：engine 失败时上游要求 `503` + `engine_dead`，fork 发
+  `200` + `model_preload_failed`。这条**不是**立场，是待修的行为差异。
+- 2 条 `test_task_http::test_real_gradio_handler_uses_tasks_and_saves_artifacts`：断言上游
+  Gradio 的状态面板结构，fork 的 WebUI 是自有实现（D-15）。
+
+已消除、不再计入差异：`test_hash_preflight_sends_only_missing_file_bytes[router]`
+（带错误凭证经 Router 的 401→502）本轮实测转绿——根因是错误体形状，不是传输层，见下面
+「2026-11-12 收敛轮」。
 
 逐条定性见 `tests/unittest/conftest.py` 表旁注释，数量由 `scripts/ci/check_tasks_parity.py`
-按测试身份统计。
+按测试身份统计；整表复核用 `MINERU_SYNC_PROBE=1`（见「复核开关」一节）。
+
+## 2026-11-12 收敛轮：错误信封、OpenAPI 组件名与帮助路径
+
+这一轮的原则是**能对齐的先对齐，立场才留著**，并且每条都先实测再改表。
+
+**错误信封按 surface 分形，文档与运行时必须一致。** 之前 `api_server` 的每条路由都把
+fork 的 jobs 错误模型（带必填 `type`）写进 OpenAPI，但出口 `_error_response_for_path`
+只对 jobs 前缀发那个形状——于是 Tasks 面的路由**文档描述的是自己不发的形状**。本轮：
+
+- `_ERR_*` 映射改用上游的 `mineru.tasks.contracts.ErrorResponse`；只有 `/v1/parse*` 用
+  新的 `_JOBS_ERR_*`。`/v1/health` 的内联 `responses` 同样换成上游模型。
+- `JOBS_SURFACE_PREFIXES` 从 `("/v1/parse/jobs", "/v1/files", "/v1/parse")` 收窄到
+  `("/v1/parse",)`。依据是快照只在 `/v1/parse/jobs*` 上钉住带 `type` 的信封
+  （`test_api_jobs_contract_snapshot` 的 `ERROR_ENVELOPE_KEYS` 只出现在那两个端点），
+  `/v1/files*` 没有任何契约钉它，取上游形状。
+- Tasks 面的 `param` 缺省时**不再发 `"param": null`**，整个键不出现——上游就是这样的。
+- `HTTPException` 与未捕获异常处理器也走 `_error_response_for_path`，不再固定发 jobs 形。
+
+**OpenAPI 组件名归还上游。** fork 的 `api_errors.ErrorDetail` 与上游的
+`tasks.contracts.ErrorDetail` 同名，FastAPI 遇到同名模型会把**两个都**改成模块限定名，
+于是公共契约里的 `ErrorDetail` 消失（`test_api_error_contract` 的 `KeyError`）。fork 的模型
+改名 `JobsErrorDetail` / `JobsErrorResponse`，上游那个重新占回 `ErrorDetail`。这是纯命名，
+jobs 面的体一个字没变。
+
+**帮助路径不再拖重依赖。** `mineru/kit/commands/__init__.py` 一律 eager import 全部命令
+模块，`mineru-kit --help` 因此把 `fastapi` / `httpx` / `mineru.parser` / `mineru.config`
+拖进进程（`test_hardware_info` 的 7 条红）。改成显式映射 + `__getattr__` 惰性加载后，
+帮助与版本路径零重依赖，符合 AGENTS.md 的惰性加载规范。
+
+**跳过表缩短——以及一次方法上的自我纠正。** 新增 `MINERU_SYNC_PROBE=1` 把两张延后清单整体
+放开来跑，第一轮**按单文件结果**把 `collect_ignore` 从 22 项缩到 7 项、`SYNC_DEFERRED_SKIPS`
+从 17 项缩到 5 项。随后用 HEAD 与改动后各跑一遍完整套件（`-n 8`）按测试身份对照，结论是
+**多 75 条红、0 条转绿**：那批文件单文件跑绿，进并行套件就红。已按实测把 7 个文件放回表里，
+并把判据写进 conftest——**解跳的门槛是「完整套件里不新增红」，不是「单独跑绿」**。
+
+真正净收敛的是这些（对照 HEAD 逐身份确认不新增红）：`test_api_error_contract`（本轮错误信封
+改动）、`test_async_job_lifecycle`、`test_flash_csv/epub/html/ofd`、`test_gradio_task_cancellation`、
+`test_kit_gradio_image_names`、`test_task_file_states/outputs/response_contract`，以及
+`test_hardware_info` 的 7 条真红转绿（入口惰性修复）。
+
+对照同时翻出两条此前被跳过表盖住的东西，已登记为 D-26（测试隔离缺失）与 D-27（WebUI 转换
+服务不认识 api-server 的 URL 源，`ValueError: Unknown source type`）。**这就是跳过表的真实代价：
+它不只盖住已知差异，也盖住新长出来的差异**——所以每轮收敛都要跑一次完整套件对照，光看
+`check_tasks_parity.py` 那 6 个 Tasks 文件是不够的。
+
+## 开发环境基线（会被误读成回归）
+
+本 venv 此前相对 `pyproject.toml` 落后三处，2026-11-12 全部按**声明**补齐。在此之前任何
+「跑一遍看看」的结论量的都是环境，不是代码——HEAD 那 597 条红里 481 条是第 1 项。
+
+1. **DocVortex 的 Rust 原生扩展**未构建 → `RuntimeError: DocVortex 0.6 requires a compatible
+   Rust native extension`。用**我们 fork 的 DocVortex**（`origin narrativeos/DocVortex`，
+   `cb384b5` = merge `upstream/main` 0.6.21 ＋ block_id rebase）构建：
+   `PYO3_PYTHON=<repo>/.venv/bin/python cargo build --release --locked -p docvortex-python`，
+   再把 `target/release/lib_native.dylib` 拷成 `DocVortex/src/docvortex/_native.so`。
+   配方要点：crate 的 lib 名就是 `_native`，PyO3 走 `abi3-py311`，所以 abi3 产物直接改名即可被
+   editable 安装的源码树导入；`*.so` 在 DocVortex 的 `.gitignore` 里，不脏仓库。
+   `_compute_backend._PROTOCOL_VERSION` 与 `native.PROTOCOL_VERSION` 都是 **45**，必须一致。
+2. **`tinycss2>=1.5.1,<2`** 在 pyproject 里声明了但没装 → `mineru/kit/gradio/mhtml_preview.py`
+   的 `import tinycss2` 直接失败（`test_kit_gradio_mhtml_preview` 11 条红）。`uv pip install
+   --python .venv/bin/python 'tinycss2>=1.5.1,<2'` 后 11 条转绿。
+3. **gradio 6.8.0** 低于声明的 `>=6.21,<7` → WebUI 命令入口的 `_require_gradio_dependencies`
+   直接拒。升到 6.31.0（连带 gradio-client 2.7.2、新增 hf-gradio）后 `test_kit_commands` 5 条、
+   `test_kit_gradio_page_range` 2 条、`test_kit_gradio` 22 条转绿。
+
+补齐之后完整套件从 **534 红** 降到 **17 红**，其中 14 条是 D-27、其余是 D-26 的并行抖动。
+
+**教训记在这里**：跳过表里的「环境」理由必须能被消掉。三项都消掉之后才第一次看见真实红集合，
+而它翻出了一条此前谁都不知道的缺陷——`mineru-kit webui` 的真实启动路径必然 `TypeError`
+（`launch_webui` 转发 `launch_gradio` 不接受的三个关键字），因为唯一覆盖它的测试 mock 了
+`launch_gradio`。详见 backlog 的 D-28。
+
+
+## 复核开关
+
+延后清单是长期状态，长期状态必须能被重新数一遍，否则差异会在没人看的时候自己长大。两个开关：
+
+- `MINERU_PARITY_PROBE=1`：只放开 Tasks 面那几个文件，由 `scripts/ci/check_tasks_parity.py`
+  按**测试身份**与 `tests/unittest/parity_baseline.json` 比对，出现新增失败或新增转绿都算 drift。
+- `MINERU_SYNC_PROBE=1`（`tests/unittest/conftest.py` 的 `SYNC_PROBE_ENV`）：把
+  `collect_ignore` 与 `SYNC_DEFERRED_SKIPS` **两张表整体失效**，所有延后文件照常收集。
+  收口一条差异之后用它跑一遍，绿了才从表里删；表旁的理由要跟着改写成「为什么今天还成立」。
+
+```bash
+MINERU_SYNC_PROBE=1 .venv/bin/python -m pytest tests/unittest/<那些文件> -q --no-cov
+.venv/bin/python scripts/ci/check_tasks_parity.py --update   # Tasks 面基线随之重写
+```
 
 ## 一处需要修正的历史表述
 

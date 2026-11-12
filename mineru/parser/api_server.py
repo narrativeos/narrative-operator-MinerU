@@ -78,9 +78,8 @@ from . import jobs_projection, jobs_service
 from .api_errors import (
     _PYDANTIC_CONFIG,
     ApiServerError,
-    ErrorDetail,
-    ErrorResponse,
-    _error_response,
+    JobsErrorDetail,
+    JobsErrorResponse,
     _error_response_for_path,
     _raise_api_error,
 )
@@ -108,6 +107,7 @@ from .tier import (
 from ..integrations.docvortex import actual_parse_tier, MinerUMetadata
 from ..model.vlm.errors import is_fatal_engine_error
 from ..task_types import TaskFileState, TaskOutputFormat
+from ..tasks.contracts import ErrorResponse as TasksErrorResponse
 from ..tasks.contracts import TaskPagesProgress, TaskProgress
 from ..tasks.contracts import ErrorDetail as TasksErrorDetail
 from ..tasks.contracts import FileParseInfo as TasksFileParseInfo
@@ -288,17 +288,17 @@ def _validation_error_code(exc: RequestValidationError) -> str:
     return "invalid_request"
 
 
-def _http_exception_error(exc: HTTPException) -> ErrorDetail:
+def _http_exception_error(exc: HTTPException) -> JobsErrorDetail:
     detail = exc.detail
     if isinstance(detail, dict):
         candidate = detail.get("error")
         if isinstance(candidate, dict):
-            return ErrorDetail.model_validate(candidate)
+            return JobsErrorDetail.model_validate(candidate)
         nested = detail.get("detail")
         if isinstance(nested, dict) and isinstance(nested.get("error"), dict):
-            return ErrorDetail.model_validate(nested["error"])
+            return JobsErrorDetail.model_validate(nested["error"])
     message = str(detail) if detail else "HTTP error"
-    return ErrorDetail(
+    return JobsErrorDetail(
         type=_error_type_for_status(exc.status_code),
         code="api_error" if exc.status_code >= 500 else "invalid_request",
         message=message,
@@ -566,7 +566,7 @@ class JobFileResult(BaseModel):
     parse: FileParseInfo | None = None
     output_files: OutputFiles | None = None
     progress: FileProgress | None = None
-    error: ErrorDetail | None = None
+    error: JobsErrorDetail | None = None
 
 
 class JobAsyncResponse(BaseModel):
@@ -1547,15 +1547,25 @@ def _suffix_type(filename: str) -> str:
 _router = APIRouter(prefix="/v1")
 
 # Reusable error response maps
+# 两份映射对应两个 surface，且**文档必须和出口实际发出的体一致**：Tasks 面（含 /v1/uploads*、
+# /v1/usage、/v1/health 等）发上游的 {code, message, param}，只有 jobs 轮询与文件面
+# （/v1/parse*、/v1/files*）发带 type 的 fork 形状。此前所有路由一律文档化 fork 的模型，
+# 结果 OpenAPI 描述的是这些路由不发的形状，还顺带把上游的 ErrorDetail 组件名挤掉了。
 _ErrorResponseMap = dict[int | str, dict[str, type[BaseModel]]]
-_ERR_400: _ErrorResponseMap = {400: {"model": ErrorResponse}}
-_ERR_401: _ErrorResponseMap = {401: {"model": ErrorResponse}}
-_ERR_403: _ErrorResponseMap = {403: {"model": ErrorResponse}}
-_ERR_404: _ErrorResponseMap = {404: {"model": ErrorResponse}}
-_ERR_409: _ErrorResponseMap = {409: {"model": ErrorResponse}}
-_ERR_413: _ErrorResponseMap = {413: {"model": ErrorResponse}}
-_ERR_429: _ErrorResponseMap = {429: {"model": ErrorResponse}}
-_ERR_503: _ErrorResponseMap = {503: {"model": ErrorResponse}}
+_ERR_400: _ErrorResponseMap = {400: {"model": TasksErrorResponse}}
+_ERR_401: _ErrorResponseMap = {401: {"model": TasksErrorResponse}}
+_ERR_403: _ErrorResponseMap = {403: {"model": TasksErrorResponse}}
+_ERR_404: _ErrorResponseMap = {404: {"model": TasksErrorResponse}}
+_ERR_409: _ErrorResponseMap = {409: {"model": TasksErrorResponse}}
+_ERR_413: _ErrorResponseMap = {413: {"model": TasksErrorResponse}}
+_ERR_429: _ErrorResponseMap = {429: {"model": TasksErrorResponse}}
+_ERR_503: _ErrorResponseMap = {503: {"model": TasksErrorResponse}}
+_JOBS_ERR_400: _ErrorResponseMap = {400: {"model": JobsErrorResponse}}
+_JOBS_ERR_403: _ErrorResponseMap = {403: {"model": JobsErrorResponse}}
+_JOBS_ERR_404: _ErrorResponseMap = {404: {"model": JobsErrorResponse}}
+_JOBS_ERR_409: _ErrorResponseMap = {409: {"model": JobsErrorResponse}}
+_JOBS_ERR_429: _ErrorResponseMap = {429: {"model": JobsErrorResponse}}
+_JOBS_ERR_503: _ErrorResponseMap = {503: {"model": JobsErrorResponse}}
 
 
 # ── Health ───────────────────────────────────────────────────────────
@@ -1578,7 +1588,7 @@ def _require_model_preload_ready(request: Request) -> None:
     response_model=HealthResponse,
     response_model_exclude_none=True,
     status_code=status.HTTP_200_OK,
-    responses={503: {"model": ErrorResponse}},
+    responses={503: {"model": TasksErrorResponse}},
     tags=["Health"],
 )
 async def get_health(request: Request) -> HealthResponse:
@@ -1915,10 +1925,10 @@ async def delete_file(
     status_code=status.HTTP_202_ACCEPTED,
     responses={
         202: {"model": JobAsyncResponse},
-        **_ERR_400,
-        **_ERR_403,
-        **_ERR_429,
-        **_ERR_503,
+        **_JOBS_ERR_400,
+        **_JOBS_ERR_403,
+        **_JOBS_ERR_429,
+        **_JOBS_ERR_503,
     },
     tags=["Jobs"],
 )
@@ -2034,7 +2044,7 @@ async def create_job(
     "/parse/jobs/{job_id}",
     response_model=JobAsyncResponse,
     status_code=status.HTTP_200_OK,
-    responses={**_ERR_404},
+    responses={**_JOBS_ERR_404},
     tags=["Jobs"],
 )
 async def get_job(
@@ -2081,7 +2091,7 @@ async def list_jobs(
     "/parse/jobs/{job_id}",
     response_model=JobCancelResponse,
     status_code=status.HTTP_200_OK,
-    responses={**_ERR_404, **_ERR_409},
+    responses={**_JOBS_ERR_404, **_JOBS_ERR_409},
     tags=["Jobs"],
 )
 async def cancel_job(
@@ -2651,7 +2661,7 @@ def create_app(
         return _error_response_for_path(
             request.url.path,
             exc.status_code,
-            ErrorDetail(
+            JobsErrorDetail(
                 type=_error_type_for_status(exc.status_code),
                 code=exc.error.code,
                 message=exc.error.message,
@@ -2664,7 +2674,7 @@ def create_app(
         return _error_response_for_path(
             request.url.path,
             400,
-            ErrorDetail(
+            JobsErrorDetail(
                 type="invalid_request_error",
                 code=_validation_error_code(exc),
                 message=_validation_error_message(exc),
@@ -2674,14 +2684,17 @@ def create_app(
 
     @application.exception_handler(HTTPException)
     async def _http_exception_handler(request: Request, exc: HTTPException) -> JSONResponse:
-        return _error_response(exc.status_code, _http_exception_error(exc))
+        # 按 surface 选形：Tasks 面的 HTTPException 也必须发上游体，否则 fork 又多一处
+        # 「运行时发 type、文档说不发」的地方（401 变 502 那串问题就是这么长出来的）。
+        return _error_response_for_path(request.url.path, exc.status_code, _http_exception_error(exc))
 
     @application.exception_handler(Exception)
     async def _unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
         logger.error("Unhandled parse API error", exc_info=(type(exc), exc, exc.__traceback__))
-        return _error_response(
+        return _error_response_for_path(
+            request.url.path,
             500,
-            ErrorDetail(
+            JobsErrorDetail(
                 type="api_error",
                 code="internal_error",
                 message="Internal server error",
@@ -2706,7 +2719,7 @@ def create_app(
             return _error_response_for_path(
                 request.url.path,
                 401,
-                ErrorDetail(
+                JobsErrorDetail(
                     type="authentication_error",
                     code="invalid_api_key",
                     message="Invalid or missing API key",
@@ -3079,7 +3092,7 @@ class _ExecutionRecord:
     parse: FileParseInfo | None = None
     # 实际执行档位（来自解析结果元数据），Tasks 面逐文件上报 parse.tier 用它。
     actual_tier: Tier | None = None
-    error: ErrorDetail | None = None
+    error: JobsErrorDetail | None = None
     input_blobs: dict[str, str] = field(default_factory=dict)
     input_metadata: TaskInputMetadata | None = None
     prepared_input: _PreparedInput | None = None
@@ -3128,7 +3141,7 @@ class ExecutionStore:
             if task.done() or rec.status == "canceled":
                 continue
             rec.status = "failed"
-            rec.error = ErrorDetail(type="engine_error", code="engine_dead", message=message)
+            rec.error = JobsErrorDetail(type="engine_error", code="engine_dead", message=message)
             _discard_unfinished_output(rec)
             if task is not current and not task.cancelling():
                 task.cancel()
@@ -3493,8 +3506,8 @@ def _tasks_parse_info(info: FileParseInfo | None, tier: Tier | None) -> TasksFil
     )
 
 
-def _tasks_error_detail(detail: ErrorDetail | TasksErrorDetail | None) -> TasksErrorDetail | None:
-    """执行记录里的错误可能是 fork 的 api_errors.ErrorDetail（带 type）。
+def _tasks_error_detail(detail: JobsErrorDetail | TasksErrorDetail | None) -> TasksErrorDetail | None:
+    """执行记录里的错误可能是 fork 的 api_errors.JobsErrorDetail（带 type）。
 
     Tasks 面的模型只认 ``mineru.tasks.contracts.ErrorDetail``，快照是唯一的出口，
     在这一处归一，jobs 投影再按词表补回 type。
@@ -3506,7 +3519,7 @@ def _tasks_error_detail(detail: ErrorDetail | TasksErrorDetail | None) -> TasksE
     return TasksErrorDetail(code=detail.code, message=detail.message, param=detail.param)
 
 
-def _kernel_error_detail(exc: Exception) -> ErrorDetail:
+def _kernel_error_detail(exc: Exception) -> JobsErrorDetail:
     """内核失败的错误信封。
 
     fork 的 jobs 契约要求 ``type``（ADR-0041 P0 快照已钉住），上游 Tasks 的 ErrorDetail
@@ -3514,8 +3527,8 @@ def _kernel_error_detail(exc: Exception) -> ErrorDetail:
     其余按引擎失败处理。
     """
     if isinstance(exc, MineruError):
-        return ErrorDetail(type=exc.type, code=exc.code, message=str(exc), param=exc.param)
-    return ErrorDetail(type="engine_error", code="parse_failed", message=str(exc))
+        return JobsErrorDetail(type=exc.type, code=exc.code, message=str(exc), param=exc.param)
+    return JobsErrorDetail(type="engine_error", code="parse_failed", message=str(exc))
 
 
 def _kernel_page_progress(rec: _ExecutionRecord) -> Callable[[int, int, str], None]:
