@@ -245,6 +245,7 @@ def _env_float(name: str, default: float) -> float:
 #  MODELS
 # ═══════════════════════════════════════════════════════════════════════
 
+
 def _error_type_for_status(status_code: int) -> str:
     if status_code == 401:
         return "authentication_error"
@@ -966,21 +967,38 @@ class FileStore:
 
     # ── files ────────────────────────────────────────────────────────
 
-    def create_file_for_output(self, filename: str, data: bytes, *, sha256hex: str | None = None) -> str:
-        """Store parse-output data and return a file_id."""
+    def create_file_for_output(
+        self, filename: str, data: bytes, *, sha256hex: str | None = None, job_id: str | None = None
+    ) -> str:
+        """Store parse-output data and return a file_id.
+
+        ``job_id`` 非空时，产物由该 job 的产物租约（``_job_output_pins``）持有，与
+        ``create_file_for_output_path`` 同一套语义：同一个 sha 只加一次引用计数，回收时按
+        job 一并释放。fork 不在读取路径设保留期门（见 ``get_file``），因此这里不像上游那样
+        在 ``job_id is None`` 时写 ``expires_at``——保留期只由清理决定，是 fork 的既定立场。
+        """
         sha = sha256hex or hashlib.sha256(data).hexdigest()
-        self.store_blob(data, sha256hex=sha)
-        now = int(time.time())
-        file_id = self._new_file_id()
-        self._files[file_id] = _FileRecord(
-            id=file_id,
-            filename=filename,
-            bytes=len(data),
-            created_at=now,
-            purpose="parse_output",
-            sha256sum=sha,
-        )
-        return file_id
+        with self._lock:
+            # 落盘与登记必须同临界区：并发回收若看到「blob 已在、记录与 pin 还没登记」的窗口，
+            # 会把刚写入的产物当孤儿删掉，正在进行的下载就读到空字节。
+            self.store_blob(data, sha256hex=sha)
+            now = int(time.time())
+            file_id = self._new_file_id()
+            self._files[file_id] = _FileRecord(
+                id=file_id,
+                filename=filename,
+                bytes=len(data),
+                created_at=now,
+                purpose="parse_output",
+                sha256sum=sha,
+                job_id=job_id,
+            )
+            if job_id is not None:
+                pins = self._job_output_pins.setdefault(job_id, set())
+                if sha not in pins:
+                    pins.add(sha)
+                    self._pins[sha] = self._pins.get(sha, 0) + 1
+            return file_id
 
     def get_file(self, file_id: str) -> _FileRecord:
         """按 id 取文件；已过保留期的**解析产物**与不存在同响应。
@@ -993,12 +1011,7 @@ class FileStore:
         一并挡会把还在排队的输入判成不存在。
         """
         rec = self._files.get(file_id)
-        if (
-            rec is not None
-            and rec.purpose == "parse_output"
-            and rec.expires_at is not None
-            and rec.expires_at <= time.time()
-        ):
+        if rec is not None and rec.purpose == "parse_output" and rec.expires_at is not None and rec.expires_at <= time.time():
             rec = None
         if rec is None:
             _raise_api_error(
@@ -1150,7 +1163,6 @@ class FileStore:
                 self._pins[sha] = self._pins.get(sha, 0) + 1
             return values
 
-
     def release_inputs(self, values: dict[str, str]) -> None:
         """最后一个排队或运行任务退出后才释放共享输入引用。"""
         with self._lock:
@@ -1159,7 +1171,6 @@ class FileStore:
                 if not self._pins[sha]:
                     self._pins.pop(sha)
             values.clear()
-
 
     def pin_cached_blob(self, sha: str) -> pathlib.Path | None:
         """哈希复用检查和取得传输引用保持原子性，过期视图不能被新请求复用。"""
@@ -1175,14 +1186,12 @@ class FileStore:
             self._pins[sha] = self._pins.get(sha, 0) + 1
             return path
 
-
     def unpin_cached_blob(self, sha: str) -> None:
         """请求提交或校验失败后释放哈希预检的引用。"""
         with self._lock:
             self._pins[sha] -= 1
             if not self._pins[sha]:
                 self._pins.pop(sha)
-
 
     def finalize_outputs(self, job_id: str, finished: float) -> None:
         """产物从任务清理完成时计时，保留亚秒精度，避免短保留期被向下取整。"""
@@ -1194,7 +1203,6 @@ class FileStore:
                 self._pins[sha] -= 1
                 if not self._pins[sha]:
                     self._pins.pop(sha)
-
 
     def collect_expired(self) -> None:
         """回收过期视图和无引用受管 blob，启动时也可清理上次遗留的旧文件。"""
@@ -1225,7 +1233,6 @@ class FileStore:
                     if blob.stat().st_mtime + self.retention_seconds <= now:
                         blob.unlink(missing_ok=True)
 
-
     def _store_path(self, path: pathlib.Path, sha256sum: str) -> pathlib.Path:
         """在持有存储锁时物化共享字节，源文件和产物复用相同的原子写入。"""
         target = self._blob_abs(sha256sum)
@@ -1238,7 +1245,6 @@ class FileStore:
             finally:
                 temporary.unlink(missing_ok=True)
         return target
-
 
     def register_source_file(
         self, filename: str, path: pathlib.Path, sha256sum: str, file_id: str | None = None, *, keep_alive: bool = False
@@ -1270,7 +1276,6 @@ class FileStore:
             )
             return file_id
 
-
     def finalize_source_views(self, file_ids: list[str]) -> None:
         """准备完成后恢复源文件视图的正常保留期，执行所需字节另由 Job 租约保护。"""
         with self._lock:
@@ -1279,7 +1284,6 @@ class FileStore:
                 record = self._files.get(file_id)
                 if record is not None:
                     record.expires_at = expires_at
-
 
     def create_file_for_output_path(self, filename: str, path: pathlib.Path, *, job_id: str, file_id: str | None = None) -> str:
         """把完整产物原子登记到预分配 ID，已取消或已消费的预留不能再次写入。"""
@@ -1309,7 +1313,6 @@ class FileStore:
                 self._pins[sha] = self._pins.get(sha, 0) + 1
             return file_id
 
-
     def pin_output_file(self, file_id: str) -> tuple[pathlib.Path, str, str]:
         """检查产物权限并取得下载租约，防止传输途中被保留策略删除。"""
         with self._lock:
@@ -1324,7 +1327,6 @@ class FileStore:
                 raise_api_error(404, code="file_not_found", message="Output expired")
             self._pins[rec.sha256sum] = self._pins.get(rec.sha256sum, 0) + 1
             return self._blob_abs(rec.sha256sum), rec.filename, rec.sha256sum
-
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -1349,8 +1351,6 @@ def _jobs_view(request: Request, record: TaskRecord, access_level: AccessLevel) 
         queued_ahead=queued_ahead,
         model_status=model_status,
     )
-
-
 
 
 def _resolve_access_level(request: Request) -> AccessLevel:
@@ -1381,13 +1381,20 @@ def _decode_inline_data(data: str) -> bytes:
         raise ValueError("inline source data must be valid base64") from exc
 
 
-def _validate_source_policy(
+def _validate_public_source_policy(
     source: FileSource,
     *,
     allow_local_source: bool,
     max_inline_bytes: int,
     allow_http_source: bool,
 ) -> None:
+    """jobs 与 Tasks 提交面上的来源策略：scheme、inline 上限与 local 开关。
+
+    这个名字以前叫 ``_validate_source_policy``，但上游把那个名字留给**内核**语义
+    （``_ExecutionSource``，只校验 scheme）。fork 的两个面都还要额外的 ``allow_local_source``
+    与 ``max_inline_bytes`` 两道，形状不同，因此另名并把上游名字归还，避免上游派生的代码
+    或测试按上游语义调用这个名字时命中一个 arity 不同的函数。内核那份见 ``_validate_source_policy``。
+    """
     # Tasks 面带的是内核自己的 _UrlSource，不是 jobs 面的 UrlSource。只认后者的话，
     # 这道校验在 Tasks 路径上是**静默 no-op**：提交照样 202，直到执行期才由内核拒绝，
     # 于是同一个请求在两个面上给出两种对外结果（202+运行期失败 对 400）。
@@ -1420,7 +1427,7 @@ def _validate_job_source_policy(
 ) -> None:
     for index, entry in enumerate(req.files):
         try:
-            _validate_source_policy(
+            _validate_public_source_policy(
                 entry.source,
                 allow_local_source=allow_local_source,
                 max_inline_bytes=max_inline_bytes,
@@ -1487,61 +1494,12 @@ class _ExtractedSource:
     media_type: str | None = None
 
 
-async def _extract_bytes(
-    source: FileSource,
-    file_store: FileStore,
-    *,
-    url_timeout: int = 60,
-    allow_local_source: bool = False,
-    max_inline_bytes: int = _MAX_INLINE_BYTES_DEFAULT,
-    allow_http_source: bool = False,
-    max_url_bytes: int = _MAX_FILE_SIZE_BYTES_DEFAULT,
-) -> _ExtractedSource:
-    """按既有来源策略读取字节，并保留不会由临时文件替代的来源上下文。"""
-    _validate_source_policy(
-        source,
-        allow_local_source=allow_local_source,
-        max_inline_bytes=max_inline_bytes,
-        allow_http_source=allow_http_source,
-    )
-    if isinstance(source, FileIdSource):
-        rec = file_store.get_file(source.file_id)
-        if rec.sha256sum is None:
-            raise ValueError("File has no content")
-        return _ExtractedSource(file_store.read_blob(rec.sha256sum))
-    if isinstance(source, UrlSource):
-        async with httpx.AsyncClient(timeout=url_timeout) as cli:
-            # 流式读取并在超过 max_url_bytes 时中止，避免无上限响应被整包缓冲进内存。
-            async with cli.stream("GET", source.url) as r:
-                r.raise_for_status()
-                chunks: list[bytes] = []
-                received = 0
-                async for chunk in r.aiter_bytes():
-                    received += len(chunk)
-                    if received > max_url_bytes:
-                        raise ValueError(f"url source exceeds max_url_bytes ({max_url_bytes})")
-                    chunks.append(chunk)
-                return _ExtractedSource(
-                    b"".join(chunks),
-                    source_uri=str(r.url),
-                    transport_encoding=r.charset_encoding,
-                    media_type=(r.headers.get("content-type") or "").partition(";")[0].strip().casefold() or None,
-                )
-    if isinstance(source, InlineSource):
-        return _ExtractedSource(_decode_inline_data(source.data))
-    if isinstance(source, LocalSource):
-        path = pathlib.Path(source.path).expanduser().resolve(strict=False)
-        return _ExtractedSource(path.read_bytes(), source_uri=path.as_uri(), local_resource_root=path.parent)
-    raise ValueError(f"Unknown source type: {type(source)}")
-
-
 def _suffix_type(filename: str) -> str:
     ext = pathlib.Path(filename).suffix.lower().lstrip(".")
     if ext not in PARSEABLE_EXTENSIONS:
         return ""
     file_type = file_type_for_extension(ext)
     return "" if file_type == "unknown" else file_type
-
 
 
 _router = APIRouter(prefix="/v1")
@@ -1599,7 +1557,9 @@ async def get_health(request: Request) -> HealthResponse:
     runtime = cached_runtime_device()
     return HealthResponse(
         version=__version__,
-        features=HealthFeatures(parse_sources=_parse_sources_for_server(allow_local_source=request.app.state.allow_local_source)),
+        features=HealthFeatures(
+            parse_sources=_parse_sources_for_server(allow_local_source=request.app.state.allow_local_source)
+        ),
         runtime=HealthRuntime(device=runtime.device) if runtime is not None else None,
     )
 
@@ -2496,9 +2456,7 @@ def create_app(
         # `tiers=` 列表都是人工声明，不跑校准（上游同形）。
         calibrated = resolve_server_tiers(None, vlm_config=vlm_config)
         server_tiers = [
-            item
-            for item in calibrated
-            if (not no_flash or item != "flash") and (not no_advanced or item != "advanced")
+            item for item in calibrated if (not no_flash or item != "flash") and (not no_advanced or item != "advanced")
         ]
         if not server_tiers:
             raise ParseServerStartupError("at least one tier must be exposed")
@@ -2757,7 +2715,6 @@ def create_app(
         )
     )
 
-
     return application
 
 
@@ -3007,12 +2964,12 @@ if __name__ == "__main__":
     main()
 
 
-
 # ═══════════════════════════════════════════════════════════════════════
 #  TASKS 执行内核（ADR-0041 P1 切片 1a：搬入但未接路由，jobs 仍走原内核）
-#  来源：上游 mineru/parser/api_server.py 的执行层；fork 已有的
-#  _validate_source_policy / _page_range_from_result_pages / _ExtractedSource /
-#  _extract_bytes / _suffix_type 直接复用，不在此重复定义。
+#  来源：上游 mineru/parser/api_server.py 的执行层。`_extract_bytes` 与
+#  `_validate_source_policy` 在这里就是上游那两个函数本身（同名同语义）；fork 另有的共享
+#  helper `_page_range_from_result_pages` / `_ExtractedSource` / `_suffix_type` 直接复用，
+#  不在此重复定义。fork 的 jobs／Tasks 提交面富策略叫 `_validate_public_source_policy`。
 # ═══════════════════════════════════════════════════════════════════════
 
 
@@ -3062,11 +3019,11 @@ def _get_execution_store(request: Request) -> ExecutionStore:
 def _validate_execution_source_policy(req: _ExecutionRequest, *, state: State) -> None:
     """校验单个来源并保留 Tasks 对外错误参数的位置约定。
 
-    fork 的 ``_validate_source_policy`` 要求三个策略参数都显式传入，这里一次性带上，
+    fork 的 ``_validate_public_source_policy`` 要求三个策略参数都显式传入，这里一次性带上，
     避免上游内核只传 allow_http_source 造成 TypeError。
     """
     try:
-        _validate_source_policy(
+        _validate_public_source_policy(
             req.source,
             allow_local_source=state.allow_local_source,
             max_inline_bytes=state.max_inline_bytes,
@@ -3403,8 +3360,12 @@ def _validate_url_input(rec: _ExecutionRecord, extracted: _ExtractedSource) -> N
     rec.input_metadata = TaskInputMetadata(bytes=len(data))
 
 
-def _validate_kernel_source_policy(source: _ExecutionSource, *, allow_http_source: bool) -> None:
-    """执行层仅接受已校验的源文件引用或遵守服务策略的 URL。"""
+def _validate_source_policy(source: _ExecutionSource, *, allow_http_source: bool) -> None:
+    """执行层仅接受已校验的源文件引用或遵守服务策略的 URL。
+
+    这个名字与上游同名同语义（上游 ``api_server._validate_source_policy``）。fork 的 jobs／
+    Tasks 提交面用的富策略另名 ``_validate_public_source_policy``，两者不要混用。
+    """
     if isinstance(source, _StoredSource):
         return
     scheme = urlparse(source.url).scheme.lower()
@@ -3413,7 +3374,7 @@ def _validate_kernel_source_policy(source: _ExecutionSource, *, allow_http_sourc
     raise ValueError("url source must use https unless --allow-http-source is enabled")
 
 
-async def _extract_execution_bytes(
+async def _extract_bytes(
     source: _ExecutionSource,
     file_store: FileStore,
     *,
@@ -3422,8 +3383,14 @@ async def _extract_execution_bytes(
     max_url_bytes: int = _MAX_URL_BYTES_DEFAULT,
     input_blobs: dict[str, str] | None = None,
 ) -> _ExtractedSource:
-    """按既有来源策略读取字节，并保留不会由临时文件替代的来源上下文。"""
-    _validate_kernel_source_policy(
+    """按既有来源策略读取字节，并保留不会由临时文件替代的来源上下文。
+
+    与上游同名同签名：URL 一律走 ``UrlSourceTransport``（解析后校验公网单播、按固定 IP 连接、
+    ``trust_env=False`` 不认代理环境变量、不跟随重定向）。这里曾有一个 fork 自有的副本占用
+    ``_extract_bytes`` 这个名字，用裸 ``httpx.AsyncClient`` 取 URL 且没有生产调用方——那是一份
+    绕过全部 SSRF 防护的空壳，已删除；细节见 docs/next/upstream-behavior-review.md 的 D-27。
+    """
+    _validate_source_policy(
         source,
         allow_http_source=allow_http_source,
     )
@@ -3472,7 +3439,7 @@ async def _prepare_execution_input(
     rec.started_at = rec.started_at or execution_timestamp()
     started = time.monotonic()
     try:
-        extracted = await _extract_execution_bytes(
+        extracted = await _extract_bytes(
             rec.request.source,
             file_store,
             url_timeout=url_timeout,
@@ -3586,7 +3553,7 @@ async def _run_execution(
             extracted = (
                 prepared.source
                 if prepared is not None
-                else await _extract_execution_bytes(
+                else await _extract_bytes(
                     req.source,
                     file_store,
                     url_timeout=url_timeout,
@@ -3807,7 +3774,6 @@ async def submit_execution(
         execution_store._jobs_created -= 1
         raise
     return rec
-
 
 
 __all__ = ["create_app", "main"]

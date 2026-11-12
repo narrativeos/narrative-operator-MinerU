@@ -21,7 +21,7 @@ from .api_server import (
     _StoredSource,
     _UrlSource,
     _require_model_preload_ready,
-    _validate_source_policy,
+    _validate_public_source_policy,
     submit_execution,
 )
 
@@ -77,7 +77,7 @@ class ApiTaskBackend:
         for index, item in enumerate(inputs):
             if item.url is not None:
                 try:
-                    _validate_source_policy(
+                    _validate_public_source_policy(
                         _UrlSource(url=item.url),
                         allow_local_source=state.allow_local_source,
                         max_inline_bytes=state.max_inline_bytes,

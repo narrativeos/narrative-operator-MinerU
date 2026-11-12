@@ -540,11 +540,71 @@ import `model.ocr.language`，帮助路径更轻。
 
 **当前完整套件的真相（`-n 8`，按测试身份对照 HEAD）**：16 红 = 14 条 `test_url_source_security`
 （D-27）+ 2 条 `test_kit_launch`。本轮改动新增红 0、消失红 0，但多跑 192 个测试
-（6244 passed vs 6052，跳过 395→208）。下一个真实缺口是 D-27。
+（6244 passed vs 6052，跳过 395→208）。下一个真实缺口是 D-27（已在下一节修掉）。
 
 **量数之前先认 flake**：`test_kit_launch.py::test_supervise_stops_siblings_when_one_exits` 在 `-n 8`
 负载下偶发（同一树两次套件跑一次 16 红一次 17 红，单跑 3/3 稳定通过）。所以套件红数在 16↔17 之间
 抖动时先按**测试身份**比，不要按总数比——这条属 D-26 的竞态一类，不是本轮改动造成的。
+
+## D-27：把上游的名字还给上游（URL 源取回与产物租约）
+
+**先更正一条写错的诊断。** backlog 原先把 D-27 写成「WebUI 转换服务不认识 api-server 的
+URL 源」。真实 `raise` 点在 `mineru/parser/api_server.py`，与 `kit/gradio/conversion_service.py`
+无关，`_UrlSource` 也不是 WebUI 提交进来的——它是 Tasks 执行内核自己的源模型。诊断错位一次，
+是因为错误信息里的 `Unknown source type` 在两个模块里形状相同。
+
+**形状对照**（同一件事，上游一份、fork 两份）：
+
+| | 上游 | fork（本轮之前） |
+|---|---|---|
+| 取回入口 | `_extract_bytes(source: _ExecutionSource, …, input_blobs=None)` | `_extract_bytes(source: FileSource, …)`——**占名、零生产调用方**、用裸 `httpx.AsyncClient` |
+| 真实路径 | 同上 | `_extract_execution_bytes(source: _ExecutionSource, …)`——带 `UrlSourceTransport()` + `trust_env=False` + `follow_redirects=False` |
+| 来源策略 | `_validate_source_policy(source: _ExecutionSource, *, allow_http_source)` | 同名被占给 jobs 富策略（`FileSource` + 三个必传 kwarg）；内核那份叫 `_validate_kernel_source_policy` |
+
+上游把 `_StoredSource` / `_UrlSource` / `_ExecutionSource` / `_ExecutionRequest` 原样放在
+api_server 里，fork 这四个一个没改；改的是**函数名字归谁**。上游派生的测试按上游的名字和
+签名调用，于是命中空壳。
+
+**为什么这不是「测试写错」**：那个空壳在 fork 里没有任何生产调用方，它唯一的实际作用是占用
+上游的名字；而它取 URL 用裸客户端，不带 `UrlSourceTransport`、不关 `trust_env`、不显式关重定向。
+**谁按上游语义调它，SSRF 的四道防护（解析后校验公网单播、按固定 IP 连接、不认代理环境变量、
+不跟随重定向）整段绕过。** 真实路径一直是对的，所以生产没有洞；洞是留给下一个按上游语义写代码
+的人的。这与上一轮修的 OpenAPI 组件名占用是同一类：fork 抢了上游的名字，只是方向相反。
+
+**改法**：删掉空壳；`_extract_execution_bytes` → `_extract_bytes`（上游名与签名）；
+`_validate_kernel_source_policy` → `_validate_source_policy`（上游名与语义）；fork 的 jobs／Tasks
+提交面富策略另名 `_validate_public_source_policy`，三处调用点与 `task_backend` 的 import 同步，
+**行为一字未改**。`test_tasks_kernel_seam.py` 的 `REQUIRED_FROM_API_SERVER` 随之改列富策略名，
+并注明上游那个名字现在与上游同义。
+
+**`create_file_for_output` 的 `job_id`**：上游用它表达「这份产物由某个 job 持有」——登记
+`_job_output_pins` 并加一次引用计数，且在 `job_id` 非空时**不**写独立 `expires_at`（保留期由
+job 的回收决定）。fork 的 `create_file_for_output_path` 早就有同一套 pin，缺的只是按字节写入
+这条入口。补上后 fork 立场不变：读取路径不设保留期门（见 `get_file`），所以没有照抄上游
+`job_id is None` 时写 `expires_at` 那半句。
+
+**这一轮我自己引入过一次回归，值得记进规范。** 第一版把 `store_blob` 留在锁外，只把「登记记录
+＋ pin」放进 `with self._lock`。于是出现「blob 已落盘、记录与 pin 还没登记」的窗口，并发的
+`collect_expired` 把刚写入的产物当孤儿删掉，正在进行的下载读到空字节——
+`test_resource_retention::test_gc_interleaves_with_blob_writes_and_downloads` 由绿转红，单跑
+3/3 稳定。上游是整段持锁；改成整段持锁即恢复。**给既有函数补锁时，临界区要覆盖「落盘＋登记」
+整段，只锁字典写等于没锁**；这条回归是靠完整套件的身份对照抓出来的，只跑目标文件会直接放过去。
+
+**验收实测**：
+
+- `test_url_source_security.py`：单跑与完整套件都是 14 红 → **0 红**，43 passed 不变。
+- `test_resource_retention.py`：7 红 → 5 红，**无一条由绿转红**（余下 5 条见 D-29）。
+- 完整套件 `-n 8` 按测试身份对照 HEAD：**HEAD 16 红 → 2 红**，**精确消失的正是那 14 条**，新增红
+  **0**；剩下的 2 条是 HEAD 就有的 `test_kit_launch` 真红（GPU 拓扑参数、端口竞态，属 D-26 残留）。
+- **套件对照必须独占 CPU 跑。** 改动树前两次套件跑与 parity gate／ruff format 并发，各自多冒出
+  1–3 条一次性红（`test_gradio_lifecycle::test_real_launch_queue_and_first_interrupt`、
+  `test_kit_launch::test_supervise_stops_siblings_when_one_exits`、
+  `test_runtime_ownership::test_owner_close_waits_for_document_and_allows_its_lazy_models`）；
+  三条在改动树上单跑全绿，独占复跑全部消失。真实启动 Gradio／真实 HTTP／多进程监督这类用例对
+  负载敏感，并发跑会把负载红误记成回归——判据是「独占跑 + 测试身份」，不是总数。
+
+**残留**：`test_resource_retention` 那 5 条是 fork 保留期模型与上游的实质差异（租约读回退、
+亚秒 TTL 边界、启动孤儿清理），不是名字漂移，登记为 D-29。
 
 ## 开发环境基线（会被误读成回归）
 

@@ -24,7 +24,7 @@ REQUIRED_FROM_API_SERVER: frozenset[str] = frozenset(
         "_StoredSource",
         "_UrlSource",
         "_require_model_preload_ready",
-        "_validate_source_policy",
+        "_validate_public_source_policy",
         "submit_execution",
     }
 )
