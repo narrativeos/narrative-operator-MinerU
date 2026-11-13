@@ -48,6 +48,12 @@ fork api-server 当前不可用**（已复现：`503 upstream_unavailable`；三
 
 ### D3 webui 保留 fork 的命令与托管参数结构
 
+> 状态：**已关闭**（[ADR-0044](./0044-webui-gradio-alignment-mode.md)）。**归因更正**：下文描述的
+> 是上游的一个中间形态。`mineru/cli/gradio_app.py` 已在 `d7437694`（2026-06-17 `feat: add mineru-kit`）
+> 被上游删除，界面在 `da5c6e01`（2026-09-04）落进 `mineru/kit/gradio/`——与 fork 同一形状，本项没有
+> 迁移对象。fork 该路径已完全跟上（上游领先 0 个提交），剩下的只是 fork 增量与一处 JS 计时认领路径，
+> 按 ADR-0044 记为记录分歧。
+
 `mineru/kit/commands/webui.py` 与 `mineru/kit/gradio/` 取 fork 版本。上游把 WebUI 入口迁到
 `mineru/cli/gradio_app.py` 并把托管参数并入 `launch_gradio` 的签名，本轮不接入；`gradio`
 依赖按上游升到 `>=6.21,<7`，平台标记的 `mlx-vlm` 条目（ADR-0038）保留。
@@ -127,6 +133,7 @@ fork 的 `_parse_result_from_job` 随上游删除，远端解析客户端改为 
    诚实边界：对 jobs 路径共享队列仍是硬依赖（ADR-0041 D1-d：复用 `QueueStore`，不新增存储
    实现），所以「可选」只对 doclib 与不走 jobs API 的入口成立；要不要无队列的 jobs
    模式已记为 backlog D-18。
-3. webui/gradio 采用上游结构，保留平台标记的 `mlx-vlm` 与 ADR-0038 的引擎选择。
+3. webui/gradio：**已关闭**（ADR-0044）。上游已把自身结构收敛到 kit 形状，本项没有迁移对象；
+   保留平台标记的 `mlx-vlm` 与 ADR-0038 的引擎选择，fork 增量按记录分歧处理。
 4. DocVortex：无收口动作，按 D6 由 fork 长期维护；只在 DocVortex 发版时 rebase 补丁并抬 git pin。
 5. 删除 `tests/unittest/conftest.py` 中对应的 skip/ignore 条目。

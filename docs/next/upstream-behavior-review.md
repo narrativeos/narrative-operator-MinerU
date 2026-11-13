@@ -931,3 +931,56 @@ fork 版 130 个顶层用例，上游 64 个，58 个同名。fork-only 的那 7
 
 
 
+## D-15：WebUI／Gradio 的对齐模式与一处归因更正（2026-11-12）
+
+设计说明见 [ADR-0044](./decisions/0044-webui-gradio-alignment-mode.md)。这一节的重点不是「对齐了什么」，
+而是**D-15 的目标从来没有存在过**。
+
+### 归因更正
+
+`ADR-0039` D3 与 backlog D-15 都写着「webui／gradio 采用上游 `mineru.cli.gradio_app` 结构」。核上游树：
+
+| 上游提交 | 日期 | 事实 |
+| --- | --- | --- |
+| `34e5d2ff` | 2025-06-26 | 加入 `mineru/cli/gradio_app.py` |
+| `d7437694` | 2026-06-17 | `feat: add mineru-kit`——该文件被删除 |
+| `da5c6e01` | 2026-09-04 | Gradio 界面落进 `mineru/kit/gradio/` |
+
+上游当前树里没有这个文件，入口是 `mineru/kit/commands/webui.py` + `mineru/kit/gradio/app.py:launch_gradio`，
+与 fork 同一形状。这条延后项在写下之后就被上游自己消化了，只是没人回头改记录。
+
+### 两侧现状（HEAD vs `upstream/master`）
+
+- 上游领先 fork 的 `mineru/kit/gradio` + `commands/webui.py` 提交数：**0**。
+- 同名 Python 文件多数逐字节一致，差异 6 处：`commands/webui.py`（71+/31−）、`gradio/app.py`（24+）、
+  `gradio/i18n.py`（5+）、`client.py`（3/3）、`conversion_service.py`（2/2），其余为 0。
+- `launch_gradio` 的 13 个关键字与上游逐项一致；`test_kit_gradio*` 两侧各 32 个且文件名集合相同；
+  `docs/next/cli/mineru-kit-webui.md` 与上游一致；`conftest.py` 已无 gradio／webui 跳过条目。
+
+### fork 的 WebUI 增量（记录分歧，不写成上游行为）
+
+- **许可署名**：`app.py:_render_attribution()` + `gradio_header.html` 的 API 文档链接占位 + fork 独有
+  `gradio_app.css`（313 行）。这是许可附加条款第 2 条的要求，由 `test_licensing_compliance.py` 守着。
+- **队列 UI 桥接**：`gradio_app.js` 的 `.mineru-queue-action` 分支把 `action:task_id` 写进隐藏输入框。
+  上游没有队列 UI，这条分支替换掉了上游的 `.mineru-convert-button` → `showPreparing()` 分支。
+- **可调用入口**：`launch_webui()`（`__all__` 已导出）。上游只有 `webui_cmd`，CLI 内联全部逻辑。
+- **类型收敛**：`ocr_mode` 用共享 `mineru.types.OcrMode`，不是内联 `Literal["auto","txt","ocr"]`。
+
+### observer 自观察：不存在循环
+
+两侧守卫相同——`refreshPending` 同帧合并、rAF 内 `disconnect()` → 刷新 → 重新 `observe()` 的自写入隔离、
+`[data-mineru-local-timer], [data-mineru-local-animation], [data-mineru-page-live]` 的本地节点过滤。
+fork 与上游的唯一区别是刷新路径里少了那行 `statusTimer.sync()`：计时认领改由 `gradio_conversion.js` 的
+`begin`（`showPreparing()`）与 `gradio_status_timer.js:render()` 的 `isConnected === false` 分支承担。
+少一处会写 `data-mineru-local-timer` 的来源，循环风险更低。这一项**不改代码**，改由
+`test_kit_gradio_status_timer.cjs` 钉住两条形状：observer 驱动的刷新路径内 `sync()` 调用数为 0；
+`gradio_*.js` 中 `sync()` 的调用点只有 `render()` 的失联分支。
+
+### 验收
+
+`test_kit_gradio_status_timer.cjs` 原先由 `test_kit_gradio_i18n.py` 里一条引用 ADR-0039 D3 的
+`@pytest.mark.skip` 挡着——那才是 D-15 在测试层的延后标记（`conftest.py` 的跳过表里从来没有 gradio 条目）。
+复核结论是「不循环」，因此删掉该 skip 并补上三条形状断言（刷新路径不调用 `sync()`、`gradio_app.js` 不引用
+认领、认领入口与唯一调用点仍在），`test_kit_gradio_i18n.py` **7 passed／0 skipped**。
+文档四处更正与 ADR-0044 入库；产品代码零改动。遗留两项见 ADR-0044「待确认」。
+

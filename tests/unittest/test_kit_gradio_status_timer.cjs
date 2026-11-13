@@ -240,6 +240,8 @@ let observing = false;
 let localizations = 0;
 const frames = [];
 const externalMutation = { target: { nodeType: 1, closest: () => null } };
+// ADR-0044：记录 observer 刷新路径对计时认领的调用，认领只允许走 conversion 的 begin 与 render 的失联分支。
+const timerCalls = { sync: 0 };
 const appContext = vm.createContext({
     window: {},
     document: { body: {}, querySelector: () => null, querySelectorAll: () => [], addEventListener() {} },
@@ -259,7 +261,10 @@ const appContext = vm.createContext({
             if (observing) observer([externalMutation]);
         },
     },
-    stubTimer: () => ({ sync() {}, showPreparing() {} }),
+    stubTimer: () => ({
+        sync() { timerCalls.sync += 1; },
+        showPreparing() {},
+    }),
 });
 vm.runInContext(resource("gradio_app.js")
     .replace("__MINERU_I18N__", "stubI18n")
@@ -277,3 +282,18 @@ assert.equal(frames.length, 0);
 assert.equal(observing, true);
 observer([{ target: { nodeType: 1, closest: () => ({}) } }]);
 assert.equal(frames.length, 0);
+
+// ADR-0044：observer 驱动的刷新路径不得调用计时认领。认领只走 conversion 的 begin（showPreparing）
+// 与 render() 的失联分支——把上游那行 statusTimer.sync() 带回刷新路径会重新引入自写入来源。
+assert.equal(timerCalls.sync, 0);
+
+// gradio_app.js 里不得出现对计时认领的调用。
+assert.doesNotMatch(resource("gradio_app.js"), /statusTimer\.sync|__mineruStatusPanel\??\.sync/);
+
+// 计时模块内 sync() 的调用点必须只有 render() 的失联分支这一处。
+const timerSource = resource("gradio_status_timer.js");
+assert.equal(timerSource.match(/(?:\w+\.)?sync\(\)/g).length, 1);
+assert.match(timerSource, /isConnected === false\s*\)\s*\{\s*\n\s*sync\(\);/);
+
+// 认领入口必须还在：刷新路径不认领，靠的是 conversion 的 begin 点亮准备态与 render 的失联重认领。
+assert.match(resource("gradio_conversion.js"), /__mineruStatusPanel\?\.showPreparing\(\)/);
