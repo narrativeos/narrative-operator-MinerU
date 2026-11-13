@@ -172,11 +172,9 @@ markers = [
 [tool.coverage.run]
 command_line = "-m pytest tests/unittest"
 source = ["mineru/"]
+# 只保留仍然存在的模块。其余四条（gradio_app.py／fast_api.py／cli/client.py／vlm_vllm_server.py）
+# 指向的文件已随重构删除，留着只会让人以为还有被排除的入口；CI 里没有 coverage 阈值，清理不影响门禁。
 omit = [
-    "*/gradio_app.py",
-    "*/fast_api.py",
-    "*/cli/client.py",
-    "*/vlm_vllm_server.py",
     "*/cli_parser.py",
 ]
 

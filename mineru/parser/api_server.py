@@ -2844,6 +2844,15 @@ def _build_server_log_config(log_level: str) -> dict[str, Any]:
         "Unset falls back to $MINERU_MODEL_IDLE_TTL_S (default 0)."
     ),
 )
+@click.option(
+    "--retention-seconds",
+    default=None,
+    type=click.IntRange(min=0),
+    help=(
+        "Terminal retention seconds for finished tasks and their uploads (default: 86400; 0 disables "
+        "collection). Unset falls back to $MINERU_API_RETENTION_SECONDS."
+    ),
+)
 @click.option("--vlm-server-url", default=None, type=str, help="Remote VLM URL; empty value selects local VLM.")
 @click.option("--vlm-api-key", default=None, type=str, help="Bearer key for the remote VLM server.")
 @click.option("--vlm-model", default=None, type=str, help="Remote VLM model name; empty value enables discovery.")
@@ -2880,6 +2889,7 @@ def main(
     disable_image_analysis: bool,
     preload_models: bool,
     model_idle_ttl: float | None,
+    retention_seconds: int | None,
     api_key: str | None,
     vlm_server_url: str | None,
     vlm_api_key: str | None,
@@ -2944,6 +2954,7 @@ def main(
             preload_models=preload_models,
             model_idle_ttl_s=model_idle_ttl,
             vlm_config=vlm_settings,
+            retention_seconds=retention_seconds,
             job_db_path=job_db_path or str(default_job_db_path()),
         )
     except ParseServerStartupError as exc:

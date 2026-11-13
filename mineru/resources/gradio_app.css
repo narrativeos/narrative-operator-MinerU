@@ -25,14 +25,6 @@ body.dark .gradio-container {
     --mineru-status-latest-border: var(--mineru-panel-border);
     --mineru-status-latest-text: var(--body-text-color-subdued);
 }
-.mineru-shell {
-    display: flex;
-    flex-direction: column;
-    gap: 14px;
-}
-.mineru-workspace-row {
-    align-items: stretch;
-}
 .mineru-control-column,
 .mineru-preview-pane,
 .mineru-markdown-pane {
@@ -217,9 +209,6 @@ body.dark .gradio-container {
     padding-left: 8px !important;
     padding-right: 8px !important;
 }
-.mineru-result-tabs .tab-nav {
-    border-bottom-color: var(--mineru-panel-border);
-}
 .mineru-preview-pane,
 .mineru-markdown-pane {
     min-width: 340px;
@@ -253,14 +242,6 @@ body.dark .gradio-container {
     max-width: none !important;
 }
 
-.mineru-result-file {
-    height: auto !important;
-    min-height: 44px !important;
-    margin-top: 2px;
-}
-.mineru-result-file .empty {
-    display: none !important;
-}
 .block.mineru-status-panel {
     width: 100% !important;
     max-width: none !important;

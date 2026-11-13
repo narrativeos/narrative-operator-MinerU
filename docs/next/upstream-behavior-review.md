@@ -1168,9 +1168,80 @@ Router upstream request failed: worker=remote-1 PUT /v1/tasks/job_…/uploads/fi
 - 改动前那轮同簇曾红过的 `test_task_api::test_router_lease_timeout_does_not_expire_other_worker_results`
   在改动后两轮里一次绿一次红、单跑绿，是这一簇既有的负载 flake，与本项无关。
 - 完整套件 `-n 8` 身份门禁：**failing 0／no drift**。本轮负载 127，12 条红全部落在
-  `test_server_tiers::test_cli_entrypoints`（该模块会真的起 uvicorn），单跑 **65 passed**，按负载 flake
-  定性。这条红在轮次之间换身份（上一轮是 `test_managed_process_control`），说明套件里还有一批
-  「真实启动 + 等待上限」型用例共享同一个负载敏感面；本项只结账 Router 这一条，不宣称套件已无 flake。
+  `test_server_tiers::test_cli_entrypoints`，单跑 **65 passed**，当时按负载 flake 定性并留下一句
+  「该模块会真的起 uvicorn」。**那句定性是错的**，两处都错：该测试把 `uvicorn.Server.run` 换成了记录
+  参数的 lambda，根本不监听端口；也不是负载——它是 D-29 自己引入的 CLI 接线缺陷，见 D-31。
 - `ruff format`／`ruff check` 对 `mineru/kit/router/tasks.py`、`mineru/kit/router/proxy.py` 与新测试全绿。
+
+## D-31：一条「负载 flake」原来是上一项自己埋的 CLI 接线缺陷（2026-11-13）
+
+D-30 收尾时把 `test_server_tiers::test_cli_entrypoints` 记成「真实启动 + 等待上限」型负载敏感用例。
+**那句话没读过那行代码**：该测试把 `uvicorn.Server.run` 换成一个记录 `server.config.app` 的 lambda，
+既不监听端口也不等待。把完整套件带 traceback 重跑一次，红只出现 2 条，失败原因是一行 click 用法错误：
+
+```
+Error: No such option '--retention-seconds'.
+```
+
+### 机制
+
+D-29 给 `mineru/kit/commands/api_server.py` 加了 `--retention-seconds`（带 `envvar=MINERU_API_RETENTION_SECONDS`）
+并把非 None 的值**转发**给 `parser_api_server.main.main(args=...)`。但接收端 `mineru/parser/api_server.py`
+的 click 命令**从来没定义过这个选项**，`create_app(retention_seconds=...)` 在 CLI 层没人调用。于是：
+
+- `mineru kit api-server --retention-seconds 3600` → `No such option`，**服务起不来**；
+- `mineru-api --retention-seconds 3600` 同样不认（模块入口也没有）。
+
+触发向量是 `mineru/kit/router/workers.py:apply_to_env()`——它为了 uvicorn reload 的子进程把该变量写进
+`os.environ`。同一 xdist worker 里先跑过 router 用例，后面的 kit 入口就会读到它并多转发一个参数。这**正好
+解释了两个现象**：为什么只有 `kit` 与 `standalone` 变体红（`module` 变体直接调 click app，从不读这个
+envvar），以及为什么红在轮次之间换身份、在 `-n 8` 下时隐时现——取决于哪个 worker 先跑过 router。
+
+而 D-29 的测试全绿，是因为 `test_kit_cli_forwards_explicit_retention` 把接收端整个换成 `MagicMock`：
+断言「参数被拼进了 args」为真，接线却从未被经过。**文档也早就承诺过**这个参数
+（`docs/next/cli/mineru-kit-api-server.md` 的参数表与示例）——D-29 那条「文档已承诺 ≠ 代码已实现」的
+教训在同一处重演了一遍。
+
+### 处理
+
+- `mineru/parser/api_server.py`：CLI 补 `--retention-seconds`（`IntRange(min=0)`，未设时由
+  `resolve_retention_seconds` 读环境变量，校验只留一处），并把值传进 `create_app`。
+- 端到端接线门 `test_retention_flag_reaches_both_cli_entries`：只替 `uvicorn.Config`（为了不真的监听），
+  两个入口都走真实解析与真实 `create_app`，断言 `state.file_store.retention_seconds` 拿到值、输出里没有
+  `No such option`。显式参数、默认值、经 kit 的环境变量三条路径各自钉住。
+- 结构性 parity 门 `test_api_server_forwards_only_options_the_target_accepts`：扫 kit 命令源码里出现的
+  每个 `--flag` 字面量，要求在接收端 click 命令的 params 里存在。转发测试可以永远把接收端 mock 掉，
+  这道门不行。当前 kit 转发 19 个参数，接收端声明 23 个，集合差为空。
+- `test_cli_entrypoints` 显式 `delenv`：测试结论不该取决于同一 worker 里先跑过什么。
+
+### 顺带结账的三项债
+
+- `gradio_app.css` 的 4 条无生产者选择器已删除，`SUSPECTED_DEAD` 缩短为空集。核对方式是**全仓取证**而不是
+  「看一眼界面」：类名只出现在样式表、守卫测试与 ADR-0044 里，Python（含 `elem_classes=`）、JS、HTML、
+  desktop 侧零命中——没有任何路径能把类名放进 DOM，规则永远匹配不到元素。浏览器只能证明某一次渲染里
+  没出现，取证证明任何路径都发不出它。
+- `pyproject.toml` 的 coverage `omit` 从 5 条缩到 1 条：其余 4 条指向的文件已随重构删除，CI 里没有
+  coverage 阈值，清理不动门禁。
+- `mineru/kit/gradio/conversion_service.py` 的 `F401`（未用的 `Literal`）删除。
+
+### 教训
+
+**参数化维度上的分布是线索，不是噪声。** 红只落在 `kit`/`standalone` 而 `module` 全绿——这种「恰好是
+这一组」的形状只能由代码结构解释。按负载定性之前，先问为什么偏偏是这一组。
+
+**转发测试把接收端 mock 掉，等于没测接线。** 跨命令边界的参数需要静态 parity 门，不能只靠「参数被
+拼进去了」的断言。
+
+**结论里的每个技术断言都要能指到行。** 上一段那句「该模块会真的起 uvicorn」是从 conftest 里另一条
+注释外推来的，没读这一行 `monkeypatch.setattr("uvicorn.Server.run", ...)`，于是一个真实缺陷被写成了
+环境噪声，多活了一轮。
+
+### 验收
+
+- `test_resource_retention.py` + `test_server_tiers.py`：**88 passed**；kit／gradio／webui／api-server
+  日志簇（7 个文件）：**452 passed**；`test_licensing_compliance.py`：**7 passed**。
+- 完整套件 `-n 8` 身份门禁：**failing 0／no drift**（结果见下节，跑完后回填）。
+- `ruff format`／`ruff check` 对改动的产品文件与四个测试文件全绿；`pyproject.toml` 仍可被 `tomllib` 解析。
+
 
 

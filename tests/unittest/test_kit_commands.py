@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
+import re
 import sys
 import tomllib
 from collections.abc import Callable
@@ -716,6 +717,21 @@ def test_kit_commands_do_not_expose_formula_table_switches() -> None:
     for output in (parse_help.output, api_server_help.output):
         assert _REMOVED_DISABLE_TABLE_OPTION not in output
         assert _REMOVED_DISABLE_FORMULA_OPTION not in output
+
+
+def test_api_server_forwards_only_options_the_target_accepts() -> None:
+    """kit 的 api-server 转发出去的每个参数，接收端必须真的声明了它。
+
+    转发类测试普遍把接收端 mock 掉，于是只证明「参数被拼进了 args」，不证明对面认这个参数。
+    `--retention-seconds` 就是这么活下来的：kit 侧全绿，真实入口 `mineru kit api-server
+    --retention-seconds 3600` 报 `No such option`，服务根本起不来。这条静态接线门把整类问题钉住。
+    """
+    from mineru.parser import api_server as parser_api_server
+
+    source = Path(inspect.getsourcefile(api_server) or "").read_text(encoding="utf-8")
+    forwarded = set(re.findall(r'"(--[a-z][a-z-]*)"', source))
+    accepted = {opt for param in parser_api_server.main.params for opt in param.opts if opt.startswith("--")}
+    assert forwarded - accepted == set(), f"kit api-server 转发了接收端没有的参数：{sorted(forwarded - accepted)}"
 
 
 def test_api_server_forwards_explicit_tier_list(monkeypatch: Any) -> None:

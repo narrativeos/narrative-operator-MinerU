@@ -136,7 +136,12 @@
    差异」第 2 点。
 2. ~~`gradio_app.css` 是否回流上游~~ —— **已判定：不回流**。它的 313 行里相当一部分是刚删掉的死样式，
    剩余部分与署名样式绑定；先删死码再谈回流才有意义，而剩余收益低于维护成本。按 fork 长期维护处理。
-3. **新挂账**：`gradio_app.css` 里还有 4 条无生产者选择器（`mineru-shell`、`mineru-workspace-row`、
-   `mineru-result-tabs`、`mineru-result-file`）。生产者在旧版 `mineru/cli/gradio_app.py` 时代存在
-   （`adebd8e0`），界面装配重构后没接回来。它们影响整页外壳与结果区布局，删之前要在真实界面核对一次。
-   已由 `tests/unittest/test_kit_gradio_stylesheet.py` 的挂账名单看住——名单只允许缩短，不允许增长。
+3. ~~**新挂账**：`gradio_app.css` 里还有 4 条无生产者选择器（`mineru-shell`、`mineru-workspace-row`、
+   `mineru-result-tabs`、`mineru-result-file`）~~ —— **已判定并删除（2026-11-13）**。核对方式不是「在真实
+   界面核对一次」而是全仓取证：这些类名只出现在样式表、`tests/unittest/test_kit_gradio_stylesheet.py`
+   和本 ADR 里，`mineru/**` 的 Python（含 `elem_classes=`）、JS、HTML 与 desktop 侧零命中。没有任何代码
+   路径能把类名放进 DOM，样式规则因此永远匹配不到元素——这比在浏览器里看某一次渲染更强，浏览器只能
+   证明那一次没出现，取证证明任何路径都发不出它。生产者在旧版 `mineru/cli/gradio_app.py` 时代存在
+   （`adebd8e0`），界面装配重构后没接回来；本轮按死样式删除，不重新引入布局意图（恢复布局要同时补生产方，
+   那是另一个设计决定）。挂账名单已缩短为空集，仍只允许缩短、不允许增长。见 `upstream-behavior-review.md`
+   的 D-31 一节。

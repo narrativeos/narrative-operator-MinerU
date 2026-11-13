@@ -9,7 +9,7 @@ import os
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, NoReturn
 
 import pytest
 from fastapi.testclient import TestClient
@@ -422,6 +422,53 @@ def test_kit_cli_forwards_explicit_retention(monkeypatch: pytest.MonkeyPatch) ->
     assert response.exit_code == 0, response.output
     args = forwarded.call_args.kwargs["args"]
     assert args[args.index("--retention-seconds") + 1] == "0"
+
+
+def test_retention_flag_reaches_both_cli_entries(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """转发不等于接通：接收端必须有同名选项，接线要在真实 CLI 链路上验。
+
+    上一轮的 `test_kit_cli_forwards_explicit_retention` 用 MagicMock 替掉了 `api_server.main.main`，
+    于是「kit 转发了参数」为真而 `mineru kit api-server --retention-seconds 3600` 实际报
+    `No such option '--retention-seconds'`、服务起不来，测试却全绿。这里只替掉 `uvicorn.Config`
+    （为了不真的起监听），两个入口都走真实解析与真实 `create_app`。
+    """
+    from unittest import mock
+    from click.testing import CliRunner
+    from typer.testing import CliRunner as TyperRunner
+
+    from mineru.kit.main import app as kit_app
+
+    monkeypatch.delenv("MINERU_API_RETENTION_SECONDS", raising=False)
+    monkeypatch.setattr(api_server, "_preflight_tier_dependencies", lambda *args: None)
+    captured: list[object] = []
+
+    def capture_config(app: Any, **kwargs: Any) -> NoReturn:
+        captured.append(app)
+        raise RuntimeError("stop before the listener")
+
+    def check(label: str, response: Any, expected: int) -> None:
+        assert "No such option" not in (response.output or ""), f"{label} 的入口不认这个参数：{response.output}"
+        assert captured, f"{label} 没有走到 create_app：{response.output}"
+        assert captured[-1].state.file_store.retention_seconds == expected
+
+    with mock.patch("uvicorn.Config", capture_config):
+        for flag, expected in ((["--retention-seconds", "3600"], 3600), ([], 86400)):
+            for entry in ("module", "kit"):
+                captured.clear()
+                args = ["--tier", "flash", "--upload-dir", str(tmp_path / f"{entry}-{expected}"), *flag]
+                if entry == "module":
+                    check(entry, CliRunner().invoke(api_server.main, args), expected)
+                else:
+                    check(entry, TyperRunner().invoke(kit_app, ["api-server", *args]), expected)
+
+        # 环境变量入口经 kit 命令转发时同样要接通——套件里 router worker 会把这个变量写进进程环境。
+        captured.clear()
+        monkeypatch.setenv("MINERU_API_RETENTION_SECONDS", "1800")
+        check(
+            "kit-env",
+            TyperRunner().invoke(kit_app, ["api-server", "--tier", "flash", "--upload-dir", str(tmp_path / "kit-env")]),
+            1800,
+        )
 
 
 def test_external_worker_lost_task_releases_load_and_keeps_snapshot() -> None:

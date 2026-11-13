@@ -154,6 +154,10 @@ def test_old_python_options_removed(option: str) -> None:
 @pytest.mark.parametrize("options", [[], ["--tier", "auto"], *[["--tier", tier] for tier in TIERS]])
 def test_cli_entrypoints(monkeypatch: pytest.MonkeyPatch, preflight: Mock, entry: str, options: list[str]) -> None:
     """三个入口共享自动推荐与单档上限，不启动监听进程。"""
+    # 同进程的 router worker 会把 MINERU_API_RETENTION_SECONDS 写进 os.environ（apply_to_env 为
+    # reload 子进程准备环境），kit 入口读到它就会多转发一个参数。这里显式清掉，避免测试结论取决于
+    # 同一个 xdist worker 里先跑过什么。
+    monkeypatch.delenv("MINERU_API_RETENTION_SECONDS", raising=False)
     seen: list[tuple[Tier, ...]] = []
     monkeypatch.setattr(tier_recommendation, "recommend_tiers", lambda **kwargs: SimpleNamespace(pdf_image_tiers=TIERS))
     monkeypatch.setattr("uvicorn.Server.run", lambda server: seen.append(server.config.app.state.server_tiers))

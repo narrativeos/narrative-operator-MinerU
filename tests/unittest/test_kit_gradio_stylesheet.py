@@ -17,18 +17,13 @@ CSS_PATH = RESOURCES / "gradio_app.css"
 APP_JS = RESOURCES / "gradio_app.js"
 SELECTOR = re.compile(r"\.(mineru-[a-z0-9-]+)")
 
-# 已知无生产者的选择器：整页外壳与结果区布局。生产者在旧版 `mineru/cli/gradio_app.py` 时代存在
-# （`adebd8e0`），界面装配重构后没有接回来。它们影响的是布局而不是某个按钮的接线，删之前要在真实
-# 界面核对一次，因此不并进队列桥接这一轮。名单只允许缩短，不允许增长——
-# 见 test_suspected_dead_selectors_are_still_present。
-SUSPECTED_DEAD = frozenset(
-    {
-        "mineru-result-file",
-        "mineru-result-tabs",
-        "mineru-shell",
-        "mineru-workspace-row",
-    }
-)
+# 已知无生产者的选择器。名单为空：原先挂账的 4 条（`mineru-shell`、`mineru-workspace-row`、
+# `mineru-result-tabs`、`mineru-result-file`）已删除。核对方式是全仓取证而不是「看一眼界面」：
+# 类名只出现在样式表、本测试和 ADR-0044 里，`mineru/**` 的 Python（含 `elem_classes=`）、JS、HTML
+# 与 desktop 侧零命中——没有任何代码路径能把这些类名放进 DOM，样式规则因此永远匹配不到元素。
+# 这比在浏览器里看某一次渲染更强：浏览器只能证明那一次没出现，取证证明任何路径都发不出它。
+# 名单只允许缩短，不允许增长——见 test_suspected_dead_selectors_are_still_present。
+SUSPECTED_DEAD: frozenset[str] = frozenset()
 
 # 已退役的队列服务界面。架构已删除，不得被任何入口引回。
 # 只匹配类名形态：`data-mineru-queue-key` 是 status.py 里活的属性名，不是这套界面的一部分。
