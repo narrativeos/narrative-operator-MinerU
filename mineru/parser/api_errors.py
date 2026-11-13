@@ -12,6 +12,8 @@ from typing import Any, NoReturn
 from pydantic import BaseModel, ConfigDict
 from starlette.responses import JSONResponse
 
+from ..tasks.errors import ApiServerError as _TasksApiServerError
+
 _PYDANTIC_CONFIG = ConfigDict(extra="forbid")
 
 
@@ -35,13 +37,12 @@ class JobsErrorResponse(BaseModel):
     error: JobsErrorDetail
 
 
-class ApiServerError(Exception):
-    """Structured API error raised by parser API business logic."""
-
-    def __init__(self, status_code: int, error: JobsErrorDetail) -> None:
-        super().__init__(error.message)
-        self.status_code = status_code
-        self.error = error
+# 错误类只有一个：jobs 面与 Tasks 面共用 `mineru.tasks.errors.ApiServerError`。
+# 这里曾另立一份同名类，只为携带 jobs 契约的 `type`。但异常按**类**匹配，两份同名类等于把
+# `except ApiServerError` 劈成两半：FileStore 抛 parser 那份，Tasks 面与上游派生测试捕获 tasks
+# 那份，于是漏掉的直接落进通用 500。`type` 的差异归**出口**（`_error_response_for_path` 按
+# surface 选形态），不归异常类——与 `JobsErrorDetail` 同一套让名规则。
+ApiServerError = _TasksApiServerError
 
 
 def _raise_api_error(

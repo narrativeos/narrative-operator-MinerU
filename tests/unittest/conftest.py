@@ -71,14 +71,15 @@ _COLLECT_IGNORE = [
     # tiers / tier_runtime_options（不再有 tier / backend / effort / flash_enabled 布尔面），
     # zip 面按当前自包含产物钉住（不再断言 model_output.json）。旧说明里的 69 条红因此清零。
     #
-    # 测试隔离缺失：只剩下面三项（设备快照／素材租约／资源保留计时都是进程级一次性状态，
-    # -n 8 里邻居测试会先改到它们）。原先同列的 test_api_server_logging／test_api_offline_docs／
-    # test_hardware_recommendation **不是**隔离问题：它们在单文件里就红 21／2／1 条，根因在代码
-    # 与立场，已实测修复并移出两张表（见 SYNC_DEFERRED_SKIPS 的说明与
+    # 测试隔离缺失：只剩下面两项（设备快照与素材租约都是进程级一次性状态，-n 8 里邻居测试会
+    # 先改到它们）。原先同列的 test_resource_retention **不是**隔离问题：它的 5 条红在单跑里也
+    # 红，根因是保留期实现与上游的三处实质差异，已按实测修好并移出本表（见
+    # docs/next/upstream-behavior-review.md 的 D-29 一节）。test_api_server_logging／
+    # test_api_offline_docs／test_hardware_recommendation **不是**隔离问题：它们在单文件里就红
+    # 21／2／1 条，根因在代码与立场，已实测修复并移出两张表（见 SYNC_DEFERRED_SKIPS 的说明与
     # docs/next/upstream-behavior-review.md 的 D-13 一节）。
     "test_parse_result_assets.py",
     "test_pdf_page_id.py",
-    "test_resource_retention.py",
     "test_engine_dead_lifecycle.py",
 ]
 

@@ -652,7 +652,11 @@ job 的回收决定）。fork 的 `create_file_for_output_path` 早就有同一�
 **已知负载 flake（单跑稳定绿，套件跑偶发）**：
 `test_gradio_lifecycle::test_real_launch_queue_and_first_interrupt`、
 `test_kit_launch::test_supervise_stops_siblings_when_one_exits`、
-`test_runtime_ownership::test_owner_close_waits_for_document_and_allows_its_lazy_models`。
+`test_runtime_ownership::test_owner_close_waits_for_document_and_allows_its_lazy_models`、
+`test_file_parse_http::test_api_and_router_all_formats[router]`（D-29 轮两次套件跑各命中一次，
+单跑与两文件合跑均稳定绿；它跑的是真实 live server + 真实 HTTP，`upstream_unavailable` 来自健康探测
+超时，不是解析失败。D-29 给 API Server 加了启动清扫与目录独占锁，两者都是常数开销，没有改变这条
+路径的等待关系——为什么对负载敏感仍未查到底，留在这里）。
 
 ## 开发环境基线（会被误读成回归）
 
@@ -1008,4 +1012,78 @@ Docker Compose」架构。树里已无 compose 文件，`mineru/` 也不依赖 r
 文档四处更正与 ADR-0044 入库。同轮删掉队列桥接死码后：Gradio 全簇 **539 passed**，
 `test_kit_gradio_stylesheet.py` **3 passed**，`gradio_app.js` 与上游只差 2 行。产品代码里的 Python 侧零改动。
 遗留见 ADR-0044「遗留」。
+
+
+## D-29：资源保留期——三处实质差异，和两条记错的诊断（2026-11-13）
+
+挂账把 `test_resource_retention` 的 5 条红归成「fork 的保留期模型与上游实质不同」，并列出三桶：
+排队输入租约、亚秒 TTL 边界、启动孤儿清理。**逐条读到断言行和调用点后，其中两桶定性是错的**，
+而且错的方向都一样：把实现缺陷写成了产品立场。
+
+### 先把「当前行为」读出来，而不是猜
+
+保留期时钟在这个树里有三条，都不是「文件创建时刻」：
+
+1. **jobs HTTP 面**：`_create_execution` 建记录后立刻 `rec.retention_held = True`，完成回调因此跳过
+   finalize；时钟由父 Task 的监控协程启动——`tasks/service.py` 的 `_monitor` 等所有子文件清理完、
+   再等结果租约 `lease_expires_at` 到期，才取 `finished = time.time()` 逐文件 `release_result` →
+   `ExecutionStore.release_task_result` → `FileStore.finalize_outputs`。起算点是「父任务完成资源清理」，
+   与 `docs/next/api/files.md:85` 写的那句一致。
+2. **没有父 Task 的记录**（`retention_held=False`）：完成回调里就地 `retention_epoch = time.time()` 并
+   finalize，起算点是解析任务结束时刻。
+3. **上传窗口是另一个时钟**：`register_source_file` / `create_upload` 写的 `expires_at` 是视图有效期，
+   排队期间就会到点，与结果保留期无关。`get_file` 的过期门因此**只设在 `parse_output`** 上。
+
+排队输入的钉也一直在：`ExecutionStore.create` 建记录时就 `acquire_inputs([file_id])` 把 sha 计进
+`_pins`；`_extract_bytes` **先查 `input_blobs`**，命中直接 `read_blob(sha)`，不碰文件视图。挂账说的
+「fork 未把该 file_id 记进租约表，落回 `get_file` 得 404」在代码里找不到对应——那两条红的真实成因是
+**异常类身份**：仓库里有两份同名 `ApiServerError`（`mineru/tasks/errors.py` 与
+`mineru/parser/api_errors.py`），上游派生测试按上游形捕获 tasks 那份，FileStore 抛的是 parser 那份，
+`pytest.raises` 直接漏。而 `parser/api_errors.py` 自己的注释写着「**错误类必须只有一个**，否则
+exception_handler 的匹配会漏掉一半，错误直接变成 500」——这条不变量被它所在的模块自己违反了。
+
+### 顺着调用点挖出来的四处静默漂移
+
+- **`FileStore.collect_expired` 在生产里零调用方**。全仓 `collect_expired` 的调用点是
+  `tasks/service.py`（TaskStore 自己的记录）、`tasks/journal.py`、`kit/router/app.py`（Router 自己的
+  `SourceFileStore`）、`api_server.py` 里 ExecutionStore 自己的元数据——**没有一处是 FileStore**。
+  单进程 API Server 长跑时 `_files` 与 `blobs/` 只增不减；对外看不出来（读路径有门），磁盘和内存不这么看。
+- **目录独占从来没有**。上游在 lifespan 里 `claim_directory()` → 启动 `collect_expired()` → 每
+  `RETENTION_SCAN_INTERVAL_SECONDS`（300 秒）扫一次 → finally 里 `release_directory()`。fork 的
+  `_lifespan` 四样都没有，`already owned` 在 `mineru/` 里零命中。元数据只在进程内存里，两个进程共用
+  同一 `upload_dir` 时，一方的清理会把另一方在用的字节当孤儿删掉。
+- **文件存储从未拿到配置的保留期**：`create_app` 里 `FileStore(_upload_dir)` 不传参，拿构造默认值
+  86400；解析出的 `retention` 只给 ExecutionStore／TaskStore／journal。更糟的是 API Server 从不调
+  `resolve_retention_seconds`，所以 `MINERU_API_RETENTION_SECONDS` 在这个入口**从来没被读过**——
+  而 `docs/next/api/files.md:83` 与 CLI 文档早已把「显式参数优先于环境变量、每 300 秒扫描」写成承诺。
+- **出口取整方向反了**：`_make_file_object` 用 `int()` 向下取整，上游用 `math.ceil`。当初是为了绕开
+  strict 模型的 float→int 报错，代价是公告的到期时刻最多比内部早一秒，短保留期下等于悄悄缩短结果有效期。
+
+### 处理
+
+- 错误类合一：`parser/api_errors.ApiServerError` 改为 `mineru.tasks.errors.ApiServerError` 的别名，
+  两个 exception_handler 收成一个，detail 带不带 `type` 都在出口按 surface 选形态。Tasks 面的载荷
+  经 `_task_error_detail` 收成上游形状，`type` 不会从 jobs 面漏进 Tasks 面。
+- 取整改 `math.ceil`，与上游同形，同时保住当初那个 strict 模型修复。
+- 补上游那套回收：`claim_directory`／`release_directory`、启动一次性清扫、`retention_seconds` 非零时
+  每 300 秒的 `mineru-api-retention` 循环；`retention` 在 `create_app` 里解析一次，同时落到文件存储与
+  执行存储。
+- 测试层：`test_resource_retention.py` 补三条 fork 回归门——保留期配置要落到 `file_store`（含环境变量
+  路径）、回收循环只在保留期非零时启动、错误类只有一份。跳过表里的 `test_resource_retention.py` 已删。
+
+### 教训
+
+**按红名分桶不等于按断言读因**。「保留期模型差异」这种定性如果停在测试名层面，就会把「异常类被分成
+两份」和「取整方向反了」写成需要产品决策的立场分歧，白等一轮决策。**红要读到断言行和调用点才算定性**。
+
+另一条：**文档已承诺的行为不等于代码已实现**。`api/files.md` 那句「每 300 秒扫描」把这条债照出来了——
+如果只把文档当说明读，`collect_expired` 没人调这种事可以一直躺着。
+
+### 验收
+
+- `test_resource_retention.py`：5 红 → **0 红**，**22 passed**（19 条原有 + 3 条新增门），**无一条由绿转红**。
+- api／tasks／router／jobs 簇（46 个文件同进程）：**1207 passed**；首轮出现的 2 条 `[router]` 红在同一棵
+  树上重跑同一簇为 **0 红**，单跑亦绿，按负载 flake 定性。
+- 完整套件 `-n 8` 身份门禁：跳过表缩短前后各跑一次，两次均 **failing 0**、**no drift**。
+- `ruff format`／`ruff check` 对改动的三个产品文件与两个测试文件全绿。
 

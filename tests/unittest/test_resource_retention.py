@@ -446,3 +446,42 @@ def test_external_worker_lost_task_releases_load_and_keeps_snapshot() -> None:
         assert reservation.worker.active_jobs == 0
         assert route.payload["status"] == "failed"
         assert route.payload["files"][0].get("error")["code"] == "upstream_task_lost"
+
+
+# ── fork 侧回归门：保留期配置、回收循环与错误类身份 ──────────────────────────
+
+
+def test_retention_config_reaches_file_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """显式参数与环境变量都要落到文件存储，否则产物回收按构造默认值走，配置只是装饰。"""
+    monkeypatch.delenv("MINERU_API_RETENTION_SECONDS", raising=False)
+    monkeypatch.setattr(api_server, "_preflight_tier_dependencies", lambda *args: None)
+    explicit = api_server.create_app(upload_dir=str(tmp_path / "explicit"), tiers=("flash",), retention_seconds=172800)
+    assert explicit.state.file_store.retention_seconds == 172800 == explicit.state.execution_store.retention_seconds
+    # 环境变量只有 utils.retention 会读；API Server 不调用它就等于悄悄忽略配置。
+    monkeypatch.setenv("MINERU_API_RETENTION_SECONDS", "7200")
+    from_env = api_server.create_app(upload_dir=str(tmp_path / "env"), tiers=("flash",))
+    assert from_env.state.file_store.retention_seconds == 7200 == from_env.state.execution_store.retention_seconds
+
+
+def test_retention_collector_task_matches_policy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """回收循环是文件存储在运行期唯一的调用方；保留期为 0 时不启动它。"""
+    monkeypatch.delenv("MINERU_API_RETENTION_SECONDS", raising=False)
+    monkeypatch.setattr(api_server, "_preflight_tier_dependencies", lambda *args: None)
+
+    async def task_names() -> set[str]:
+        return {task.get_name() for task in asyncio.all_tasks()}
+
+    for retention, expected in ((10, True), (0, False)):
+        app = api_server.create_app(
+            upload_dir=str(tmp_path / f"loop-{retention}"), tiers=("flash",), retention_seconds=retention
+        )
+        with TestClient(app) as client:
+            assert ("mineru-api-retention" in client.portal.call(task_names)) is expected
+
+
+def test_api_error_class_is_shared_across_faces() -> None:
+    """错误类只有一份：异常按类匹配，两份同名类会把 `except ApiServerError` 劈成两半。"""
+    from mineru.parser.api_errors import ApiServerError as parser_error
+    from mineru.tasks.errors import ApiServerError as tasks_error
+
+    assert parser_error is tasks_error

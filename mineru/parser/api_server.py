@@ -13,6 +13,7 @@ import asyncio
 import base64
 import hashlib
 import logging
+import math
 import os
 import pathlib
 import re
@@ -41,6 +42,7 @@ from fastapi.openapi.docs import get_redoc_html, get_swagger_ui_html, get_swagge
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPBearer
 from fastapi_offline import FastAPIOffline
+from filelock import FileLock, Timeout as FileLockTimeout
 from pydantic import BaseModel, Field
 from starlette.datastructures import State
 from starlette.middleware.cors import CORSMiddleware
@@ -70,6 +72,7 @@ from ..types import (
     select_default_task_tier,
 )
 from ..utils.async_utils import drain_future, run_sync
+from ..utils.retention import RETENTION_SCAN_INTERVAL_SECONDS, resolve_retention_seconds
 from ..model.runtime.ownership import RuntimeOwner, runtime_owner
 from ..utils.logger import configure_global_log_level
 from ..utils.stdio import configure_standard_streams
@@ -113,7 +116,7 @@ from ..tasks.contracts import ErrorResponse as TasksErrorResponse
 from ..tasks.contracts import TaskPagesProgress, TaskProgress
 from ..tasks.contracts import ErrorDetail as TasksErrorDetail
 from ..tasks.contracts import FileParseInfo as TasksFileParseInfo
-from ..tasks.errors import ApiServerError as _TasksApiServerError, raise_api_error
+from ..tasks.errors import raise_api_error
 from ..tasks.execution import TaskExecution, TaskInputMetadata, execution_timestamp, new_execution_id
 from .jobs_contracts import OutputFiles
 from .jobs_outputs import (
@@ -710,6 +713,9 @@ class FileStore:
         self._root = root
         self._blobs = root / "blobs"
         self._blobs.mkdir(parents=True, exist_ok=True)
+        # 元数据只在进程内维护，所以同一目录必须只有一个服务进程；两个进程同时清理会
+        # 把对方在用的字节当孤儿删掉。
+        self._owner_lock = FileLock(str(root / ".mineru-service.lock"))
         self._uploads: dict[str, _UploadRecord] = {}
         self._files: dict[str, _FileRecord] = {}
         # Tasks 内核的输入租约与产物索引；jobs 路径不使用。_lock 必须是 RLock：
@@ -1049,10 +1055,11 @@ class FileStore:
             id=rec.id,
             bytes=rec.bytes,
             # 公共契约是整数 epoch 秒，而存储侧几处时间戳**故意**留了亚秒精度（租约与
-            # 清理顺序要靠它）。所以在出口取整，而不是把内部精度削掉。
-            #  strict 模型不接受 float→int，之前这条路径直接抛 ValidationError（500）。
+            # 清理顺序要靠它）。所以在出口取整，而不是把内部精度削掉；取整一律**向上**：
+            # 向下取整会把公告的到期时刻最多提前一秒，短保留期下等于悄悄缩短结果有效期。
+            # strict 模型不接受 float→int，`math.ceil` 同时解决那次的 ValidationError（500）。
             created_at=int(rec.created_at),
-            expires_at=None if rec.expires_at is None else int(rec.expires_at),
+            expires_at=None if rec.expires_at is None else math.ceil(rec.expires_at),
             file_name=rec.filename,
             purpose=rec.purpose,
             sha256sum=rec.sha256sum,
@@ -1174,6 +1181,17 @@ class FileStore:
         app_state.registry = self
 
     # ── Tasks 内核的输入租约与产物 finalize（ADR-0041 P1 切片 1a，来源上游 FileStore）
+
+    def claim_directory(self) -> None:
+        """服务启动时独占上传目录，避免多个进程的内存元数据互相误删。"""
+        try:
+            self._owner_lock.acquire(timeout=0)
+        except FileLockTimeout as exc:
+            raise RuntimeError("Upload directory is already owned by another API service") from exc
+
+    def release_directory(self) -> None:
+        """关闭服务时释放目录占用，元数据仍只在本进程内维护。"""
+        self._owner_lock.release()
 
     def acquire_inputs(self, file_ids: list[str]) -> dict[str, str]:
         """提交时一次性校验输入并取得 blob 租约，文件视图到期不影响排队任务。"""
@@ -2446,8 +2464,25 @@ def create_app(
         application.state.vlm_config = vlm_config
         application.state.model_preload_error = None
         executions: ExecutionStore = application.state.execution_store
+        file_store: FileStore = application.state.file_store
+        # 元数据在进程内存里，同一目录必须只有一个服务；启动前先把目录独占下来。
+        file_store.claim_directory()
+        collection_task: asyncio.Task[None] | None = None
+        idle_reaper: asyncio.Task[None] | None = None
+
+        async def collect_loop() -> None:
+            """每五分钟扫描，先清理终态元数据，再释放无引用文件。"""
+            while True:
+                await asyncio.sleep(RETENTION_SCAN_INTERVAL_SECONDS)
+                executions.collect_expired()
+                await run_sync(file_store.collect_expired)
+
+        if retention:
+            collection_task = asyncio.create_task(collect_loop(), name="mineru-api-retention")
         token = runtime_owner.set(executions.runtime_owner)
         try:
+            # 重启把上次遗留的无引用受管字节收回来；内存元数据不跨进程，年龄门槛是唯一保护。
+            file_store.collect_expired()
             if _preload_tier is not None:
                 logger.info("Initializing VLM client and local models for startup tier %s", _preload_tier)
                 try:
@@ -2470,7 +2505,6 @@ def create_app(
                         preload_result.engine,
                     )
             jobs_service.recover(application.state)
-            idle_reaper: asyncio.Task[None] | None = None
             if _model_idle_ttl_s > 0:
                 idle_reaper = asyncio.create_task(
                     _model_idle_reaper(application.state, _model_idle_ttl_s),
@@ -2478,6 +2512,9 @@ def create_app(
                 )
             yield
         finally:
+            if collection_task is not None:
+                collection_task.cancel()
+                await asyncio.gather(collection_task, return_exceptions=True)
             if idle_reaper is not None:
                 idle_reaper.cancel()
                 try:
@@ -2488,6 +2525,7 @@ def create_app(
             try:
                 await jobs_service.shutdown(application.state)
             finally:
+                file_store.release_directory()
                 if not upload_dir and _upload_dir.exists():
                     shutil.rmtree(_upload_dir, ignore_errors=True)
 
@@ -2575,11 +2613,13 @@ def create_app(
     application.state.preload_models = preload_models
     application.state.vlm_config = vlm_config
     application.state.model_preload_error = None
-    FileStore(_upload_dir).install(application.state)
+    # 保留期只解析一次，文件存储与执行存储必须共用同一个窗口。此前 FileStore 拿的是构造默认值，
+    # 于是 `--retention-seconds` 只落到任务元数据，产物文件的到期与回收一直按 86400 秒走；
+    # 环境变量 MINERU_API_RETENTION_SECONDS 在 API Server 里更是从来没被读过。
+    retention = resolve_retention_seconds(retention_seconds)
+    FileStore(_upload_dir, retention_seconds=retention).install(application.state)
     # ADR-0041 F1：唯一状态机是 TaskStore（其下 ExecutionStore）；journal 只负责准入、
     # 跨重启镜像与排队可见性。JobStore 退役，jobs 读写口在 jobs_service / jobs_projection。
-    # 结果保留期两侧共用同一个租约窗口（不传则沿用执行存储的默认值）。
-    retention = retention_seconds if retention_seconds is not None else ExecutionStore().retention_seconds
     executions = ExecutionStore(concurrency=concurrency, retention_seconds=retention)
     executions.install(application.state)
     application.state.task_store = TaskStore(retention_seconds=retention)
@@ -2594,22 +2634,17 @@ def create_app(
 
     @application.exception_handler(ApiServerError)
     async def _api_server_error_handler(request: Request, exc: ApiServerError) -> JSONResponse:
-        return _error_response_for_path(_route_path(request), exc.status_code, exc.error)
-
-    # Tasks 内核抛的是 mineru.tasks.errors.ApiServerError（没有 type 字段），
-    # 统一在出口按状态码补上 fork 的 type，避免落到通用 500 处理器。
-    @application.exception_handler(_TasksApiServerError)
-    async def _tasks_error_handler(request: Request, exc: _TasksApiServerError) -> JSONResponse:
-        return _error_response_for_path(
-            _route_path(request),
-            exc.status_code,
-            JobsErrorDetail(
+        # 一个类、一个 handler。detail 带不带 `type` 都能出正确的 surface 形态：Tasks 面的
+        # ErrorDetail 在这里按状态码补上 jobs 契约要的 type，非 jobs 路径由出口直接丢掉它。
+        error = exc.error
+        if not isinstance(error, JobsErrorDetail):
+            error = JobsErrorDetail(
                 type=_error_type_for_status(exc.status_code),
-                code=exc.error.code,
-                message=exc.error.message,
-                param=exc.error.param,
-            ),
-        )
+                code=error.code,
+                message=error.message,
+                param=error.param,
+            )
+        return _error_response_for_path(_route_path(request), exc.status_code, error)
 
     @application.exception_handler(RequestValidationError)
     async def _request_validation_error_handler(request: Request, exc: RequestValidationError) -> JSONResponse:

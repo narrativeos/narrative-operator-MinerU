@@ -101,6 +101,18 @@ def _normalize_task_files(inputs: list[TaskFileInput], backend: TaskBackend) -> 
         raise
 
 
+def _task_error_detail(error: ErrorDetail) -> ErrorDetail:
+    """把错误 detail 收成 Tasks 面的公开形状。
+
+    错误类已统一成一份（`mineru.tasks.errors.ApiServerError`），但 detail 仍分两面：jobs 面的
+    `JobsErrorDetail` 多一个 `type`，Tasks 面的载荷不带它。Router 的转发口按上游 Tasks 的 strict
+    错误模型校验响应，多一个 `type` 会把整条判成无效上游响应——worker 的 401 因此变成 502。
+    """
+    if isinstance(error, ErrorDetail):
+        return error
+    return ErrorDetail(code=error.code, message=error.message, param=error.param)
+
+
 @dataclass
 class TaskFileRecord:
     """每个文件独立拥有准备引用、执行 ID 和一次性提交句柄。"""
@@ -342,7 +354,7 @@ class TaskStore:
                         file.status = "failed"
                         file.backend.discard_file_id(file.file_id)
                         file.error = (
-                            result.error
+                            _task_error_detail(result.error)
                             if isinstance(result, ApiServerError)
                             else ErrorDetail(code="task_refresh_failed", message=str(result))
                         )
@@ -356,7 +368,7 @@ class TaskStore:
                 except ApiServerError as exc:
                     file.status = "failed"
                     file.backend.discard_file_id(file.file_id)
-                    file.error = exc.error
+                    file.error = _task_error_detail(exc.error)
                     if file.operation is not None:
                         file.operation.cancel()
             self._aggregate(record)
