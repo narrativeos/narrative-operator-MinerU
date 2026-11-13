@@ -6,12 +6,12 @@ from __future__ import annotations
 from typing import cast
 
 import typer
-import uvicorn
 
 from ...model.runtime.device import prefer_first_cuda_device
 from ...types import SERVER_TIERS, ServerTier
 from ...utils.i18n import t
 from ...utils.logger import configure_global_log_level
+from ...utils.server import run_server
 from ...utils.stdio import configure_standard_streams
 from ..errors import exit_with_message
 from .app import create_app
@@ -77,10 +77,10 @@ def router_cmd(
         exit_with_message("invalid_request", str(exc))
     # 非 reload 路径直接把配置对象交给 create_app，不碰进程环境。
     if reload:
-        # uvicorn 的内建 reloader 会另起子进程并只通过环境传配置，因此这里必须写；
+        # uvicorn 的重载通道会另起子进程并只通过环境传配置，因此这里必须写；
         # 但范围限定在这次 run 的生命周期内，退出时逐项还原。
         with settings.env_scope():
-            uvicorn.run(
+            run_server(
                 "mineru.kit.router.app:create_app_from_env",
                 host=host,
                 port=port,
@@ -88,7 +88,7 @@ def router_cmd(
                 factory=True,
             )
         return
-    uvicorn.run(create_app(settings), host=host, port=port, reload=False)
+    run_server(create_app(settings), host=host, port=port, reload=False)
 
 
 def main() -> None:

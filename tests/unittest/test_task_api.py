@@ -1199,6 +1199,7 @@ def test_removed_entries_gone_and_projection_surface_kept(service: tuple[TestCli
     ]:
         assert client.request(method, path).status_code == expected, f"{method} {path}"
     features = client.get("/v1/health").json()["features"]
+    assert set(features) == {"sources", "task_output_formats"}
     assert set(features["sources"]) == {"upload", "url"}
     assert set(features["task_output_formats"]) == {"default", "html", "docx", "latex"}
     assert "task_model_output" not in features

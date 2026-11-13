@@ -74,7 +74,9 @@ from ..types import (
 from ..utils.async_utils import drain_future, run_sync
 from ..utils.retention import RETENTION_SCAN_INTERVAL_SECONDS, resolve_retention_seconds
 from ..model.runtime.ownership import RuntimeOwner, runtime_owner
+from ..model.vlm.errors import EngineNotReadyError, is_fatal_engine_error
 from ..utils.logger import configure_global_log_level
+from ..utils.server import ServerWithDocs
 from ..utils.stdio import configure_standard_streams
 from ..version import __version__
 from . import parse_async
@@ -2282,6 +2284,50 @@ def _preload_server_models(
 
 _SHUTDOWN_FORCE_EXIT_SEC = 30.0
 
+_ENGINE_HEALTH_INTERVAL_SECONDS = 5.0
+_ENGINE_HEALTH_TIMEOUT_SECONDS = 5.0
+_ENGINE_HEALTH_MONITOR = "api-engine-health-monitor"
+
+
+def _probe_initialized_engines(owner: RuntimeOwner) -> None:
+    """只在应用已有可探测运行时后访问缓存，Flash 和惰性模型不因探测加载。"""
+    if not owner.has_engine_health_probe or owner.closed:
+        return
+    from ..model.vlm.runtime import ModelSingleton
+
+    ModelSingleton().probe_owner_health(owner, _ENGINE_HEALTH_TIMEOUT_SECONDS)
+
+
+async def _refresh_engine_health(store: ExecutionStore) -> bool:
+    """刷新一次健康并返回是否仍可继续探测；未加载 VLM 时不创建工作线程。"""
+    owner = store.runtime_owner
+    try:
+        if owner.has_engine_health_probe:
+            await run_sync(_probe_initialized_engines, owner)
+    except EngineNotReadyError:
+        owner.set_engine_unavailable(_ENGINE_HEALTH_MONITOR, None)
+    except Exception as exc:
+        if is_fatal_engine_error(exc):
+            store.fail_engine(str(exc))
+            return False
+        logger.exception("Runtime health monitoring failed")
+        owner.set_engine_unavailable(_ENGINE_HEALTH_MONITOR, str(exc) or type(exc).__name__)
+    else:
+        owner.set_engine_unavailable(_ENGINE_HEALTH_MONITOR, None)
+    if owner.engine_error is not None:
+        store.fail_engine(owner.engine_error)
+        return False
+    return True
+
+
+async def _monitor_engine_health(store: ExecutionStore) -> None:
+    """周期检查已加载引擎，暂时不可用不取消在途任务，死亡沿既有边界排空。"""
+    while True:
+        await asyncio.sleep(_ENGINE_HEALTH_INTERVAL_SECONDS)
+        if not await _refresh_engine_health(store):
+            return
+
+
 # 启动期 OCR 语言提示的默认值。它只是被**接受**并校验（兼容旧启动参数），不再进入模型预热：
 # 预热用的语言由运行时缓存键定（见 `_preload_local_models`）。
 _DEFAULT_OCR_LANGUAGE = "ch"
@@ -2468,6 +2514,7 @@ def create_app(
         # 元数据在进程内存里，同一目录必须只有一个服务；启动前先把目录独占下来。
         file_store.claim_directory()
         collection_task: asyncio.Task[None] | None = None
+        engine_health_task: asyncio.Task[None] | None = None
         idle_reaper: asyncio.Task[None] | None = None
 
         async def collect_loop() -> None:
@@ -2504,6 +2551,9 @@ def create_app(
                         _preload_tier,
                         preload_result.engine,
                     )
+            # 预加载后先发布真实健康状态，不能在首次后台探测完成前短暂宣称可用。
+            if await _refresh_engine_health(executions):
+                engine_health_task = asyncio.create_task(_monitor_engine_health(executions), name="mineru-engine-health")
             jobs_service.recover(application.state)
             if _model_idle_ttl_s > 0:
                 idle_reaper = asyncio.create_task(
@@ -2515,6 +2565,9 @@ def create_app(
             if collection_task is not None:
                 collection_task.cancel()
                 await asyncio.gather(collection_task, return_exceptions=True)
+            if engine_health_task is not None:
+                engine_health_task.cancel()
+                await drain_future(asyncio.gather(engine_health_task, return_exceptions=True))
             if idle_reaper is not None:
                 idle_reaper.cancel()
                 try:
@@ -2972,12 +3025,15 @@ def main(
         log_level=server_log_level,
         log_config=_build_server_log_config(server_log_level),
     )
-    server = uvicorn.Server(config)
+    server = ServerWithDocs(config, docs_path="/docs" if application.openapi_url is not None else None)
     server_ref[0] = server
     if shutdown_requested.is_set():
         server.should_exit = True
     try:
         server.run()
+    except KeyboardInterrupt:
+        # Uvicorn 关闭后会重新触发 SIGINT；在服务边界消费正常中断，避免 Click 转为 Abort。
+        pass
     finally:
         if control_watcher is not None:
             control_watcher.close()
@@ -3132,6 +3188,9 @@ class ExecutionStore:
         if message is not None:
             self.fail_engine(message)
             raise_api_error(503, code="engine_dead", message=message)
+        unavailable = self.runtime_owner.engine_unavailable
+        if unavailable is not None:
+            raise_api_error(503, code="engine_unavailable", message=unavailable)
 
     def start_task(
         self,

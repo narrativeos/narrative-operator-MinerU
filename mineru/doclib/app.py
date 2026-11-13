@@ -22,6 +22,7 @@ from loguru import logger as loguru_logger
 from ..config import Config, LoadedConfig, LogConfig, _mineru_home, load_doclib_server_config
 from ..errors import MineruError, error_response, http_status_for
 from ..utils.logger import configure_global_log_level
+from ..utils.server import ServerWithDocs
 from ..utils.stdio import configure_standard_streams
 from .endpoint import EndpointTransport, read_endpoint_file, remove_endpoint_file, uds_available, write_endpoint_file
 from .instance_lock import DoclibLockUnavailable, build_doclib_home_owned_message, doclib_home_lock
@@ -615,7 +616,7 @@ def _run_server(cfg: Config) -> None:
             lifespan="on",
             timeout_keep_alive=cfg.doclib.tcp.timeout,
         )
-        server = uvicorn.Server(uv_config)
+        server = ServerWithDocs(uv_config, docs_path="/api/docs", docs_require_auth=True)
 
         def request_shutdown() -> None:
             """通过 Uvicorn 正常退出，确保 Windows 也会执行生命周期清理。"""
