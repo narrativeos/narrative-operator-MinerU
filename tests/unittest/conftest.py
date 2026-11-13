@@ -62,19 +62,14 @@ _COLLECT_IGNORE = [
     #
     # 真实差异：
     #   test_engine_dead_lifecycle — 2 条：engine 失败时上游要求 503/engine_dead，fork 发
-    #                               200/model_preload_failed；
-    #   test_parser_api_contract   — **69 条红**，整份文件比上游旧，不是「一处运行时 import」：
-    #                               api_server.JobStore 8 条（D-13 P1 已退役）、
-    #                               api_server.mineru_config 4 条、MinerUApiParser 的
-    #                               _build_payload／_poll／_do_parse／_async_poll／
-    #                               _output_formats 16 条、include_model_output 7 条（fork 与
-    #                               上游的 api_client 里都没有这个参数）、api_server.OutputFileRef
-    #                               与 _parse_result_from_job 共 13 处引用（前者住在
-    #                               mineru.tasks.contracts，后者上游在 7f250e23 已删）、
-    #                               ParseResult(_model_output=…) 3 条、tier.HYBRID_EFFORT_CHOICES
-    #                               1 条。旧说明之所以写成「一处」，是因为当时的复核开关把整片
-    #                               都 skip 掉了，没人看得见。收口＝整份按上游当前版本对齐，
-    #                               不是补兼容别名，也不是逐处替换调用点（改一半会留下 lint 红）。
+    #                               200/model_preload_failed。
+    #
+    # test_parser_api_contract 已实测收口（2026-11-12，115 passed）：整份按 fork 当前契约重写，
+    # 不是补兼容别名——Jobs 侧改走 ExecutionStore / _run_execution（JobStore 与 _run_job 在
+    # D-13 P1 已退役），client 侧改走 _parse_result_from_zip_bytes / MinerUApiParser._payload
+    # （旧 Uploads/Jobs 场景由 test_tasks_sdk.py 承接），state 面改读 model_tier / default_tier /
+    # tiers / tier_runtime_options（不再有 tier / backend / effort / flash_enabled 布尔面），
+    # zip 面按当前自包含产物钉住（不再断言 model_output.json）。旧说明里的 69 条红因此清零。
     #
     # 测试隔离缺失：只剩下面三项（设备快照／素材租约／资源保留计时都是进程级一次性状态，
     # -n 8 里邻居测试会先改到它们）。原先同列的 test_api_server_logging／test_api_offline_docs／
@@ -85,7 +80,6 @@ _COLLECT_IGNORE = [
     "test_pdf_page_id.py",
     "test_resource_retention.py",
     "test_engine_dead_lifecycle.py",
-    "test_parser_api_contract.py",
 ]
 
 # 复核开关打开时整表失效：这些文件全部照常收集，理由是否过期由实测回答，不由表格回答。
@@ -220,17 +214,16 @@ SYNC_DEFERRED_SKIPS: dict[str, list[str]] = {
     #       「API 开放集合」拆成两个变量这件事保留下来，但它不再是立场而是同一件事的两端。
     #   test_task_http                0 红：实测 60 passed，原先记的两条 WebUI 状态面板差异
     #       已不存在，移出两张表。
-    # 仍留在表里的一项：test_parser_api_contract（69 红，整份文件比上游旧，分桶见
-    # _COLLECT_IGNORE）。test_server_tiers 实测 65 passed 已移出：它的 16 红加一次挂死不是
+    # test_parser_api_contract 实测 115 passed，已移出两张表（收口方式见 _COLLECT_IGNORE 的说明）。
+    # test_server_tiers 实测 65 passed 已移出：它的 16 红加一次挂死不是
     # 「需要设备选型 fixture」，而是 api-server 还留着 ADR-0017 已移除的 `--no-flash` /
     # `--no-advanced` 与 `create_app(tier=/no_flash=/no_advanced=)`——测试 invoke 那个 CLI 时会
     # 真的起一个 uvicorn，这才是挂死的原因。顺带修掉两处入口不一致：默认档公告改用与
     # tasks/service.resolve_task_tier、Gradio 与 CLI 文档同形的 select_default_task_tier；Jobs
     # 面的全轻量输入归一不再只在默认档为 None 时才生效。原先记为「D1-a 立场」的
     # test_task_api（4 条）与 test_task_split_responses（2 条）已按立场写成断言并移出。
-    "ADR-0039 延后项：api-server 采用上游 Tasks / tier 协商 / 启动校准结构": [
-        "test_parser_api_contract",
-    ],
+    # ADR-0039 延后项「api-server 采用上游 Tasks / tier 协商 / 启动校准结构」的最后一块
+    # test_parser_api_contract 已实测收口并移出本表；D-13 因此不再有跳过表承载项。
     # ADR-0039 D2 / D-14 的 doclib 拆分已接线（入口与日志签名、每应用一个健康对象、
     # 入库/队列/执行平级组装、ParseWorkerPool 按两个服务构造），那 8 个模块实测
     # 78 passed，已整组移出本表。D-14 未完的部分（parse_svc 自持 QueueStore、

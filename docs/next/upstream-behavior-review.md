@@ -881,4 +881,53 @@ D-13 的验收是「逐个删除 `tests/unittest/conftest.py` 里 D1 的 skip／
 而不是先给被测代码安一个「它会碰硬件」的解释——后者写进跳过表后，下一轮就会照着去写一个用不上的
 fixture。
 
+## D-13 收尾：`test_parser_api_contract` 按 fork 当前契约对齐（2026-11-12）
+
+跳过表里的最后一项收口，**115 passed／0 failed**，D-13 不再有由跳过表承载的剩余项。
+
+### 旧说明为什么误导
+
+表里写的是「69 条红，整份文件比上游旧」。实测这份文件**连收集都过不去**——模块级引用了已删除的
+`_parse_result_from_job`，于是整份被 skip，69 这个数字来自更早一轮。修好 import 后真实红数是 95。
+**被 skip 的文件不是「已知差异」，是「未知」**；这一条与上一节同一个教训。
+
+### 为什么不能整份换成上游版本
+
+fork 版 130 个顶层用例，上游 64 个，58 个同名。fork-only 的那 76 个里多数是真实存在的 fork 面
+（`/v1/models` 报真实模型名而不是虚拟 id、`state.language`／`state.effort`、jobs 专属产物槽位、
+翻译与版面扩展），整份照抄上游会把它们一起删掉。所以收口口径是**按 fork 当前实现逐条改写**，
+不是「对齐上游」也不是补兼容别名。
+
+### 分桶与去向
+
+| 旧引用 | 当前契约 | 处置 |
+| --- | --- | --- |
+| `create_app(tier=／no_flash=／no_advanced=)` | `create_app(tiers=(...))` | 69 处迁移；CLI 侧断 `--no-flash`／`--no-advanced` **被拒**（`No such option`），不再断「接受并忽略」 |
+| `api_server.JobStore` / `_run_job` / `rec.files[0]` | `ExecutionStore` / `_run_execution` / `rec.output_files`、`rec.request.tier`、`rec.actual_tier` | 8 个用例改走执行内核，构造方式与 `test_tasks_execution_kernel.py` 同形 |
+| `MinerUApiParser._build_payload`／`_poll`／`_do_parse`／`_parse_result_from_job` | `MinerUApiParser._payload` / `_parse_result_from_zip_bytes` | 22 条旧 Uploads/Jobs 客户端用例**删除**——`test_tasks_sdk.py` 开头即声明替代这些场景，逐条核对确已覆盖 |
+| `app.state.tier`／`backend`／`effort`／`flash_enabled` | `model_tier`／`default_tier`／`tiers`／`tier_runtime_options[tier].effort` | 断言改读现面；能力由档位集合表达，不再有布尔开关 |
+| `ParseResult(_model_output=…)`、zip 里的 `model_output.json` | `ParseResult` 只有 `middle_json`；自包含 zip 落 `markdown.md`／`middle_json.json`／`structured_content.json` 与素材 | 三条用例合成一条，钉当前 zip 形状并显式断 `model_output.json` **不在**其中（与 `test_task_outputs.py` 同向） |
+| `include_model_output`、`mineru_config`、`HYBRID_EFFORT_CHOICES`、`as_kwargs()` | `get_config().model`、`.effort` | 按现符号修正；`include_model_output` 两侧代码里都不存在，相关用例删除 |
+
+### 顺带确认的产品事实（不是测试改动）
+
+- **轻量输入的档位归一在无条件生效**：`_run_execution` 用 `batch_effective_parse_tier(req.tier, suffix)`，
+  全轻量输入即使请求 `standard` 也按 ADR-0024 以 flash 执行，而 `rec.request.tier` 保持请求值。
+- **未捕获异常的错误信封不带 `type`**：只有 `{code, message}`；jobs 投影补 `type` 是另一条路径。
+- **预加载失败的错误码是 `model_preload_device_unavailable`**，`_preload_server_models(tier, *, vlm_config=None)`
+  不收 `language`（与上游同形，见上一节）。
+- **`TIERS_BY_SERVER_TIER["standard"]` 不含 advanced**，与上一节按 ADR-0017／CLI 文档收口的映射一致。
+
+### 一处自伤，记录以免重犯
+
+批量把服务端 `create_app(..., tier=)` 迁到 `tiers=` 的正则**同时命中了客户端**
+`MinerUApiParser(..., tier=)`——那是仍然合法的构造参数。已按 HEAD 精确还原 37 处。
+**跨符号面的批量改写必须先按接收者分类**，否则会把一处迁移做成两处破坏。
+
+验收：`test_parser_api_contract` **115 passed／0 failed**；与 `test_api_jobs_contract_snapshot`／
+`test_native_server_contract`／`test_parser_api_status` 合跑 **171 passed**；Tasks parity
+**0 failing／243 passing、no drift**；完整套件身份门禁见下。跳过表从 2 个模块缩到 1 个
+（`test_resource_retention`，D-29）。
+
+
 
