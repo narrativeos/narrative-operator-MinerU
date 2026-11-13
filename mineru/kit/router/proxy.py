@@ -11,6 +11,7 @@ import anyio
 import httpx
 from fastapi import Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
+from loguru import logger
 from starlette.types import Receive, Scope, Send
 
 from ...tasks.contracts import ErrorResponse
@@ -74,6 +75,25 @@ def response_headers(headers: Mapping[str, str]) -> dict[str, str]:
     return {name: value for name, value in headers.items() if name.lower() not in _HOP_BY_HOP_HEADERS}
 
 
+def _log_upstream_transport_failure(
+    worker: WorkerState, method: str, path: str, exc: httpx.HTTPError, mapped_status: int
+) -> None:
+    """把被转成 Router 错误的传输层异常留在服务端日志里。
+
+    客户端只看到 `upstream_unavailable`／`upstream_timeout` 与 worker 标识，拿不到底层原因；
+    没有这条记录，一次 502 就无法区分「节点没监听」「连接被中途关闭」和「连接数打满」。
+    """
+    logger.warning(
+        "Router upstream request failed: worker={} {} {} -> {} {}: {}",
+        worker.worker_id,
+        method,
+        path,
+        mapped_status,
+        type(exc).__name__,
+        exc,
+    )
+
+
 async def request_upstream(
     pool: WorkerPool,
     worker: WorkerState,
@@ -111,8 +131,10 @@ async def request_upstream(
                 pass
         return response
     except httpx.TimeoutException as exc:
+        _log_upstream_transport_failure(worker, method, path, exc, 504)
         raise RouterProxyError(504, "upstream_timeout", f"Upstream {worker.worker_id} timed out") from exc
     except httpx.HTTPError as exc:
+        _log_upstream_transport_failure(worker, method, path, exc, 502)
         raise RouterProxyError(502, "upstream_unavailable", f"Upstream {worker.worker_id} is unavailable") from exc
     finally:
         reference.release()
@@ -178,8 +200,10 @@ async def stream_upstream(
         transferred = True
         return response
     except httpx.TimeoutException as exc:
+        _log_upstream_transport_failure(worker, method, path, exc, 504)
         raise RouterProxyError(504, "upstream_timeout", f"Upstream {worker.worker_id} timed out") from exc
     except httpx.HTTPError as exc:
+        _log_upstream_transport_failure(worker, method, path, exc, 502)
         raise RouterProxyError(502, "upstream_unavailable", f"Upstream {worker.worker_id} is unavailable") from exc
     finally:
         if not transferred:

@@ -44,6 +44,12 @@ from .resources import ExecutionRoute, ResourceRegistry, SourceFileStore, utc_no
 from .route_state import ExecutionRouteState
 from .workers import WorkerPool, WorkerState
 
+# router→worker 上传那一跳的**传输层**失败：只说明连接没走通，不说明这份上传被拒绝。
+# 必须带上状态码一起判：503 upstream_unavailable 是「没有健康 worker」，不是连接抖动。
+_UPLOAD_TRANSPORT_FAILURES = frozenset({(502, "upstream_unavailable"), (504, "upstream_timeout")})
+_UPLOAD_TRANSFER_ATTEMPTS = 3
+_UPLOAD_TRANSFER_RETRY_SECONDS = 0.2
+
 FinalizeExecution = Callable[[ExecutionRoute, TaskExecution, Request | None], Awaitable[None]]
 
 
@@ -344,19 +350,51 @@ class RouterTaskBackend:
             self._prepared_sources.clear()
         self._pins.close()
 
+    async def _upload_accepted(self, worker: WorkerState, upstream_id: str, generation: int, upstream_file_id: str) -> bool:
+        """传输失败后确认 worker 有没有收下这份上传，避免把已落地的字节重复发送。"""
+        response = await _worker_request(
+            self.pool,
+            worker,
+            "GET",
+            f"/v1/tasks/{quote(upstream_id, safe='')}",
+            request=self.request,
+            headers={"x-mineru-task-lease-seconds": "120"},
+        )
+        require_worker_generation(worker, generation)
+        detail = TaskDetailResponse.model_validate(_checked_json(response))
+        if detail.task_id != upstream_id or len(detail.files) != 1:
+            raise_api_error(502, code="invalid_upstream_response", message="Worker inputs are not ready")
+        (remote_file,) = detail.files
+        if remote_file.file_id != upstream_file_id:
+            raise_api_error(502, code="invalid_upstream_response", message="Worker input order changed")
+        return remote_file.status != "waiting-file"
+
     async def _wait_for_upload_ready(
         self, worker: WorkerState, upstream_id: str, generation: int, item: TaskFileItem, upstream_file_id: str
     ) -> TaskDetailResponse:
         """等待唯一上传项被接受，URL 输入仍由下游在独立准备阶段下载。"""
+        transport_failures = 0
         while True:
-            response = await _worker_request(
-                self.pool,
-                worker,
-                "GET",
-                f"/v1/tasks/{quote(upstream_id, safe='')}",
-                request=self.request,
-                headers={"x-mineru-task-lease-seconds": "120"},
-            )
+            try:
+                response = await _worker_request(
+                    self.pool,
+                    worker,
+                    "GET",
+                    f"/v1/tasks/{quote(upstream_id, safe='')}",
+                    request=self.request,
+                    headers={"x-mineru-task-lease-seconds": "120"},
+                )
+            except ApiServerError as exc:
+                # 等待窗口可以跨越任意长的解析时间，一次连接抖动不该终止任务；
+                # 但连续失败仍要收口，不能让一个真的消失的 worker 把提交吊住。
+                if (exc.status_code, exc.error.code) not in _UPLOAD_TRANSPORT_FAILURES:
+                    raise
+                transport_failures += 1
+                if transport_failures >= _UPLOAD_TRANSFER_ATTEMPTS:
+                    raise
+                await asyncio.sleep(_UPLOAD_TRANSFER_RETRY_SECONDS * transport_failures)
+                continue
+            transport_failures = 0
             require_worker_generation(worker, generation)
             ready = TaskDetailResponse.model_validate(_checked_json(response))
             if ready.task_id != upstream_id or len(ready.files) != 1:
@@ -449,29 +487,44 @@ class RouterTaskBackend:
                 expected_path = f"/v1/tasks/{quote(upstream_id, safe='')}/uploads/{quote(remote_file.file_id, safe='')}"
                 if resource_path != expected_path:
                     raise_api_error(502, code="invalid_upstream_response", message="Invalid worker upload path")
-                response = await _worker_request(
-                    self.pool,
-                    worker,
-                    "PUT",
-                    resource_path,
-                    request=self.request,
-                    content=file_chunks(upload.path),
-                    headers={
-                        **link.headers,
-                        "content-length": str(upload.bytes),
-                        "x-mineru-task-lease-seconds": "120",
-                    },
-                )
-                try:
-                    acknowledged = UploadFileResponse.model_validate(_checked_json(response))
-                except ValidationError as exc:
-                    raise_api_error(502, code="invalid_upstream_response", message=str(exc))
-                if acknowledged.task_id != upstream_id or acknowledged.file_id != remote_file.file_id:
-                    raise_api_error(
-                        502,
-                        code="invalid_upstream_response",
-                        message="Upload acknowledgement ID changed",
-                    )
+                for attempt in range(_UPLOAD_TRANSFER_ATTEMPTS):
+                    try:
+                        # 每次尝试都重新打开文件：file_chunks 是一次性生成器，复用它会发出被截断的 body。
+                        response = await _worker_request(
+                            self.pool,
+                            worker,
+                            "PUT",
+                            resource_path,
+                            request=self.request,
+                            content=file_chunks(upload.path),
+                            headers={
+                                **link.headers,
+                                "content-length": str(upload.bytes),
+                                "x-mineru-task-lease-seconds": "120",
+                            },
+                        )
+                    except ApiServerError as exc:
+                        if (exc.status_code, exc.error.code) not in _UPLOAD_TRANSPORT_FAILURES:
+                            raise
+                        if attempt == _UPLOAD_TRANSFER_ATTEMPTS - 1:
+                            raise
+                        # 连接可能在 worker 收完字节、回响应之前才断：先确认这份上传有没有落地，
+                        # 已落地就继续，没落地才重发。不确认就重发会把同一份内容写两遍。
+                        if await self._upload_accepted(worker, upstream_id, reservation.generation, remote_file.file_id):
+                            break
+                        await asyncio.sleep(_UPLOAD_TRANSFER_RETRY_SECONDS * (attempt + 1))
+                        continue
+                    try:
+                        acknowledged = UploadFileResponse.model_validate(_checked_json(response))
+                    except ValidationError as exc:
+                        raise_api_error(502, code="invalid_upstream_response", message=str(exc))
+                    if acknowledged.task_id != upstream_id or acknowledged.file_id != remote_file.file_id:
+                        raise_api_error(
+                            502,
+                            code="invalid_upstream_response",
+                            message="Upload acknowledgement ID changed",
+                        )
+                    break
                 require_worker_generation(worker, reservation.generation)
             await self._wait_for_upload_ready(worker, upstream_id, reservation.generation, item, remote_file.file_id)
             result = await self.get(execution_id)

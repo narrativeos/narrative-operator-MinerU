@@ -652,11 +652,14 @@ job 的回收决定）。fork 的 `create_file_for_output_path` 早就有同一�
 **已知负载 flake（单跑稳定绿，套件跑偶发）**：
 `test_gradio_lifecycle::test_real_launch_queue_and_first_interrupt`、
 `test_kit_launch::test_supervise_stops_siblings_when_one_exits`、
-`test_runtime_ownership::test_owner_close_waits_for_document_and_allows_its_lazy_models`、
-`test_file_parse_http::test_api_and_router_all_formats[router]`（D-29 轮两次套件跑各命中一次，
-单跑与两文件合跑均稳定绿；它跑的是真实 live server + 真实 HTTP，`upstream_unavailable` 来自健康探测
-超时，不是解析失败。D-29 给 API Server 加了启动清扫与目录独占锁，两者都是常数开销，没有改变这条
-路径的等待关系——为什么对负载敏感仍未查到底，留在这里）。
+`test_runtime_ownership::test_owner_close_waits_for_document_and_allows_its_lazy_models`。
+
+`test_file_parse_http::test_api_and_router_all_formats[router]` 与 `test_task_http` 的若干 `[router]` 变体
+原先也在这张表里，**它不是 flake，是缺陷**：Router 提交链路把 router→worker 那一跳的传输层错误写成
+任务终态 `failed`。已按 [D-30](#d-30router-提交链路把传输层抖动写成任务终态2026-11-13) 修掉。
+本条此前写的「`upstream_unavailable` 来自健康探测超时」是**错的**：fixture 把
+`worker_refresh_interval_seconds=0`，周期健康检查根本没开；那次 502 来自一次真实的上传请求，
+见 D-30 的取证。
 
 ## 开发环境基线（会被误读成回归）
 
@@ -1086,4 +1089,88 @@ exception_handler 的匹配会漏掉一半，错误直接变成 500」——这�
   树上重跑同一簇为 **0 红**，单跑亦绿，按负载 flake 定性。
 - 完整套件 `-n 8` 身份门禁：跳过表缩短前后各跑一次，两次均 **failing 0**、**no drift**。
 - `ruff format`／`ruff check` 对改动的三个产品文件与两个测试文件全绿。
+
+## D-30：Router 提交链路把传输层抖动写成任务终态（2026-11-13）
+
+D-29 收尾时留下一条「对负载敏感」的红：`test_file_parse_http::test_api_and_router_all_formats[router]`
+一类，只在完整套件里偶发，单跑稳定绿。身份门禁脚本每次都在日志里留一句「仍要单独看它为什么对负载
+敏感」。这一项把那句话结账了，结论是：**它不是负载 flake，是一个真实缺陷，负载只是把它撞出来**。
+
+### 现象
+
+红只出现在 `[router]` 变体，两条失败现场都带同一个载荷：
+
+```
+{"status":"failed", "error":{"code":"upstream_unavailable","message":"Upstream remote-2 is unavailable",
+ "upstream_status":null}}
+```
+
+`upstream_status` 是 `null` 说明这不是 HTTP 响应码，而是**任务内部的 file-level error**——Router 自己
+把这条错误写进了任务快照。`test_task_http` 那条红同样落在 `[router]`。
+
+### 先排除两个想当然的假设
+
+- **keep-alive 复用竞态**：httpx 默认 `keepalive_expiry=5.0s` 与 uvicorn 默认 `timeout_keep_alive=5s`
+  相等，看着像教科书式的踩空。第一版探针在 4.90–5.25s 空闲上扫 8 次，0 命中——但窗口是毫秒级，
+  8 个采样**功率不够**，不算否证。第二版把两边同时缩到 1s、按 1ms 步进扫 41 次（窗口相对放大 5 倍），
+  相等组与缩短组仍 **0/41**。httpx 在取连接时会先按 `keepalive_expiry` 清理，所以这条路径基本自保护。
+  假设排除。
+- **临时端口耗尽**（macOS 只有 49152–65535，约 16k）：簇跑期间实测 TIME_WAIT 峰值 687，离上限两个
+  数量级。假设排除。
+
+### 取证
+
+Router 把传输层异常直接吞成 502，服务端**一行记录都不留**——这本身是缺陷：线上出现同样的 502 时，
+无法区分「节点没监听」「连接被中途关闭」「连接数打满」。先在 `mineru/kit/router/proxy.py` 的两个
+映射点补上 `worker_id + method + path + 异常类 + 异常文本` 的 warning，然后用假 transport 把这一跳
+固定打挂一次，得到确定性现场（1.6 秒，不需要负载）：
+
+```
+Router upstream request failed: worker=remote-1 PUT /v1/tasks/job_…/uploads/file-… -> 502 ConnectError
+```
+
+### 机制
+
+`mineru/kit/router/tasks.py` 的提交流水线在 `finally` 里对**任何**失败一视同仁：取消远端任务、把路由
+快照写成 `status="failed"`。于是 router→worker 的上传那一跳（`PUT /v1/tasks/{id}/uploads/{file_id}`，
+是全链路里唯一带 body、活得最久的一跳）只要连接抖一下，任务就被判死。这一跳在负载高时最容易抖，
+所以红只在套件跑出现、且只出现在 `[router]`。等待上传就绪的那次轮询 GET 有同一个问题，而它的窗口
+可以跨越整段解析时间。
+
+对照之下，file-parse 网关侧早就把「传输层抖动」和「任务真失败」分得很清楚（`submission_unknown`、
+`_remember_error` 只对 404／410 落终态、`_json_request` 对 GET 有界重试）。**弱的是 Router 自己这一跳**。
+
+### 处理
+
+- 上传那一跳做有界重试（3 次，0.2s 递增退避），**每次重新打开文件**：`file_chunks` 是一次性异步
+  生成器，复用它会发出被截断的 body——这是最容易写错的修法，测试用产物内容把它钉住。
+- 重试前先 GET 任务确认字节有没有落地：连接可能在 worker 收完字节、回响应之前才断，不确认就重发
+  等于把同一份内容写两遍。已落地就直接进入就绪等待，不再发第二次。
+- 就绪轮询的 GET 同样容忍传输层抖动，但**连续** 3 次失败仍收口——worker 真消失时不能把提交吊住。
+- 判定条件带状态码：`(502, upstream_unavailable)`／`(504, upstream_timeout)` 才是传输层；503
+  `upstream_unavailable` 是「没有健康 worker」，不该重试。
+- 提交 POST 本身**不重试**：它不幂等，重发可能建出第二个任务。失败仍走原有的取消补偿。
+
+### 教训
+
+**「负载敏感」是描述不是诊断。** 这条被记成 flake 之后，两次套件跑都靠单跑复核放行；真正的机制一直
+在代码里。把它留在 flake 名单里，等于给一个用户可见的失败发了通行证。
+
+**否证要看功率。** 第一版探针 0 命中如果被当成结论，这条债会继续躺着——采样窗口必须配得上待证的
+窗口宽度。
+
+### 验收
+
+- 新增 `tests/unittest/test_router_submit_transport.py`：**4 passed**，全部确定性、单跑 2.8 秒。
+  抖动一次 → 任务完成且产物内容正确；每跳都失败 → 恰好 3 次尝试后落 `failed`（有界）；字节已落地而
+  响应丢失 → 只发一次（`upload_attempts == 1`）；就绪轮询抖动一次 → 任务完成。
+- api／tasks／router／file-parse 簇（39 个文件 + 新文件）`-n 8`：**1011 passed**，0 红。
+- 改动前那轮同簇曾红过的 `test_task_api::test_router_lease_timeout_does_not_expire_other_worker_results`
+  在改动后两轮里一次绿一次红、单跑绿，是这一簇既有的负载 flake，与本项无关。
+- 完整套件 `-n 8` 身份门禁：**failing 0／no drift**。本轮负载 127，12 条红全部落在
+  `test_server_tiers::test_cli_entrypoints`（该模块会真的起 uvicorn），单跑 **65 passed**，按负载 flake
+  定性。这条红在轮次之间换身份（上一轮是 `test_managed_process_control`），说明套件里还有一批
+  「真实启动 + 等待上限」型用例共享同一个负载敏感面；本项只结账 Router 这一条，不宣称套件已无 flake。
+- `ruff format`／`ruff check` 对 `mineru/kit/router/tasks.py`、`mineru/kit/router/proxy.py` 与新测试全绿。
+
 
