@@ -2614,8 +2614,9 @@ def create_app(
     application.state.vlm_config = vlm_config
     application.state.model_preload_error = None
     # 保留期只解析一次，文件存储与执行存储必须共用同一个窗口。此前 FileStore 拿的是构造默认值，
-    # 于是 `--retention-seconds` 只落到任务元数据，产物文件的到期与回收一直按 86400 秒走；
-    # 环境变量 MINERU_API_RETENTION_SECONDS 在 API Server 里更是从来没被读过。
+    # 于是 `--retention-seconds` 只落到任务元数据，产物文件的到期与回收一直按 86400 秒走。
+    # 未显式传参时由 resolve_retention_seconds 回落到 MINERU_API_RETENTION_SECONDS；CLI 层的 envvar
+    # 读同一个键，显式参数优先，取值与校验只留在这里一处。
     retention = resolve_retention_seconds(retention_seconds)
     FileStore(_upload_dir, retention_seconds=retention).install(application.state)
     # ADR-0041 F1：唯一状态机是 TaskStore（其下 ExecutionStore）；journal 只负责准入、
@@ -2848,10 +2849,8 @@ def _build_server_log_config(log_level: str) -> dict[str, Any]:
     "--retention-seconds",
     default=None,
     type=click.IntRange(min=0),
-    help=(
-        "Terminal retention seconds for finished tasks and their uploads (default: 86400; 0 disables "
-        "collection). Unset falls back to $MINERU_API_RETENTION_SECONDS."
-    ),
+    envvar="MINERU_API_RETENTION_SECONDS",
+    help="Terminal resource retention in seconds (default: 86400; 0 disables collection)",
 )
 @click.option("--vlm-server-url", default=None, type=str, help="Remote VLM URL; empty value selects local VLM.")
 @click.option("--vlm-api-key", default=None, type=str, help="Bearer key for the remote VLM server.")

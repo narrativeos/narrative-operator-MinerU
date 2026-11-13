@@ -80,7 +80,7 @@ watcher = ManagedProcessControlWatcher.from_environment(shutdown.set)
 if watcher is None:
     sys.exit(2)
 watcher.start()
-if not shutdown.wait(timeout=5):
+if not shutdown.wait(timeout=35):
     sys.exit(3)
 watcher.close()
 """
@@ -95,8 +95,13 @@ watcher.close()
         text=True,
     )
     try:
-        assert control.request_shutdown(timeout_sec=3.0) is True
-        stdout, stderr = proc.communicate(timeout=5)
+        # 这里的预算要覆盖「冷解释器 + mineru 包导入」：request_shutdown 会先置位再等子进程连上，
+        # 子进程却要先 import 完才能建立控制连接。3 秒在空载机器上够，在满载套件里就是抛硬币——
+        # 生产调用方（router worker 停止、gradio 托管服务、doclib 健康回收）面对的是已经连上
+        # 的子进程，同样的预算在它们那里是「等待确认」而不是「等待启动」，不跟着改。
+        sent = control.request_shutdown(timeout_sec=30.0)
+        stdout, stderr = proc.communicate(timeout=40)
+        assert sent is True, f"stdout={stdout!r} stderr={stderr!r} returncode={proc.returncode}"
         assert proc.returncode == 0, f"stdout={stdout!r} stderr={stderr!r}"
     finally:
         if proc.poll() is None:

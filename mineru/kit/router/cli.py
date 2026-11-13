@@ -75,15 +75,18 @@ def router_cmd(
         )
     except ValueError as exc:
         exit_with_message("invalid_request", str(exc))
-    settings.apply_to_env()
+    # 非 reload 路径直接把配置对象交给 create_app，不碰进程环境。
     if reload:
-        uvicorn.run(
-            "mineru.kit.router.app:create_app_from_env",
-            host=host,
-            port=port,
-            reload=True,
-            factory=True,
-        )
+        # uvicorn 的内建 reloader 会另起子进程并只通过环境传配置，因此这里必须写；
+        # 但范围限定在这次 run 的生命周期内，退出时逐项还原。
+        with settings.env_scope():
+            uvicorn.run(
+                "mineru.kit.router.app:create_app_from_env",
+                host=host,
+                port=port,
+                reload=True,
+                factory=True,
+            )
         return
     uvicorn.run(create_app(settings), host=host, port=port, reload=False)
 

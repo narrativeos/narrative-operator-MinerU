@@ -1224,17 +1224,47 @@ envvar），以及为什么红在轮次之间换身份、在 `-n 8` 下时隐时
   coverage 阈值，清理不动门禁。
 - `mineru/kit/gradio/conversion_service.py` 的 `F401`（未用的 `Literal`）删除。
 
+### 更正（同日）：影响面比记录的大，而且这是相对上游的回归
+
+写这一节时我只查了 fork，没查上游。补查后两件事要更正：
+
+1. **上游有这个选项。** `upstream/master:mineru/parser/api_server.py` 里 `--retention-seconds` 带
+   `envvar="MINERU_API_RETENTION_SECONDS"` 与 `IntRange(min=0)`，`upstream/master:mineru/kit/router/workers.py`
+   的托管 worker 命令行也带着它。fork 在界面装配重构（`adebd8e0` 一带）之后**丢了接收端的定义**，转发端和
+   命令行都还在。所以这不是 fork 的设计，是一条 fork 相对上游的**回归**；本轮把选项按上游原文补回（含
+   `envvar` 与 help 文案），不再自写一份。
+2. **受损面不止手工命令行。** `ManagedLocalWorker.command()`（`mineru/kit/router/workers.py:230`）由
+   `56f90f98`（2026-10-10，上游）起就在 worker 命令行里显式带 `--retention-seconds`。取 D-31 之前的
+   `api_server.py` 跑同一条命令行实测：`Error: No such option`，进程起不来。也就是说
+   **`mineru-kit router` 托管的每一个本地 api-server worker 都无法启动**——Router 的本地 GPU 路径整条是断的，
+   比「手工敲 `mineru kit api-server --retention-seconds` 才报错」严重一个量级。修复后同一条命令行
+   `retention: 86400` 落到 `state.file_store.retention_seconds`。
+
+为什么没被测试抓到：parity 门当时只扫 `mineru/kit/commands/api_server.py`，没扫 `router/workers.py` 这条
+**第三条**转发路径。现已把两个文件一起扫（`test_api_server_forwards_only_options_the_target_accepts`）。
+
+
+
+**结论里的每个技术断言都要能指到行。** 上一段那句「该模块会真的起 uvicorn」是从 conftest 里另一条
+注释外推来的，没读这一行 `monkeypatch.setattr("uvicorn.Server.run", ...)`，于是一个真实缺陷被写成了
+环境噪声，多活了一轮。
+
 ### 教训
 
 **参数化维度上的分布是线索，不是噪声。** 红只落在 `kit`/`standalone` 而 `module` 全绿——这种「恰好是
 这一组」的形状只能由代码结构解释。按负载定性之前，先问为什么偏偏是这一组。
 
 **转发测试把接收端 mock 掉，等于没测接线。** 跨命令边界的参数需要静态 parity 门，不能只靠「参数被
-拼进去了」的断言。
+拼进去了」的断言。而且门的覆盖面要按**边**算，不按模块算：kit→api-server 与 router→api-server 是两条边，
+只钉一条等于放走另一条。
 
 **结论里的每个技术断言都要能指到行。** 上一段那句「该模块会真的起 uvicorn」是从 conftest 里另一条
 注释外推来的，没读这一行 `monkeypatch.setattr("uvicorn.Server.run", ...)`，于是一个真实缺陷被写成了
 环境噪声，多活了一轮。
+
+**归因要连上游一起查。** 同一节里我把「接收端没有这个选项」写成 fork 的设计选择，因为只 grep 了 fork。
+`git show upstream/master:<同一文件>` 一条命令就能看出这是 fork 在重构中丢掉的上游能力——定性不同，修法
+也不同：对齐上游原文，而不是自写一份 help 与校验。
 
 ### 验收
 
@@ -1242,6 +1272,74 @@ envvar），以及为什么红在轮次之间换身份、在 `-n 8` 下时隐时
   日志簇（7 个文件）：**452 passed**；`test_licensing_compliance.py`：**7 passed**。
 - 完整套件 `-n 8` 身份门禁：**failing 0／no drift**（结果见下节，跑完后回填）。
 - `ruff format`／`ruff check` 对改动的产品文件与四个测试文件全绿；`pyproject.toml` 仍可被 `tomllib` 解析。
+
+
+## D-32：Router 配置不该留在父进程环境里（2026-11-13）
+
+D-31 把「kit 入口多转发一个参数」的触发向量指到 `RouterSettings.apply_to_env()`，但当时没查清**谁在调它**。
+这轮补查：`grep -rn apply_to_env mineru tests` 显示**没有任何测试直接调用**它，唯一的写入者是
+`tests/unittest/test_kit_commands.py:944` 的 `runner.invoke(app, ["router", "--reload", "--local-gpus", "none"])`
+——它在**测试进程内**跑 router 命令，而 `apply_to_env()` 在 `uvicorn.run` 之前执行。探针实测：这一条命令之后
+`os.environ` 里永久留下 7 个变量，包括 `MINERU_API_RETENTION_SECONDS=86400`。
+
+### 三条通道各自的真相
+
+- **非 reload 路径**：`uvicorn.run(create_app(settings), ...)` 直接拿配置对象，写环境是**纯副作用**，没有读者。
+- **reload 路径**：uvicorn 的内建 reloader 另起子进程且不接受 `env=`，环境变量是它唯一的配置通道——这里
+  必须写，但没有理由写得比那次 `run` 更长。
+- **保留期**：`RouterSettings.from_env()` 不读 `MINERU_API_RETENTION_SECONDS`，托管 worker 的命令行又显式带
+  `--retention-seconds`。这个键写进环境**从来没有消费者**，只是恰好被 D-31 那条 kit 转发链读到了。
+
+### 处理
+
+- `mineru/kit/router/workers.py`：`apply_to_env()` 拆成 `as_env_mapping()`（只含 reload 子进程会读回的键，
+  保留期不在其中）与 `env_scope()` 上下文管理器（进入时写入，退出时逐项还原到先前的值／缺失状态）。
+- `mineru/kit/router/cli.py`：非 reload 分支不再碰环境；reload 分支 `with settings.env_scope(): uvicorn.run(...)`。
+- `mineru/parser/api_server.py`：`--retention-seconds` 按上游原文补 `envvar="MINERU_API_RETENTION_SECONDS"`
+  与 help 文案（见 D-31 更正一节）。
+- 新门 `test_router_reload_restores_process_environment`：断言运行期**确实**写进了通道（否则门会空转）、
+  保留期**不在**通道里、命令返回后八个键一个不剩。`test_server_tiers.py` 的显式 `delenv` 保留为纵深防御，
+  注释改为说明通道已被还原。
+- parity 门扩到 router→api-server 这条边（见 D-31 更正一节）。
+
+### 顺带：`test_managed_process_control` 那条红本轮**没有复现**
+
+套件里 `assert False is True`（`test_managed_process_control_works_across_subprocess:98`），即
+`control.request_shutdown(timeout_sec=3.0)` 返回 False。读实现：`request_shutdown` 先置位再
+`_connection_ready.wait(timeout)`，所以这 3 秒覆盖的是**子进程冷解释器 + `mineru` 包导入**，不是它名义上的
+「等待关闭确认」。生产调用方不共享这个语义：router 停止用 `10.0 * 0.4 = 4s`、gradio 用 3s、doclib 用
+graceful cap，它们面对的都是**已经连上**的子进程。因此只改测试预算（父侧 30s、子侧 35s），并把
+`returncode`／`stdout`／`stderr` 放进断言消息，让下一次红自带现场。
+
+取证边界要说清：单跑该测试 **0.07s**；16 个 busy loop（load avg ≈ 23）下连跑 12 次**全绿**；它只在完整套件里红。
+所以「CPU 压力」不足以复现，红需要 8 个 xdist worker 同时抢解释器与文件系统——这是**推断**，不是本轮证明的结论。
+
+### 同一类的第二处：`test_runtime_ownership` 的调度预算
+
+本轮身份跑里另一条被脚本标成「负载 flake」的是
+`test_owner_close_waits_for_document_and_allows_its_lazy_models`。它**不是**慢测试——单跑 **0.07 秒**，
+16 个 busy loop 下连跑 12 次全绿。红来自测试内部的 `entered.wait(3)` / `work.result(timeout=3)`：这些等待
+覆盖的是**线程被调度到**，不是任何模型 I/O（模型构造已被替身替换）。本轮身份跑结束时一分钟负载 460，
+3 秒的调度等待就成了抛硬币。
+
+改法与上一处同形：安全阀抬到 30 秒，**唯一的语义断言 `closing.result(timeout=0.05)` 保持不动**——它要求
+「关闭仍被在飞的文档挡住」，而文档只在 `continue_document` 置位后才结束，所以这条断言与负载无关；把它
+一起放大就等于取消断言。
+
+同一文件里还有 10 多处 1–3 秒的同类安全阀（`release.wait(3)`、`entered.wait(3)` 等）。本轮**只抬被观察到红的那
+一处**：其余没有红过，批量放大是在猜。它们仍是同一形状的残留风险，记在这里而不是动代码。
+
+### 验收
+
+- 探针：`mineru-kit router --reload` 之后 `left behind: {}`；同一条托管 worker 命令行 `retention: 86400` 落到
+  `state.file_store.retention_seconds`。取 D-31 之前的 `api_server.py` 跑同一条命令行则 `No such option`。
+- kit／managed-process／retention／tiers／router-admin／router-cascade／v1-router／kit-launch 八文件簇：
+  **382 passed**；runtime-ownership／managed-process／retention／tiers／licensing 五文件簇：**123 passed**。
+- 完整套件 `-n 8` 身份门禁：**no new red**（`failing 2`，两条单跑均通过，按负载 flake 记录；本轮结束时
+  一分钟负载 460）。**不宣称套件无 flake**：`test_gradio_lifecycle::test_real_launch_queue_and_first_interrupt`
+  仍是唯一没查清为什么对负载敏感的已知条目（它真的起 Gradio 服务与 `gradio_client`，预算 50 秒）。
+- `ruff format`／`ruff check` 对六个改动文件全绿。
+
 
 
 

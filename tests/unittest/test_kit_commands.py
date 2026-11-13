@@ -720,18 +720,22 @@ def test_kit_commands_do_not_expose_formula_table_switches() -> None:
 
 
 def test_api_server_forwards_only_options_the_target_accepts() -> None:
-    """kit 的 api-server 转发出去的每个参数，接收端必须真的声明了它。
+    """转发出去的每个参数，接收端必须真的声明了它。
 
     转发类测试普遍把接收端 mock 掉，于是只证明「参数被拼进了 args」，不证明对面认这个参数。
     `--retention-seconds` 就是这么活下来的：kit 侧全绿，真实入口 `mineru kit api-server
-    --retention-seconds 3600` 报 `No such option`，服务根本起不来。这条静态接线门把整类问题钉住。
+    --retention-seconds 3600` 报 `No such option`，服务起不来；而 `mineru/kit/router/workers.py`
+    的托管 worker 命令行带着同一个参数，Router 起的**每一个**本地 worker 都起不来。这条静态
+    接线门把整类问题钉住，覆盖两条转发路径。
     """
+    from mineru.kit.router import workers as router_workers
     from mineru.parser import api_server as parser_api_server
 
-    source = Path(inspect.getsourcefile(api_server) or "").read_text(encoding="utf-8")
-    forwarded = set(re.findall(r'"(--[a-z][a-z-]*)"', source))
     accepted = {opt for param in parser_api_server.main.params for opt in param.opts if opt.startswith("--")}
-    assert forwarded - accepted == set(), f"kit api-server 转发了接收端没有的参数：{sorted(forwarded - accepted)}"
+    for label, module in (("kit api-server", api_server), ("router 托管 worker", router_workers)):
+        source = Path(inspect.getsourcefile(module) or "").read_text(encoding="utf-8")
+        forwarded = set(re.findall(r'"(--[a-z][a-z-]*)"', source))
+        assert forwarded - accepted == set(), f"{label} 转发了接收端没有的参数：{sorted(forwarded - accepted)}"
 
 
 def test_api_server_forwards_explicit_tier_list(monkeypatch: Any) -> None:
@@ -947,6 +951,49 @@ def test_router_reload_uses_environment_factory(monkeypatch: pytest.MonkeyPatch)
     assert seen["target"] == "mineru.kit.router.app:create_app_from_env"
     assert seen["reload"] is True
     assert seen["factory"] is True
+
+
+_ROUTER_ENV_KEYS = (
+    "MINERU_ROUTER_UPSTREAM_URLS_JSON",
+    "MINERU_ROUTER_LOCAL_GPUS",
+    "MINERU_ROUTER_WORKER_HOST",
+    "MINERU_ROUTER_WORKER_TIER",
+    "MINERU_ROUTER_WORKER_CONCURRENCY",
+    "MINERU_ROUTER_PRELOAD_MODELS",
+    "MINERU_ROUTER_ADMIN_API_KEY",
+    "MINERU_API_RETENTION_SECONDS",
+)
+
+
+def test_router_reload_restores_process_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    """reload 的配置通道只能存活在这次 run 里，不能把 Router 配置留在父进程环境。
+
+    uvicorn 的内建 reloader 只认环境变量，所以运行期必须写；但父进程环境一旦被永久改写，同进程里
+    之后启动的任何组件都会读到它。D-31 那条「负载 flake」就是这样来的：套件里跑过这条命令之后，
+    kit 的 api-server 入口会多转发一个 `--retention-seconds`。保留期本来就不走这条通道——
+    托管 worker 的命令行显式带它。
+    """
+    import os
+
+    from mineru.kit.router import cli as router_cli
+
+    for key in _ROUTER_ENV_KEYS:
+        monkeypatch.delenv(key, raising=False)
+    during: dict[str, str | None] = {}
+
+    def _fake_run(target: str, **kwargs: Any) -> None:
+        during.update({key: os.environ.get(key) for key in _ROUTER_ENV_KEYS})
+
+    monkeypatch.setattr(router_cli.uvicorn, "run", _fake_run)
+
+    result = runner.invoke(app, ["router", "--reload", "--local-gpus", "none"])
+
+    assert result.exit_code == 0, result.output
+    # 运行期确实写进了通道，否则这条门会空转。
+    assert during["MINERU_ROUTER_WORKER_TIER"] == "standard"
+    # 保留期不该出现在这里；退出后一个键都不该留下。
+    assert during["MINERU_API_RETENTION_SECONDS"] is None
+    assert {key: os.environ.get(key) for key in _ROUTER_ENV_KEYS if key in os.environ} == {}
 
 
 def test_parse_rejects_file_output_for_directory_input(tmp_path: Path) -> None:

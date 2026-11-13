@@ -238,14 +238,18 @@ def test_owner_close_waits_for_document_and_allows_its_lazy_models(local_models:
         with _owned(owner), runtime_document_scope():
             context = hybrid.HybridLocalModelContextSingleton().get_model()
             entered.set()
-            assert continue_document.wait(3)
+            assert continue_document.wait(30)
             assert context.mfr_model.name == "mfr"
             lazy_loaded.set()
 
     with ThreadPoolExecutor(max_workers=2) as executor:
         work = executor.submit(document)
         try:
-            assert entered.wait(3)
+            # 这几个 30 秒只是安全阀，覆盖的是「线程被调度到」而不是任何模型 I/O；满载套件里
+            # 一分钟负载能到数百，3 秒的调度等待会变成抛硬币。真正的语义断言是下面那个 0.05 秒：
+            # 关闭必须仍被在飞的文档挡住，而文档只在 continue_document 置位后才结束，所以那条
+            # 断言不随负载松紧——把它跟着放大就等于取消断言。
+            assert entered.wait(30)
             closing = executor.submit(release_runtime_owner, owner)
             with pytest.raises(TimeoutError):
                 closing.result(timeout=0.05)
@@ -254,8 +258,8 @@ def test_owner_close_waits_for_document_and_allows_its_lazy_models(local_models:
                 raise AssertionError("New document must not enter")
         finally:
             continue_document.set()
-        work.result(timeout=3)
-        closing.result(timeout=3)
+        work.result(timeout=30)
+        closing.result(timeout=30)
     assert lazy_loaded.is_set()
     assert len(local_models) == 3
     assert not hybrid.HybridLocalModelContextSingleton._models

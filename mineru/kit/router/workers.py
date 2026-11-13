@@ -11,7 +11,8 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal, cast
@@ -29,6 +30,7 @@ from ...utils.service_url import normalize_service_url
 DEFAULT_WORKER_REFRESH_INTERVAL_SECONDS = 2.0
 DEFAULT_WORKER_STARTUP_TIMEOUT_SECONDS = 300.0
 DEFAULT_WORKER_SHUTDOWN_TIMEOUT_SECONDS = 10.0
+_ADMIN_API_KEY_ENV = "MINERU_ROUTER_ADMIN_API_KEY"
 
 
 def normalize_base_url(url: str) -> str:
@@ -179,22 +181,49 @@ class RouterSettings:
             worker_tier=cast(ServerTier, tier),
             worker_concurrency=int(os.getenv("MINERU_ROUTER_WORKER_CONCURRENCY", "1")),
             preload_models=os.getenv("MINERU_ROUTER_PRELOAD_MODELS", "0").lower() in {"1", "true", "yes"},
-            admin_api_key=os.getenv("MINERU_ROUTER_ADMIN_API_KEY"),
+            admin_api_key=os.getenv(_ADMIN_API_KEY_ENV),
         )
 
-    def apply_to_env(self) -> None:
-        """把 Router 配置写入 reload 子进程可读取的环境变量。"""
-        os.environ["MINERU_API_RETENTION_SECONDS"] = str(self.retention_seconds)
-        os.environ["MINERU_ROUTER_UPSTREAM_URLS_JSON"] = json.dumps(list(self.upstream_urls))
-        os.environ["MINERU_ROUTER_LOCAL_GPUS"] = self.local_gpus
-        os.environ["MINERU_ROUTER_WORKER_HOST"] = self.worker_host
-        os.environ["MINERU_ROUTER_WORKER_TIER"] = self.worker_tier
-        os.environ["MINERU_ROUTER_WORKER_CONCURRENCY"] = str(self.worker_concurrency)
-        os.environ["MINERU_ROUTER_PRELOAD_MODELS"] = "1" if self.preload_models else "0"
+    def as_env_mapping(self) -> dict[str, str]:
+        """Router 配置在环境变量通道上的表示，只含 reload 子进程会读回的键。
+
+        保留期不在这里：托管 worker 的命令行已经显式带 `--retention-seconds`，把同一个值再写进
+        父进程环境只会多出一个没人读、却会被同进程其它组件看见的隐式输入。
+        """
+        mapping = {
+            "MINERU_ROUTER_UPSTREAM_URLS_JSON": json.dumps(list(self.upstream_urls)),
+            "MINERU_ROUTER_LOCAL_GPUS": self.local_gpus,
+            "MINERU_ROUTER_WORKER_HOST": self.worker_host,
+            "MINERU_ROUTER_WORKER_TIER": self.worker_tier,
+            "MINERU_ROUTER_WORKER_CONCURRENCY": str(self.worker_concurrency),
+            "MINERU_ROUTER_PRELOAD_MODELS": "1" if self.preload_models else "0",
+        }
         if self.admin_api_key:
-            os.environ["MINERU_ROUTER_ADMIN_API_KEY"] = self.admin_api_key
-        else:
-            os.environ.pop("MINERU_ROUTER_ADMIN_API_KEY", None)
+            mapping[_ADMIN_API_KEY_ENV] = self.admin_api_key
+        return mapping
+
+    @contextmanager
+    def env_scope(self) -> Iterator[None]:
+        """在 reload 子进程存活期间把配置写进环境，退出时逐项还原。
+
+        uvicorn 的内建 reloader 不接受 `env=`，环境变量是它唯一的配置通道；但父进程的环境不该被
+        永久改写——D-31 里那条「负载 flake」的触发向量就是这样来的。
+        """
+        mapping = self.as_env_mapping()
+        keys = (*mapping, _ADMIN_API_KEY_ENV)
+        previous = {key: os.environ.get(key) for key in keys}
+        for key, value in mapping.items():
+            os.environ[key] = value
+        if _ADMIN_API_KEY_ENV not in mapping:
+            os.environ.pop(_ADMIN_API_KEY_ENV, None)
+        try:
+            yield
+        finally:
+            for key, value in previous.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
 
 
 @dataclass
