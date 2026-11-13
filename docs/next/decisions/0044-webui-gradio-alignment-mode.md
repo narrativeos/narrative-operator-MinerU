@@ -60,7 +60,13 @@
    （10 ms tick）。fork 树内 `sync()` 已无 observer 调用点。
 2. **点击分派里 `.mineru-convert-button` → `showPreparing()` 分支被 `.mineru-queue-action` 分支替换**
    （fork 队列 UI 的操作按钮桥接，把 `action:task_id` 写进隐藏输入框 `mineru-queue-action-input`）。
-   上游的 `showPreparing()` 触发点因此比 fork 多一条：Gradio 事件绑定失效时点击仍会点亮准备态。
+   **本轮复核：这条桥接是死码。** `.mineru-queue-*` 的 16 个类名在 Python 侧零生产者，
+   `mineru-queue-action-input` 组件不存在，`.mineru-hidden-input` 同样没有生产者；它来自
+   `23f6f390`／`b513fd29` 那套「Redis 队列服务 + 外部 FastAPI + Docker Compose」架构，而该架构已不在树里。
+   上游的 `showPreparing()` 触发点因此比 fork 多一条，但上游 `gradio_conversion.js:35` 也调
+   `showPreparing()`，fork 同样有这行——没有行为回退，只少一条冗余触发。**已删**：JS 分支换回上游形状，
+   CSS 里 309 行队列样式一并清掉。删完后 `gradio_app.js` 与上游只差 2 行（缓存版本号后缀、
+   刷新路径里那行 `sync()`）。
 
 「observer 自观察是否在浏览器里循环」这个疑点，静态可判：**两侧的守卫相同**——`uiObserver` 都有
 `refreshPending` 同帧合并、`requestAnimationFrame` 内 `disconnect()` → 刷新 → 重新 `observe()` 的
@@ -79,8 +85,9 @@
    help 文案差异（`Maximum pages per PDF conversion` vs `per non-Flash PDF conversion`）属文案不改行为，
    保留 fork 更精确的那份。
 3. **fork 增量面：记录分歧，不回流伪装成上游行为。** 许可署名（`_render_attribution` +
-   `gradio_header.html` + `gradio_app.css`）、queue UI 桥接、`launch_webui()` 可调用入口、`OcrMode`
-   类型收敛，都是 fork 自有面，按 AGENTS.md 的上游权益规范记进 `docs/next/upstream-behavior-review.md`。
+   `gradio_header.html` + `gradio_app.css`）、`launch_webui()` 可调用入口、`OcrMode` 类型收敛，都是
+   fork 自有面，按 AGENTS.md 的上游权益规范记进 `docs/next/upstream-behavior-review.md`。
+   原先也算在这一格里的「队列 UI 桥接」经复核是**死码**，不属于分歧，已按上文删除。
 4. **JS observer：判定为已消解。** 不改 `gradio_app.js` 的守卫；改为补一条断言，把「刷新路径内不得
    出现 `statusTimer.sync()`」与「`sync()` 只在 `render()` 的失联分支被调用」钉住，防止未来把上游那行
    顺手合回来又没人复核。
@@ -113,13 +120,23 @@
    ADR-0039 D3 的 `@pytest.mark.skip`——它就是 D-15 在测试层的延后标记，复核结论是「不循环」，解禁后
    `test_kit_gradio_i18n.py` **7 passed／0 skipped**。
 
+5. **死码删除**：`gradio_app.js` 的 `.mineru-queue-action` 分支换回上游的 `.mineru-convert-button`
+   形状，`gradio_app.css` 清掉 309 行队列样式（含 `.mineru-hidden-input`），缓存版本号从
+   `v10-…` 抬到 `v11-…`。新增 `tests/unittest/test_kit_gradio_stylesheet.py` 三条静态门禁：样式选择器
+   必须有生产者、挂账名单不允许变陈旧、退役的队列选择器不允许回来。
+
 未做（另轮）：`pyproject.toml` 的 coverage `omit` 里那条 `*/gradio_app.py` 属配置清理，与本决策无关，
-不要顺手混进对齐轮。
+不要顺手混进对齐轮。同一份 omit 里另有 `*/fast_api.py`、`*/vlm_vllm_server.py` 指向不存在的文件、
+`*/cli/client.py` 路径已改（client 现在在 `mineru/kit/gradio/client.py`），5 条里只有 `*/cli_parser.py`
+还命中——清理前先确认 CI 没有覆盖率阈值。
 
-## 待确认
+## 遗留
 
-1. 队列 UI 桥接是否长期保留在 WebUI 里。D-13 已把执行面收进 Tasks 内核，WebUI 的 `.mineru-queue-action`
-   仍走 fork 独有的 `mineru/queue`（ADR-0041 D1-d 复用 `QueueStore`）；要不要在同一轮里把它改指 Tasks
-   面，是一个产品选择。
-2. `gradio_app.css` 的 313 行 fork 样式是否值得回流上游。回流需要说明与 MinerU 的关系，且不带动
-   署名逻辑一起上去。
+1. ~~队列 UI 桥接是否长期保留~~ —— **已判定：不是产品选择，是死码**，本轮删除。见上文「JS 层的两处真实
+   差异」第 2 点。
+2. ~~`gradio_app.css` 是否回流上游~~ —— **已判定：不回流**。它的 313 行里相当一部分是刚删掉的死样式，
+   剩余部分与署名样式绑定；先删死码再谈回流才有意义，而剩余收益低于维护成本。按 fork 长期维护处理。
+3. **新挂账**：`gradio_app.css` 里还有 4 条无生产者选择器（`mineru-shell`、`mineru-workspace-row`、
+   `mineru-result-tabs`、`mineru-result-file`）。生产者在旧版 `mineru/cli/gradio_app.py` 时代存在
+   （`adebd8e0`），界面装配重构后没接回来。它们影响整页外壳与结果区布局，删之前要在真实界面核对一次。
+   已由 `tests/unittest/test_kit_gradio_stylesheet.py` 的挂账名单看住——名单只允许缩短，不允许增长。

@@ -1,6 +1,6 @@
 (viewerEntry) => {
     const preview = __MINERU_PDF_PREVIEW__;
-    const APP_SCRIPT_VERSION = "v10-page-gestures-project-bilingual-preview";
+    const APP_SCRIPT_VERSION = "v11-page-gestures-project-bilingual-preview";
     if (window.__mineruGradioAppInstalled === APP_SCRIPT_VERSION) {
         preview("setup", viewerEntry);
         return;
@@ -96,25 +96,10 @@
         if (!(target instanceof Element)) {
             return;
         }
-        // Handle queue action button clicks (clear_all, cancel, delete, download, load)
-        // (fork: 队列 UI 操作按钮，仅当页面存在 .mineru-queue-action 元素时生效)
-        const queueActionBtn = target.closest(".mineru-queue-action");
-        if (queueActionBtn) {
-            const action = queueActionBtn.getAttribute("data-action");
-            const taskId = queueActionBtn.getAttribute("data-task-id") || "";
-            if (action) {
-                // Send action to the hidden textbox component
-                const actionInput = document.getElementById("mineru-queue-action-input");
-                if (actionInput) {
-                    // Find the textarea or input inside the component
-                    const inputEl = actionInput.querySelector("textarea, input[type='text'], input");
-                    if (inputEl) {
-                        inputEl.value = `${action}:${taskId}`;
-                        inputEl.dispatchEvent(new Event("input", { bubbles: true }));
-                        inputEl.dispatchEvent(new Event("change", { bubbles: true }));
-                    }
-                }
-            }
+        const convertRoot = target.closest(".mineru-convert-button");
+        const convert = convertRoot?.matches("button") ? convertRoot : convertRoot?.querySelector("button");
+        if (convert && !convert.disabled && convert.getAttribute("aria-disabled") !== "true") {
+            statusTimer.showPreparing();
             return;
         }
         if (target.closest(".office-preview-ignore-forever")) {

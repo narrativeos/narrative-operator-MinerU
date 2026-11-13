@@ -961,8 +961,7 @@ fork 版 130 个顶层用例，上游 64 个，58 个同名。fork-only 的那 7
 
 - **许可署名**：`app.py:_render_attribution()` + `gradio_header.html` 的 API 文档链接占位 + fork 独有
   `gradio_app.css`（313 行）。这是许可附加条款第 2 条的要求，由 `test_licensing_compliance.py` 守着。
-- **队列 UI 桥接**：`gradio_app.js` 的 `.mineru-queue-action` 分支把 `action:task_id` 写进隐藏输入框。
-  上游没有队列 UI，这条分支替换掉了上游的 `.mineru-convert-button` → `showPreparing()` 分支。
+- ~~队列 UI 桥接~~ —— **复核后删除，不算 fork 增量**：见下方「队列桥接是死码」。
 - **可调用入口**：`launch_webui()`（`__all__` 已导出）。上游只有 `webui_cmd`，CLI 内联全部逻辑。
 - **类型收敛**：`ocr_mode` 用共享 `mineru.types.OcrMode`，不是内联 `Literal["auto","txt","ocr"]`。
 
@@ -976,11 +975,37 @@ fork 与上游的唯一区别是刷新路径里少了那行 `statusTimer.sync()`
 `test_kit_gradio_status_timer.cjs` 钉住两条形状：observer 驱动的刷新路径内 `sync()` 调用数为 0；
 `gradio_*.js` 中 `sync()` 的调用点只有 `render()` 的失联分支。
 
+### 队列桥接是死码，不是 fork 立场
+
+`gradio_app.js` 的点击分派里有一条 `.mineru-queue-action` 分支，把 `action:task_id` 写进
+`mineru-queue-action-input`。它看起来像 fork 的队列界面接线，实际三头都不通：
+
+- `.mineru-queue-*` 的 16 个类名在 `mineru/**/*.py` 里**零生产者**——`mineru-queue` 只命中一次，
+  是 `kit/gradio/status.py:121` 的 `data-mineru-queue-key`，与这套界面无关。
+- `mineru-queue-action-input` 组件不存在；`.mineru-hidden-input`（配套的全息隐藏输入框样式）同样没有生产者。
+- JS 分支永不命中，CSS 的 309 行样式样式化不存在的元素。
+
+来源是 `23f6f390`（2026-06-25）与 `b513fd29`（2026-06-29）那套「Redis 队列服务 + 外部 FastAPI +
+Docker Compose」架构。树里已无 compose 文件，`mineru/` 也不依赖 redis——**架构退了，界面尾巴留着**。
+
+它还顶掉了上游的 `.mineru-convert-button` → `showPreparing()` 分支。核对上游
+`gradio_conversion.js:35`：那里也调 `showPreparing()`，fork 同一行也在。所以这不是行为回退，
+只是少了一条冗余触发路径。
+
+处理：JS 分支换回上游形状，CSS 清掉 309 行，缓存版本号抬到 `v11-page-gestures-project-bilingual-preview`。
+删完 `gradio_app.js` 与上游只差 2 行——版本号后缀，以及刷新路径里那行 `statusTimer.sync()`。
+新增 `tests/unittest/test_kit_gradio_stylesheet.py` 把这类债变成静态门禁：样式选择器必须有生产者；
+挂账名单（4 条整页外壳与结果区选择器，生产者在旧版 `mineru/cli/gradio_app.py` 装配重构中丢失）
+只允许缩短；退役的队列选择器不允许回来。
+
+
 ### 验收
 
 `test_kit_gradio_status_timer.cjs` 原先由 `test_kit_gradio_i18n.py` 里一条引用 ADR-0039 D3 的
 `@pytest.mark.skip` 挡着——那才是 D-15 在测试层的延后标记（`conftest.py` 的跳过表里从来没有 gradio 条目）。
 复核结论是「不循环」，因此删掉该 skip 并补上三条形状断言（刷新路径不调用 `sync()`、`gradio_app.js` 不引用
 认领、认领入口与唯一调用点仍在），`test_kit_gradio_i18n.py` **7 passed／0 skipped**。
-文档四处更正与 ADR-0044 入库；产品代码零改动。遗留两项见 ADR-0044「待确认」。
+文档四处更正与 ADR-0044 入库。同轮删掉队列桥接死码后：Gradio 全簇 **539 passed**，
+`test_kit_gradio_stylesheet.py` **3 passed**，`gradio_app.js` 与上游只差 2 行。产品代码里的 Python 侧零改动。
+遗留见 ADR-0044「遗留」。
 
