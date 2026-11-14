@@ -114,6 +114,9 @@ $env:MINERU_GPU = "1"; powershell -ExecutionPolicy Bypass -File .\setup.ps1 all
 ./setup.sh all          # VLM 服务 + Web UI
 ./setup.sh install      # 只装环境，不启动
 ./setup.sh stop         # 停掉本 checkout 拉起的服务（等价于 ./stop.sh）
+./setup.sh restart      # 先停后启，目标 mode 按在跑的服务反推（更新代码或依赖后用）
+./setup.sh modes        # 列出本 checkout 在跑的服务对应的 mode（只读）
+./update.sh             # 拉取更新 + 更新依赖 + 按原样重启服务（见 §3.2）
 ```
 
 ## 3.1 停止服务
@@ -129,9 +132,34 @@ $env:MINERU_GPU = "1"; powershell -ExecutionPolicy Bypass -File .\setup.ps1 all
   同一台机器上另一个 checkout 的服务不会被牵连。
 - **不需要 `.venv`**：launcher 只用标准库，环境装坏了也能停。
 - 没有在跑的东西时正常退出 0；先 `TERM`，15 秒没退再 `KILL`。
+- 本 checkout **已有服务在跑时会先提醒**（列出冲突进程 pid），不会静默再起一组；
+  提醒不拦截启动，端口被占时仍按 `--port-scan-span` 换端口。想用更新后的代码与
+  依赖，用 §3.2 的 `update.sh`，或 `./setup.sh restart`。
 - 前台 `./setup.sh` 用 `Ctrl+C` 停就够了，这个入口是为后台准备的。
 
 进程归属判定只有一份实现，在 `mineru/kit/launch.py`；shell 脚本不写任何服务逻辑。
+
+## 3.2 更新并重启
+
+```bash
+./update.sh             # Linux / macOS
+.\update.ps1           # Windows
+```
+
+一条命令完成拉取 → 装依赖 → 重启：
+
+1. 先问 `launch.py modes` 确认本 checkout 有没有服务在跑（这一步在 git merge 之前：
+   旧服务还活着时重装 editable 包，import 会落在半新半旧的树上）。
+2. `git fetch` + `git merge --ff-only` 当前分支的默认远端。工作区有未提交改动时报错退出，
+   不把无人审阅的改动烘进本次更新；分支已分叉也报错，需要手动 rebase/merge。
+3. **在跑** → `setup.sh restart`：停掉旧服务，重装依赖，按在跑的 mode 重启（`vlm + webui`
+   是 `all`，`vlm + api` 是 `api`）。**没在跑** → 只更新代码与依赖，不擅自启动。
+
+想看清楚而不想动手：`./setup.sh modes`（退出码 0 有 / 1 没有 / 2 读不到进程表）。
+`./update.sh install` 只更新不重启；`./update.sh webui` 更新后按指定 mode 启动。
+
+upstream（`opendatalab/MinerU`）是只读远端，同步上游请按 [fork-remote.md](fork-remote.md)
+手动 merge，`update.sh` 只拉本仓库当前分支的远端。
 
 双卡机器上只占用一张卡（默认 GPU 0，另一张留给其他服务）：
 

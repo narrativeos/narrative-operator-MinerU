@@ -62,7 +62,8 @@ def value_of(command_flags: list[str], option: str) -> str:
 
 def test_mode_tables_are_consistent() -> None:
     # 例外表来自生产侧常量，测试不再自己硬编一份（否则加一个只读 mode 就得改两处）。
-    assert set(launch.MODE_SERVICES) == set(launch.MODE_HELP) - launch.NON_LAUNCH_MODES
+    # restart 是「先停后启」的包装 mode，不直接对应一组服务，因此和只读 mode 一样排除在外。
+    assert set(launch.MODE_SERVICES) == set(launch.MODE_HELP) - launch.NON_LAUNCH_MODES - {"restart"}
     assert launch.NON_LAUNCH_MODES <= set(launch.MODE_HELP)
     assert set(launch.MODE_SERVICES) == set(launch.MODE_PORT_TARGET)
     assert set(launch.PASS_THROUGH_MODES) <= set(launch.MODE_HELP)
@@ -71,6 +72,14 @@ def test_mode_tables_are_consistent() -> None:
         assert set(names) <= set(launch.DEFAULT_PORTS), mode
         assert launch.MODE_PORT_TARGET[mode] in names, mode
     assert set(launch.DEFAULT_PORTS) == set(launch.HEALTH_PATHS) == set(launch.PORT_ENV_NAMES)
+
+
+def test_restart_mode_is_a_static_entry() -> None:
+    """restart 是静态 mode，不拉起新一组服务集合而是包装现有启动路径。"""
+    assert launch.RESTART_MODE in launch.MODE_HELP
+    assert launch.RESTART_MODE not in launch.MODE_SERVICES
+    assert launch.RESTART_MODE not in launch.NON_LAUNCH_MODES
+    assert launch.RESTART_MODE not in launch.PASS_THROUGH_MODES
 
 
 def test_merge_extra_args_lets_explicit_value_win_without_duplicating() -> None:
@@ -114,6 +123,187 @@ def test_is_service_process_requires_marker_and_this_checkout(tmp_path: Path) ->
     assert not launch.is_service_process(other, checkout)
     # 命令行里只是提到了这个路径，但不是 mineru-kit 进程。
     assert not launch.is_service_process(f"tail -f {checkout}/server.log", checkout)
+
+
+# ── 重复启动防护 ───────────────────────────────────────────────────────
+
+
+def test_warn_if_already_running_lists_conflicting_pids(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """命中本 checkout 的在跑服务时要给出 pid 与停后重启的指引。"""
+    checkout = tmp_path / "mineru"
+    checkout.mkdir()
+    mine = f"{checkout}/.venv/bin/python -m mineru.kit.main api-server --port 8401"
+    foreign = "/srv/other/.venv/bin/python -m mineru.kit.main api-server --port 8401"
+    assert launch.warn_if_already_running(checkout, table=[(999_999, mine), (999_998, foreign)]) == 1
+    out = capsys.readouterr().out
+    assert "999999" in out and "999998" not in out
+    assert "stop" in out
+
+
+def test_warn_if_already_running_quiet_when_nothing_runs(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert launch.warn_if_already_running(tmp_path, table=[]) == 0
+    assert capsys.readouterr().out == ""
+
+
+def test_warn_if_already_running_skips_self_and_excluded(tmp_path: Path) -> None:
+    """自己与被排除的 pid 不算冲突，否则每次启动都会自报冲突。
+
+    前台启动时父进程就是正在运行的 launcher，后台启动时父子同现，两种形态都靠
+    排除 pid 收敛；不排就是每个正常启动都会提示「已有服务在跑」，防护直接失效。
+    """
+    checkout = tmp_path / "mineru"
+    checkout.mkdir()
+    mine = f"{checkout}/.venv/bin/python -m mineru.kit.main api-server --port 8401"
+    parent = os.getppid()
+    assert launch.warn_if_already_running(checkout, table=[(parent, mine)], exclude_pids=frozenset({parent})) == 0
+    # 自己的 pid 同样永远不算冲突（后台启动时父子同现）。
+    assert launch.warn_if_already_running(checkout, table=[(os.getpid(), mine)]) == 0
+    # 换一个不属于自己/父进程的 pid 就是真冲突。
+    assert launch.warn_if_already_running(checkout, table=[(999_997, mine)]) == 1
+
+
+def test_warn_if_already_running_never_blocks_launch(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """读不到进程表只提醒一句，不阻断启动。"""
+
+    def boom() -> list[tuple[int, str]]:
+        raise launch.LauncherError("ps 不可用")
+
+    monkeypatch.setattr(launch, "read_process_table", boom)
+    assert launch.warn_if_already_running(tmp_path) == 0
+    assert "无法确认" in capsys.readouterr().err
+
+
+def test_service_modes_maps_subcommands_and_reports_unknown(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """mode 反推只认已知子命令；读不到进程表是「未知」（抛错），不能当作「没在跑」。"""
+    checkout = tmp_path / "mineru"
+    checkout.mkdir()
+    table = [
+        (11, f"{checkout}/.venv/bin/python -m mineru.kit.main api-server --port 8401"),
+        (12, f"{checkout}/.venv/bin/python -m mineru.kit.main vlm-server --port 8402"),
+        (13, f"{checkout}/.venv/bin/python -m mineru.kit.main something-new"),
+    ]
+    assert launch.service_modes(checkout, table=table) == {"api", "vlm"}
+
+    def boom() -> list[tuple[int, str]]:
+        raise launch.LauncherError("ps 不可用")
+
+    monkeypatch.setattr(launch, "read_process_table", boom)
+    with pytest.raises(launch.LauncherError):
+        launch.service_modes(checkout)
+
+
+def test_restart_relaunches_the_mode_that_was_running() -> None:
+    """restart 先停后启，目标 mode 由在跑的服务反推，启动选项原样透传。"""
+    calls: list[list[str]] = []
+
+    def fake_stop(checkout: Path) -> int:
+        calls.append(["stop"])
+        return 0
+
+    def record(argv: list[str]) -> int:
+        calls.append(argv)
+        return 0
+
+    assert launch.main(["restart", "--gpu", "1"], stop_fn=fake_stop, modes_fn=lambda c: {"api", "vlm"}, relaunch=record) == 0
+    assert calls == [["stop"], ["api", "--gpu", "1"]]
+
+    calls.clear()
+
+    def vlm_and_webui(checkout: Path) -> set[str]:
+        return {"vlm", "webui"}
+
+    rebuilt = launch.main(["restart", "--port", "8500"], stop_fn=fake_stop, modes_fn=vlm_and_webui, relaunch=record)
+    assert rebuilt == 0
+    assert calls == [["stop"], ["all", "--port", "8500"]]
+
+
+def test_restart_aborts_when_stop_or_probe_fails() -> None:
+    """反推不出或停不掉都不启：避免莫名停掉东西，也避免旧服务还占着端口时拉起第二组。"""
+    calls: list[str] = []
+
+    def stop_ok(checkout: Path) -> int:
+        calls.append("stop")
+        return 0
+
+    def stop_fails(checkout: Path) -> int:
+        calls.append("stop")
+        return 1
+
+    def record(argv: list[str]) -> int:
+        calls.append("launch")
+        return 0
+
+    def unknown(checkout: Path) -> set[str]:
+        raise launch.LauncherError("ps 不可用")
+
+    assert launch.main(["restart"], stop_fn=stop_ok, modes_fn=unknown, relaunch=record) == 1
+    assert calls == []  # 未知目标就不发 TERM
+
+    calls.clear()
+    assert launch.main(["restart"], stop_fn=stop_fails, modes_fn=lambda c: set(), relaunch=record) == 1
+    assert calls == ["stop"]  # 停不掉就不再重入，否则就是两组服务抢端口
+
+
+def test_modes_and_restart_share_the_probe() -> None:
+    """update.sh 用退出码分支，因此 modes 的「未知」必须落到 2 并且 restart 同样会拒绝。"""
+    calls: list[str] = []
+
+    def unknown(checkout: Path) -> set[str]:
+        raise launch.LauncherError("ps 不可用")
+
+    assert launch.main(["modes"], modes_fn=unknown) == 2
+    assert launch.main(["restart"], stop_fn=lambda c: calls.append("stop") or 0, modes_fn=unknown, relaunch=lambda a: 0) == 1
+    assert calls == []
+
+
+def test_restart_aborts_when_stop_fails() -> None:
+    """停不掉就不启，否则旧服务还在占端口时又拉起一组。"""
+    calls: list[str] = []
+
+    def stop_fails(checkout: Path) -> int:
+        calls.append("stop")
+        return 1
+
+    code = launch.main(
+        ["restart"],
+        stop_fn=stop_fails,
+        modes_fn=lambda c: set(),
+        relaunch=lambda argv: calls.append("launch") or 0,
+    )
+    assert code == 1
+    assert calls == ["stop"]
+
+
+def test_restart_target_mode_picks_the_narrowest_covering_mode() -> None:
+    """反推取覆盖当前服务集的最小 mode；反推不出时宁可用默认 mode，不凭空多拉服务。"""
+    assert launch.restart_target_mode({"vlm", "webui"}) == "all"
+    assert launch.restart_target_mode({"vlm", "api"}) == "api"
+    assert launch.restart_target_mode({"vlm"}) == "vlm"
+    assert launch.restart_target_mode({"webui"}) == "webui"
+    assert launch.restart_target_mode({"router"}) == "router"
+    # 没有 mode 恰好覆盖这个集合（未知子命令使集合变宽）：用默认 mode，不拿超集猜。
+    assert launch.restart_target_mode({"api", "router"}) == launch.DEFAULT_MODE
+    # 空集 = 本就没在跑，同样走默认 mode，而不是按「服务数最少」猜一个。
+    assert launch.restart_target_mode(set()) == launch.DEFAULT_MODE
+
+
+def test_modes_mode_reports_running_services(capsys: pytest.CaptureFixture[str]) -> None:
+    """modes 用退出码区分三种结论（0 有 / 1 没有 / 2 未知），update.sh 才能放心分支。"""
+    assert launch.main(["modes"], modes_fn=lambda c: {"api", "vlm"}) == 0
+    assert capsys.readouterr().out.split() == ["api", "vlm"]
+
+    assert launch.main(["modes"], modes_fn=lambda c: set()) == 1
+    assert capsys.readouterr().out == ""
+
+    def unknown(checkout: Path) -> set[str]:
+        raise launch.LauncherError("ps 不可用")
+
+    assert launch.main(["modes"], modes_fn=unknown) == 2
+    assert "ps 不可用" in capsys.readouterr().err
 
 
 def test_stop_services_is_quiet_and_clean_when_nothing_runs(tmp_path: Path) -> None:

@@ -7,8 +7,9 @@
   （单一实现，模式与选项与 Linux / macOS 完全一致）。
 
     .\setup.ps1                       # 默认 api：VLM 服务 + V1 解析 API
-    .\setup.ps1 api|webui|vlm|router|all|status|install|stop
+    .\setup.ps1 api|webui|vlm|router|all|status|install|stop|restart|modes
 
+  更新代码或依赖用 .\update.ps1（拉取 → 重装 → 自动重启本 checkout 的服务）。
   停服务用 .\stop.ps1（不需要 .venv，只停本 checkout 拉起的服务）。
     .\setup.ps1 --help
 
@@ -44,6 +45,7 @@ $ReadOnly = $false
 $SkipInstall = if ($env:MINERU_SKIP_INSTALL) { $true } else { $false }
 foreach ($arg in $Arguments) {
   if ($arg -in @("status", "stop", "--help", "-h")) { $ReadOnly = $true; $SkipInstall = $true }
+  if ($arg -eq "restart" -or $arg -like "restart-*") { $SkipInstall = $true }
 }
 
 function Find-Uv {

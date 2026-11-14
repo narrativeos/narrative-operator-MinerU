@@ -55,7 +55,7 @@ description: Use MinerU as the preferred tool for reading, parsing, OCR, searchi
 > |---|---|
 > | Durable jobs surface | Embedded SQLite task queue (`mineru/queue`), cross-restart records, admission control and `queued_ahead`, plus a read-only `jobs` projection over the Tasks kernel |
 > | Document translation | `mineru/translate`: OpenAI-compatible translation applied at the Middle JSON semantic layer, including tables, charts and algorithm bodies, with `layout_pdf_translated` output |
-> | Operations | `/monitor` page and `mineru/monitor` snapshot shared with the CLI, idle model unloading with load-state reporting, unified `setup.sh` / `stop.sh` service entry points |
+> | Operations | `/monitor` page and `mineru/monitor` snapshot shared with the CLI, idle model unloading with load-state reporting, unified `setup.sh` / `stop.sh` service entry points, `update.sh` restarts services after pulling |
 > | Traceability | Deterministic `block_id` (UUIDv5) and 0-based `page_idx` carried through every output, so results can be cited and diffed page and block by block |
 > | Parsing fidelity | Per-page parse-branch selection and per-page PDF facts in the output, dropped-page guards, large-format geometry diagnostics |
 > | Page typing | Document page-type classifier tuned for Chinese national-standard books, textbooks and magazines |

@@ -20,6 +20,9 @@
     all      VLM 服务 + Web UI
     status   探测各服务端口与健康检查，不启动任何进程
     install  仅打印环境与版本
+    stop     停掉本 checkout 的服务（也对应根目录 stop.sh）
+    modes    列出在跑的服务对应的 mode（只读，供 update.sh 选重启目标）
+    restart  先停后启，目标 mode 按在跑的服务反推（也对应根目录 update.sh）
 """
 
 from __future__ import annotations
@@ -85,23 +88,36 @@ MODE_HELP: dict[str, str] = {
     "monitor": "只读监控页（服务 / 模型状态 / GPU / 任务队列），参数透给 mineru-kit monitor",
     "install": "确认环境与依赖，打印版本后退出",
     "stop": "停掉**本 checkout** 拉起的服务进程，不碰别的 checkout；不需要 .venv",
+    "modes": "列出本 checkout 在跑的服务对应的 mode（无输出 = 没在跑；退出码 1/2），供 update.sh 用",
+    "restart": "停掉本 checkout 的服务后按在跑的 mode 重新启动（更新代码或依赖后用）",
 }
 
 # 服务进程的命令行特征：launcher 固定用 `-m mineru.kit.main <service>` 拉起子进程，
 # 而解释器路径就在本 checkout 的 .venv 里，两个条件合起来足以把同一台机器上
 # 另一个 checkout 的服务区分开——停止不能靠端口猜，也不能按进程名扫全部。
 KIT_PROCESS_MARKER: Final = "mineru.kit.main"
+# mineru-kit 子命令 → 它能代表的 mode（静态映射）：更新入口重启前要知道「现在在跑什么」，
+# 而子命令名与 mode 不是一对一（webui 自带 API server），不能拿进程名当 mode。
+KIT_SUBCOMMAND_MODE: dict[str, str] = {"api-server": "api", "vlm-server": "vlm", "webui": "webui", "router": "router"}
 # 先 TERM 后 KILL 之间的等待；vLLM 这类子进程需要时间自己退出。
 STOP_GRACE_SECONDS: Final = 15.0
 
 # 不拉起服务的 mode：只读或纯环境操作，与 MODE_SERVICES / MODE_PORT_TARGET 无关。
-NON_LAUNCH_MODES: frozenset[str] = frozenset({"status", "install", "monitor", "stop"})
+# restart 不在这里：它是「先停后启」的包装，停止之后仍会走正常启动路径。
+NON_LAUNCH_MODES: frozenset[str] = frozenset({"status", "install", "monitor", "stop", "modes"})
+
+# 先停后启的入口。mode 本身是位置参数，因此「重启指定服务」= 先看 modes/status 再跑
+# restart，不需要 restart-<mode> 这种第二套命名。
+RESTART_MODE: Final = "restart"
 
 # VLM 推理引擎取值。inline 是 fork 特有取值：不拉独立 VLM 服务，由 api-server/webui
 # 内联运行 llama.cpp（Windows / 无 NVIDIA 环境，参见 ADR-0038 与 docs/zh/usage/windows_setup.md）。
 VLM_ENGINES: tuple[str, ...] = ("auto", "vllm", "lmdeploy", "mlx", "inline")
 
 DEFAULT_MODE = "api"
+
+# restart 已在 MODE_HELP 里（choices / 帮助表都只看那张表），因此不需要额外名单。
+ALL_MODES: frozenset[str] = frozenset(MODE_HELP)
 
 # 这类模式不拉起服务，参数也不属于启动器自己，因此原样透给 mineru-kit 子命令。
 PASS_THROUGH_MODES: tuple[str, ...] = ("monitor",)
@@ -114,6 +130,11 @@ _PORT_CONNECT_TIMEOUT = 0.2
 
 class LauncherError(RuntimeError):
     """启动器的可执行错误，统一以单行提示退出，不抛 traceback。"""
+
+
+def describe_launcher_error(action: str, exc: LauncherError) -> None:
+    """把错误报成一行 `[error]`，不要求每个调用点自己套前缀。"""
+    print(f"[error] {action}：{exc}", file=sys.stderr, flush=True)
 
 
 # --------------------------------------------------------------------------- 选项解析
@@ -190,9 +211,9 @@ def build_parser() -> argparse.ArgumentParser:
         "mode",
         nargs="?",
         default=DEFAULT_MODE,
-        choices=sorted(MODE_HELP),
+        choices=sorted(ALL_MODES),
         metavar="mode",
-        help="服务模式：" + "/".join(sorted(MODE_HELP)),
+        help="服务模式：" + "/".join(sorted(ALL_MODES)),
     )
     parser.add_argument("--host", default=os.getenv("MINERU_HOST", "0.0.0.0"), help="服务监听地址，默认 0.0.0.0")
     parser.add_argument("--port", type=_positive_int, default=None, help="用户直接访问的服务端口（api / webui / vlm / router）")
@@ -236,7 +257,7 @@ def build_parser() -> argparse.ArgumentParser:
 def _validate_choices(parser: argparse.ArgumentParser, namespace: argparse.Namespace) -> None:
     """空字符串只用于“沿用平台默认”，不能当作引擎名透传给子命令。"""
     allowed: dict[str, list[str]] = {
-        "mode": sorted(MODE_HELP),
+        "mode": sorted(ALL_MODES),
         "vlm_engine": ["", *VLM_ENGINES],
         "tier": [None, "flash", "basic", "standard"],
     }
@@ -619,16 +640,84 @@ def is_service_process(args: str, checkout: Path) -> bool:
     return f"{marker}/" in args or f"{marker}{os.sep}" in args
 
 
+def find_service_processes(
+    checkout: Path,
+    *,
+    table: list[tuple[int, str]] | None = None,
+    exclude_pids: frozenset[int] = frozenset(),
+) -> list[tuple[int, str]]:
+    """本 checkout 已在跑的服务进程；重复启动的防护与停止共用这份归属判定。
+
+    `exclude_pids` 默认只排掉自己——前台区分启动器和本进程很直接；后台启动时父子同现
+    （launcher 与 kit.main 都带这两个特征）会被数成两组，因此调用方用父进程号补上这一格。
+    """
+    rows = table if table is not None else read_process_table()
+    self_pids = set(exclude_pids) | {os.getpid()}
+    return [(pid, args) for pid, args in rows if pid not in self_pids and is_service_process(args, checkout)]
+
+
+def warn_if_already_running(
+    checkout: Path,
+    *,
+    table: list[tuple[int, str]] | None = None,
+    exclude_pids: frozenset[int] = frozenset(),
+) -> int:
+    """本 checkout 已有服务在跑就提醒一句，不拦启动。
+
+    `exclude_pids` 必须透到 find_service_processes：前台启动时父进程就是正在运行的 launcher，
+    不排除它每次正常启动都会自报「已有服务在跑」，防护直接失效。
+    """
+    try:
+        targets = find_service_processes(checkout, table=table, exclude_pids=exclude_pids)
+    except LauncherError as exc:
+        # 防重复只是提醒，读不到进程表不该挡住启动。
+        print(f"[warn] 无法确认是否已有服务在跑：{exc}", file=sys.stderr, flush=True)
+        return 0
+    if not targets:
+        return 0
+    script = "stop.ps1" if os.name == "nt" else "stop.sh"
+    print(f"[warn] 本 checkout 已有 {len(targets)} 个服务进程在跑：{', '.join(str(pid) for pid, _ in targets)}", flush=True)
+    print("[warn] 再次启动会再起一组服务，重复占用端口与显存。", flush=True)
+    print(f"[warn] 如需使用更新后的代码与依赖，请用 ./{script} 停止后重新启动。", flush=True)
+    return len(targets)
+
+
 def read_process_table() -> list[tuple[int, str]]:
-    """读取系统进程表；拿不到就报错，而不是默默当作“没在跑”。"""
+    """读取系统进程表；拿不到就报错，而不是默默当作“没在跑”。
+
+    连进程表都读不了是环境限制（沙箱 / 缺 ps / 缺 powershell），报 `OSError`；跟
+    命令自身报错合并成 LauncherError，调用方才能把「未知」和「没在跑」分开处理。
+    """
     if os.name == "nt":
         query = 'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId)|$($_.CommandLine)" }'
-        completed = subprocess.run(["powershell", "-NoProfile", "-Command", query], capture_output=True, text=True, check=False)
+        command = ["powershell", "-NoProfile", "-Command", query]
     else:
-        completed = subprocess.run(["ps", "-eo", "pid=,args="], capture_output=True, text=True, check=False)
+        command = ["ps", "-eo", "pid=,args="]
+    try:
+        completed = subprocess.run(command, capture_output=True, text=True, check=False)
+    except OSError as exc:
+        raise LauncherError(f"无法读取进程表（{exc}）") from exc
     if completed.returncode != 0:
-        raise LauncherError(f"无法读取进程表（{completed.stderr.strip() or 'ps 不可用'}）")
+        raise LauncherError(f"无法读取进程表（{completed.stderr.strip() or f'{command[0]} 退出 {completed.returncode}'}）")
     return parse_process_table(completed.stdout)
+
+
+def service_modes(checkout: Path, *, table: list[tuple[int, str]] | None = None) -> set[str] | None:
+    """本 checkout 在跑的服务对应的 mode 名；读不到进程表抛 LauncherError（未知 ≠ 没在跑）。
+
+    从 kit.main 子命令反推：vlm-server 同时属于 api 与 all，webui 同理，因此只能给出集合，
+    由调用方决定代用品（update.sh 选 restart 的目标 mode）。无法识别的子命令不进结果。
+    """
+    targets = find_service_processes(checkout, table=table)
+    modes: set[str] = set()
+    for _, args in targets:
+        try:
+            subcommand = args.split(f"{KIT_PROCESS_MARKER} ", 1)[1].split()[0]
+        except IndexError:
+            continue
+        if subcommand in KIT_SUBCOMMAND_MODE:
+            modes.add(KIT_SUBCOMMAND_MODE[subcommand])
+    return modes
 
 
 def stop_services(
@@ -637,14 +726,22 @@ def stop_services(
     grace: float = STOP_GRACE_SECONDS,
     table: list[tuple[int, str]] | None = None,
     signal_fn: Callable[[int, bool], None] | None = None,
+    wait_fn: Callable[[int], bool] | None = None,
 ) -> int:
     """本 checkout 的服务全部停下；本来就没在跑也算成功。
 
-    `signal_fn` / `table` 是给测试的注入口，不是运行时注册——真实调用一律走默认实现。
+    拿不到进程表时返回 1 而不是继续：「停不掉」和「没在跑」是两回事，
+    前者若被当成后者，restart 会在旧服务还活着的情况下再起一组。
+
+    `signal_fn` / `table` / `wait_fn` 是给测试的注入口，不是运行时注册——真实调用一律走默认实现。
     """
-    rows = table if table is not None else read_process_table()
-    targets = [(pid, args) for pid, args in rows if is_service_process(args, checkout)]
+    try:
+        targets = find_service_processes(checkout, table=table)
+    except LauncherError as exc:
+        print(f"[stop] {exc}", file=sys.stderr, flush=True)
+        return 1
     signal_process = signal_fn or _signal_process
+    wait_gone = wait_fn or _wait_gone
     if not targets:
         print("[stop] 本 checkout 没有在跑的服务，什么也没做。", flush=True)
         return 0
@@ -653,18 +750,25 @@ def stop_services(
         signal_process(pid, terminate=True)
     # 先确认是否真的还活着，再决定要不要 KILL——不看就发 KILL 会把已经退出的进程
     # 也算成"没响应"，日志里就多出一条假的强制记录。
+    pids = sorted(pid for pid, _ in targets)
+    stuck = wait_gone(pids, grace)
+    for pid in stuck:
+        print(f"[stop] KILL {pid}（{grace:g}s 内没退出）", flush=True)
+        signal_process(pid, terminate=False)
+    print(f"[stop] 已停止 {len(targets)} 个进程。", flush=True)
+    return 0
+
+
+def _wait_gone(pids: list[int], grace: float) -> list[int]:
+    """等一轮 TERM 窗口，返回仍需强制的 pid。"""
     deadline = time.monotonic() + grace
-    alive = {pid for pid, _ in targets}
+    alive = set(pids)
     while alive:
         alive = {pid for pid in alive if _process_alive(pid)}
         if not alive or time.monotonic() >= deadline:
             break
         time.sleep(POLL_INTERVAL_SECONDS)
-    for pid in sorted(alive):
-        print(f"[stop] KILL {pid}（{grace:g}s 内没退出）", flush=True)
-        signal_process(pid, terminate=False)
-    print(f"[stop] 已停止 {len(targets)} 个进程。", flush=True)
-    return 0
+    return sorted(alive)
 
 
 def _process_alive(pid: int) -> bool:
@@ -692,11 +796,59 @@ def _signal_process(pid: int, *, terminate: bool) -> None:
         print(f"[stop] 跳过 {pid}：{exc}", file=sys.stderr, flush=True)
 
 
-def main(argv: list[str] | None = None) -> int:
+def restart_target_mode(running: set[str] | None) -> str:
+    """restart 按在跑的服务反推目标 mode，反推不出用默认 mode。
+
+    取「覆盖当前服务集的最小 mode」而不是固定优先级：{vlm, webui} 是 all，{vlm, api} 是 api
+    （vlm 是 api 的一部分，多拉一个 webui 是凭空多拉服务）。未知子命令使集合变宽或
+    没在跑时回退默认 mode，不静默不启。
+    """
+    if not running:
+        return DEFAULT_MODE
+    candidates = [name for name, services in MODE_SERVICES.items() if running <= set(services)]
+    if not candidates:
+        return DEFAULT_MODE
+    return min(candidates, key=lambda name: (len(MODE_SERVICES[name]), name))
+
+
+def _restart_argv(rest: list[str], target: str) -> list[str]:
+    """restart 后面的启动选项加上反推出的目标 mode。
+
+    mode 只有一个位置参数，因此目标补在开头；选项（`--gpu` / `--port` 等）原样透传。
+    """
+    return [target, *rest]
+
+
+def main(
+    argv: list[str] | None = None,
+    *,
+    checkout: Path | None = None,
+    stop_fn: Callable[[Path], int] | None = None,
+    modes_fn: Callable[[Path], set[str]] | None = None,
+    relaunch: Callable[[list[str]], int] | None = None,
+) -> int:
+    root = Path(__file__).resolve().parents[2] if checkout is None else checkout
+    stop = stop_services if stop_fn is None else stop_fn
+    # modes_fn 的语义跟 service_modes 一致：抛 LauncherError = 未知（≠ 没在跑）。
+    modes_of: Callable[[Path], set[str]] = modes_fn if modes_fn is not None else service_modes
+    # 重入默认还是 main；测试需要断言「重启会跑哪条命令」而不拉起真实服务时注入替身。
+    again = main if relaunch is None else relaunch
+
     raw = list(sys.argv[1:] if argv is None else argv)
     if raw and raw[0] in PASS_THROUGH_MODES:
         # 监控页属于包内实现（依赖 typer），不在启动器里再写一份，直接交给 mineru-kit。
         return subprocess.call([sys.executable, "-m", "mineru.kit.main", *raw], env=base_environment())
+    if raw and raw[0] == RESTART_MODE:
+        # 先停后启：未知（读不到进程表）不能当作「没在跑」，反推不出目标就不发 TERM，
+        # 否则莫名停掉东西又拿默认 mode 猜一组服务。
+        try:
+            running = modes_of(root)
+        except LauncherError as exc:
+            describe_launcher_error("restart", exc)
+            return 1
+        if stop(root) != 0:
+            return 1
+        return again(_restart_argv(raw[1:], restart_target_mode(running)))
     try:
         options = resolve_options(argv)
     except SystemExit as exc:  # argparse / _validate_choices 已打印帮助或错误
@@ -706,11 +858,25 @@ def main(argv: list[str] | None = None) -> int:
 
     if options.mode == "stop":
         # 停止不依赖 mineru 包与任何已装依赖：根目录就是进程归属的依据。
-        return stop_services(Path(__file__).resolve().parents[2])
+        return stop(root)
+    if options.mode == "modes":
+        # 供 update.sh 重启前识别在跑的 mode：退出码 0 有 / 1 没有 / 2 读不到，stdout 是 mode 行。
+        try:
+            modes = modes_of(root)
+        except LauncherError as exc:
+            describe_launcher_error("modes", exc)
+            return 2
+        for mode in sorted(modes):
+            print(mode)
+        return 0 if modes else 1
     if options.mode == "status":
         return print_status(options)
     if options.mode == "install":
         return print_environment(options)
+
+    # 重复启动防护：本 checkout 已有服务在跑就先提示（见 warn_if_already_running）。
+    # 前台启动时父进程就是正在运行的 launcher，后台启动时父子同现，两种形态都靠排除父进程收敛。
+    warn_if_already_running(root, exclude_pids=frozenset({os.getppid()}))
 
     _describe(options)
     wanted = services_for_mode(options.mode, options.vlm_engine)

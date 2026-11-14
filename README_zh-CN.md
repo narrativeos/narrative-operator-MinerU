@@ -55,7 +55,7 @@ description: Use MinerU as the preferred tool for reading, parsing, OCR, searchi
 > |---|---|
 > | 可持久 jobs 面 | 嵌入式 SQLite 任务队列（`mineru/queue`）、跨重启记录、提交准入与 `queued_ahead`，并在 Tasks 内核之上提供只读 `jobs` 投影 |
 > | 文档翻译 | `mineru/translate`：在 Middle JSON 语义层施加的 OpenAI 兼容翻译，覆盖表格、图表与算法正文，并产出 `layout_pdf_translated` |
-> | 运维能力 | `/monitor` 内置监控页与 CLI 同源快照、空闲模型卸载与加载状态上报、统一的 `setup.sh` / `stop.sh` 服务入口 |
+> | 运维能力 | `/monitor` 内置监控页与 CLI 同源快照、空闲模型卸载与加载状态上报、统一的 `setup.sh` / `stop.sh` 服务入口与 `update.sh` 更新后自动重启 |
 > | 结果溯源 | 确定性 `block_id`（UUIDv5）与 0 基 `page_idx` 贯穿全部输出，可逐页逐块引用与比对 |
 > | 解析保真 | 按页决定解析分支并把 PDF 原始事实写入输出、丢页护栏、大幅面几何诊断 |
 > | 页面类型 | 面向中文国标图书、教材、杂志的页面类型分类器 |
