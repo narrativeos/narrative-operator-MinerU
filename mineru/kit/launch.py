@@ -39,7 +39,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Final
@@ -130,6 +130,11 @@ _PORT_CONNECT_TIMEOUT = 0.2
 
 class LauncherError(RuntimeError):
     """启动器的可执行错误，统一以单行提示退出，不抛 traceback。"""
+
+
+SignalFn = Callable[..., None]
+WaitGoneFn = Callable[..., list[int]]
+# 两者都只给测试注入用，真实实现（_signal_process / _wait_gone）的参数名与之对齐。
 
 
 def describe_launcher_error(action: str, exc: LauncherError) -> None:
@@ -256,7 +261,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _validate_choices(parser: argparse.ArgumentParser, namespace: argparse.Namespace) -> None:
     """空字符串只用于“沿用平台默认”，不能当作引擎名透传给子命令。"""
-    allowed: dict[str, list[str]] = {
+    allowed: dict[str, Sequence[str | None]] = {
         "mode": sorted(ALL_MODES),
         "vlm_engine": ["", *VLM_ENGINES],
         "tier": [None, "flash", "basic", "standard"],
@@ -702,7 +707,7 @@ def read_process_table() -> list[tuple[int, str]]:
     return parse_process_table(completed.stdout)
 
 
-def service_modes(checkout: Path, *, table: list[tuple[int, str]] | None = None) -> set[str] | None:
+def service_modes(checkout: Path, *, table: list[tuple[int, str]] | None = None) -> set[str]:
     """本 checkout 在跑的服务对应的 mode 名；读不到进程表抛 LauncherError（未知 ≠ 没在跑）。
 
     从 kit.main 子命令反推：vlm-server 同时属于 api 与 all，webui 同理，因此只能给出集合，
@@ -725,8 +730,8 @@ def stop_services(
     *,
     grace: float = STOP_GRACE_SECONDS,
     table: list[tuple[int, str]] | None = None,
-    signal_fn: Callable[[int, bool], None] | None = None,
-    wait_fn: Callable[[int], bool] | None = None,
+    signal_fn: SignalFn | None = None,
+    wait_fn: WaitGoneFn | None = None,
 ) -> int:
     """本 checkout 的服务全部停下；本来就没在跑也算成功。
 
