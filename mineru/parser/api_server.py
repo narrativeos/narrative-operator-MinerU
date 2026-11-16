@@ -2352,6 +2352,10 @@ def _start_force_exit_timer(
 
 _MODEL_IDLE_POLL_S = 1.0
 
+# 缺省空闲 5 分钟即卸载模型归还显存；显式传 0（--model-idle-ttl 0 /
+# MINERU_MODEL_IDLE_TTL_S=0）回到旧的常驻行为。
+DEFAULT_MODEL_IDLE_TTL_S: float = 300.0
+
 
 async def _model_idle_reaper(state: State, idle_ttl_s: float) -> None:
     """队列持续空闲 idle_ttl_s 秒后卸载缓存模型并归还显存。
@@ -2446,9 +2450,11 @@ def create_app(
         Initialize the VLM client and local Hybrid models at startup. Ignored for Flash.
     model_idle_ttl_s:
         Seconds to keep models loaded after the queue goes idle; 0 disables
-        unloading (models stay resident, the default).  After the TTL the
-        idle reaper unloads cached models and the next request reloads them
-        on demand.  Defaults to ``$MINERU_MODEL_IDLE_TTL_S`` when not given.
+        unloading (models stay resident).  After the TTL the idle reaper
+        unloads cached models and the next request reloads them on demand.
+        Defaults to ``$MINERU_MODEL_IDLE_TTL_S``, itself ``300``
+        (:data:`DEFAULT_MODEL_IDLE_TTL_S`), so an idle server returns the
+        device memory it holds.
     vlm_config:
         Complete VLM connection configuration override; defaults to global model.vlm settings.
     job_db_path:
@@ -2483,7 +2489,7 @@ def create_app(
     _model_ids, _tiers = _model_ids_and_tiers_for_server_tiers(server_tiers)
     _preload_tier: DeploymentTier | None = model_tier if preload_models else None
     if model_idle_ttl_s is None:
-        model_idle_ttl_s = _env_float("MINERU_MODEL_IDLE_TTL_S", 0.0)
+        model_idle_ttl_s = _env_float("MINERU_MODEL_IDLE_TTL_S", DEFAULT_MODEL_IDLE_TTL_S)
     _model_idle_ttl_s = max(0.0, float(model_idle_ttl_s))
 
     @asynccontextmanager
@@ -2895,7 +2901,7 @@ def _build_server_log_config(log_level: str) -> dict[str, Any]:
     type=float,
     help=(
         "Unload cached models after N idle seconds; 0 keeps them resident. "
-        "Unset falls back to $MINERU_MODEL_IDLE_TTL_S (default 0)."
+        "Unset falls back to $MINERU_MODEL_IDLE_TTL_S (default 300)."
     ),
 )
 @click.option(

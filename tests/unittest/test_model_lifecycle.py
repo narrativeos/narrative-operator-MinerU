@@ -6,6 +6,7 @@ import asyncio
 from typing import Any
 
 import pytest
+from fastapi.testclient import TestClient
 
 import mineru.model.vlm.runtime as vlm_runtime
 import mineru.parser.api_server as api_server
@@ -205,3 +206,24 @@ def test_idle_reaper_defers_while_jobs_active(tmp_path: Any, monkeypatch: pytest
     asyncio.run(_run())
     assert calls == []
     state.task_journal.close()
+
+
+def _published_idle_ttl(app: Any) -> int:
+    """进一次 lifespan 读 /monitor/state 里发布的空闲 TTL。"""
+    with TestClient(app) as client:
+        return int(client.get("/monitor/state").json()["model_idle_ttl_s"])
+
+
+def test_create_app_defaults_to_five_minute_idle_unload(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """不传参数也不设环境变量：缺省空闲 5 分钟后卸载模型归还显存。"""
+    monkeypatch.delenv("MINERU_MODEL_IDLE_TTL_S", raising=False)
+    assert api_server.DEFAULT_MODEL_IDLE_TTL_S == 300.0
+    app = api_server.create_app(upload_dir=str(tmp_path / "api"), tiers=("flash",), job_db_path=str(tmp_path / "queue.db"))
+    assert _published_idle_ttl(app) == 300
+
+
+def test_env_var_zero_keeps_models_resident(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """MINERU_MODEL_IDLE_TTL_S=0 回到模型常驻。"""
+    monkeypatch.setenv("MINERU_MODEL_IDLE_TTL_S", "0")
+    app = api_server.create_app(upload_dir=str(tmp_path / "api"), tiers=("flash",), job_db_path=str(tmp_path / "queue.db"))
+    assert _published_idle_ttl(app) == 0

@@ -10,8 +10,8 @@ from __future__ import annotations
 
 ZH_MESSAGES: dict[str, str] = {
     "Translate a document or middle_json.json into a target language.": "将文档或 middle_json.json 翻译为目标语言。",
-    "Seconds to keep models loaded after the queue goes idle; 0 keeps them resident": (
-        "队列空闲后模型继续驻留的秒数;0 表示常驻不卸载"
+    "Seconds to keep models loaded after the queue goes idle; 0 keeps them resident (default 300)": (
+        "队列空闲后模型继续驻留的秒数;0 表示常驻不卸载（默认 300）"
     ),
     "SQLite path for the parse-job queue; empty uses ~/.mineru/queue.db": "共享解析任务队列的 SQLite 路径;留空使用默认队列库",
     # ------------------------------------------------------------------ 共享

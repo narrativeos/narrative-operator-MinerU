@@ -174,7 +174,12 @@ CUDA_VISIBLE_DEVICES=1 ./setup.sh api   # 已设置可见设备时脚本不再�
 ```bash
 ./setup.sh api --vlm-memory 0.35 --port 8404
 MINERU_MODEL_SOURCE=huggingface MINERU_PORT_SCAN_SPAN=50 ./setup.sh webui
+./setup.sh api --extra --model-idle-ttl 60     # 空闲 1 分钟就卸载模型归还显存
 ```
+
+api-server 缺省在队列空闲 5 分钟后卸载本进程缓存的模型（详见
+[`mineru-kit api-server`](docs/next/cli/mineru-kit-api-server.md) 的 `--model-idle-ttl`）；
+`--extra --model-idle-ttl 0` 可让它常驻。
 
 模型源、小模型后端等配置见 `config.yaml`（默认 `~/.mineru/config.yaml`）或
 `MINERU_MODEL_*` 环境变量，详见文档《模型下载与配置》。
@@ -280,6 +285,10 @@ bash scripts/refresh_vlm_model.sh MinerU-4_models_torch
 
 - 默认端口：8400 webui、8401 V1 API、8402 VLM 服务、8403 router。
 - 默认只占用 GPU 0；用 `--gpu` 换卡，用 `--gpus` 给 router 列出工作节点。
+- 空闲显存回收：api-server（包括 webui / router 托管的 api-server 子进程）队列空闲满
+  `--model-idle-ttl`（缺省 300 秒）后卸载本进程缓存的模型，下一个请求按需重新加载；
+  独立 vlm-server 进程（vllm / lmdeploy / mlx）持有的显存不受影响，只能 `./setup.sh stop`
+  或停掉 vlm 服务归还。
 - `mineru-kit vlm-server --engine vllm`（以及 `auto` 选到 vllm）在启动引擎前做两件事：
   把 `CUDA_HOME` 指向随 wheel 装进 `site-packages` 的 CUDA toolkit（用户已显式设置
   `CUDA_HOME` / `CUDA_PATH` 时不覆盖），并把 `VLLM_USE_FLASHINFER_SAMPLER` 默认设为 `0`。

@@ -66,7 +66,8 @@ def test_monitor_state_reports_queue_and_model(tmp_path: Path, monkeypatch: pyte
         assert state["model_status"] == "unloaded"
         assert state["queue"] == {"pending": 0, "running": 0}
         assert state["limits"]["max_concurrent_jobs"] >= 1
-        assert state["model_idle_ttl_s"] == 0
+        # 缺省 300 秒空闲卸载（MINERU_MODEL_IDLE_TTL_S 未配置时）
+        assert state["model_idle_ttl_s"] == int(api_server.DEFAULT_MODEL_IDLE_TTL_S)
         assert isinstance(state["version"], str)
 
 
