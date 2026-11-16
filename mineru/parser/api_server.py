@@ -47,7 +47,7 @@ from pydantic import BaseModel, Field
 from starlette.datastructures import State
 from starlette.middleware.cors import CORSMiddleware
 
-from ..config import VlmConfig
+from ..config import DEFAULT_MODEL_IDLE_TTL_S, VlmConfig
 from ..config import get_config
 from ..errors import MineruError
 from ..filetypes import (
@@ -256,16 +256,6 @@ def _route_path(request: Request) -> str:
     if root_path and path.startswith(root_path):
         path = path[len(root_path) :]
     return path or "/"
-
-
-def _env_float(name: str, default: float) -> float:
-    val = os.getenv(name)
-    if val is None or not val.strip():
-        return default
-    try:
-        return float(val)
-    except ValueError:
-        return default
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -2353,9 +2343,8 @@ def _start_force_exit_timer(
 
 _MODEL_IDLE_POLL_S = 1.0
 
-# 缺省空闲 5 分钟即卸载模型归还显存；显式传 0（--model-idle-ttl 0 /
-# MINERU_MODEL_IDLE_TTL_S=0）回到旧的常驻行为。
-DEFAULT_MODEL_IDLE_TTL_S: float = 300.0
+# 缺省 TTL 只有一个来源：config.model.idle_ttl_s（默认 DEFAULT_MODEL_IDLE_TTL_S）；
+# 显式传 0（--model-idle-ttl 0 / model.idle_ttl_s: 0）回到模型常驻。
 
 
 async def _model_idle_reaper(state: State, idle_ttl_s: float) -> None:
@@ -2455,9 +2444,8 @@ def create_app(
         Seconds to keep models loaded after the queue goes idle; 0 disables
         unloading (models stay resident).  After the TTL the idle reaper
         unloads cached models and the next request reloads them on demand.
-        Defaults to ``$MINERU_MODEL_IDLE_TTL_S``, itself ``300``
-        (:data:`DEFAULT_MODEL_IDLE_TTL_S`), so an idle server returns the
-        device memory it holds.
+        Defaults to ``model.idle_ttl_s``, which follows ``$MINERU_MODEL_IDLE_TTL_S``
+        and itself defaults to ``300`` (:data:`DEFAULT_MODEL_IDLE_TTL_S`).
     vlm_config:
         Complete VLM connection configuration override; defaults to global model.vlm settings.
     job_db_path:
@@ -2497,7 +2485,7 @@ def create_app(
     _model_ids, _tiers = _model_ids_and_tiers_for_server_tiers(server_tiers)
     _preload_tier: DeploymentTier | None = model_tier if preload_models else None
     if model_idle_ttl_s is None:
-        model_idle_ttl_s = _env_float("MINERU_MODEL_IDLE_TTL_S", DEFAULT_MODEL_IDLE_TTL_S)
+        model_idle_ttl_s = get_config().model.idle_ttl_s
     _model_idle_ttl_s = max(0.0, float(model_idle_ttl_s))
 
     @asynccontextmanager
@@ -2914,7 +2902,8 @@ def _build_server_log_config(log_level: str) -> dict[str, Any]:
     type=float,
     help=(
         "Unload cached models after N idle seconds; 0 keeps them resident. "
-        "Unset falls back to $MINERU_MODEL_IDLE_TTL_S (default 300)."
+        "Unset reads model.idle_ttl_s ($MINERU_MODEL_IDLE_TTL_S), "
+        f"whose own default is {DEFAULT_MODEL_IDLE_TTL_S:g}s."
     ),
 )
 @click.option(

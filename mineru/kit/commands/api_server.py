@@ -37,7 +37,7 @@ def api_server_cmd(
     model_idle_ttl: float | None = typer.Option(
         None,
         "--model-idle-ttl",
-        help=t("Seconds to keep models loaded after the queue goes idle; 0 keeps them resident (default 300)"),
+        help=t("Seconds to keep models loaded after the queue goes idle; 0 keeps them resident (default: model.idle_ttl_s)"),
     ),
     api_key: str | None = typer.Option(None, "--api-key", help=t("Optional fixed API key")),
     job_db_path: str = typer.Option(

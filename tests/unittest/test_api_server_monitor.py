@@ -31,6 +31,8 @@ from mineru.parser.api_server import create_app
 
 
 def _app(tmp_path: Path, **kwargs: Any) -> Any:
+    # 测试里不让空闲收割器跟宿主配置较劲：默认钉住为常驻，需要时由调用方覆盖。
+    kwargs.setdefault("model_idle_ttl_s", 0)
     return create_app(
         upload_dir=str(tmp_path / "api"),
         tiers=("flash",),
@@ -66,8 +68,8 @@ def test_monitor_state_reports_queue_and_model(tmp_path: Path, monkeypatch: pyte
         assert state["model_status"] == "unloaded"
         assert state["queue"] == {"pending": 0, "running": 0}
         assert state["limits"]["max_concurrent_jobs"] >= 1
-        # 缺省 300 秒空闲卸载（MINERU_MODEL_IDLE_TTL_S 未配置时）
-        assert state["model_idle_ttl_s"] == int(api_server.DEFAULT_MODEL_IDLE_TTL_S)
+        # 本用例显式钉住常驻（model_idle_ttl_s=0）；默认取值由配置用例覆盖。
+        assert state["model_idle_ttl_s"] == 0
         assert isinstance(state["version"], str)
 
 

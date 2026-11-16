@@ -34,6 +34,9 @@ ModelSource = Literal["auto", "huggingface", "modelscope", "local"]
 OnnxDevice = Literal["auto", "cpu", "gpu"]
 LogLevel = Literal["trace", "debug", "info", "warning", "error", "critical"]
 
+# 队列空闲多久后卸载模型归还显存（model.idle_ttl_s 的缺省值）；0 表示模型常驻。
+DEFAULT_MODEL_IDLE_TTL_S: float = 300.0
+
 _INTERPOLATION_RE = re.compile(r"\$\{(\w+)(?::-([^${}]*))?\}")
 
 
@@ -587,6 +590,9 @@ class ModelConfig(BaseModel):
     source: str = "auto"
     small_backend: Literal["auto", "onnx", "torch"] = "auto"
     onnx_device: OnnxDevice = "auto"
+    # 解析队列空闲多久后卸载本进程缓存的模型并归还显存；0 = 常驻不卸载。
+    # 环境变量 MINERU_MODEL_IDLE_TTL_S 经 MINERU_ 前缀映射自动落入本字段。
+    idle_ttl_s: float = Field(default=DEFAULT_MODEL_IDLE_TTL_S, ge=0.0)
     vlm: VlmConfig = Field(default_factory=VlmConfig)
 
     @model_validator(mode="before")
@@ -719,6 +725,7 @@ def PatchedConfig(**kwargs: Any) -> Config:
 
 __all__ = [
     "DoclibAuthConfig",
+    "DEFAULT_MODEL_IDLE_TTL_S",
     "load_doclib_server_config",
     "validate_doclib_token",
     "OnnxDevice",

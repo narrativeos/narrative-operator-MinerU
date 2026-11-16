@@ -15,6 +15,12 @@ ONNX 小模型新增 `model.onnx_device: auto | cpu | gpu`，环境变量为
 该字段只作为 ONNX 选型输入和持久化偏好；模块间运行设备通过进程快照共享，修改默认设备需重启进程。
 集显测速、重新选择及 DirectML 厂商预设见 [ONNX 设备选择](onnx-device.md)。
 
+解析服务的空闲卸载使用 `model.idle_ttl_s`（秒，默认 `300`；`0` 表示模型常驻），环境变量为
+`MINERU_MODEL_IDLE_TTL_S`。它只作用于本进程缓存的模型运行时：解析队列持续空闲满该秒数后卸载模型
+并归还显存，下一个请求按需重新加载；独立 `vlm-server` 进程（vLLM / LMDeploy / MLX）的显存不受该
+字段影响。API 服务的 `--model-idle-ttl` 显式传参优先于本字段，优先级为
+`--model-idle-ttl` > `MINERU_MODEL_IDLE_TTL_S` > `model.idle_ttl_s` 的默认 300。
+
 配置体系定义 MinerU 如何在不同启动阶段得到最终行为。
 
 MinerU 有两类配置：
@@ -210,6 +216,7 @@ MinerU VLM 的跨页单元格检测保持关闭。任一功能启用时，`api_k
 | model | `model.base_dir` | `~/.mineru/models` | 模型文件根目录，默认取 `$MINERU_HOME/models` |
 | model | `model.source` | `auto` | 模型下载来源：`auto` / `huggingface` / `modelscope` / `local` |
 | model | `model.small_backend` | `auto` | 小模型后端：`auto` / `onnx` / `torch`；依据依赖与设备自动选择 |
+| model | `model.idle_ttl_s` | `300` | 解析队列空闲多久后卸载本进程缓存的模型并归还显存；`0` 为常驻（环境变量 `MINERU_MODEL_IDLE_TTL_S`） |
 | model | `model.vlm.engine` | `auto` | 本地 VLM：`auto` / `llama-cpp` / `vllm` / `lmdeploy` / `mlx`；远程地址优先，MLX 仅显式使用 |
 | sqlite | `doclib.sqlite.path` | `~/.mineru/doclib.db` | SQLite DB 路径 |
 | sqlite | `doclib.sqlite.busy_timeout_ms` | `5000` | SQLite 锁等待时间（毫秒） |

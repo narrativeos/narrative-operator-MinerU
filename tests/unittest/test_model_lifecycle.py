@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
+import mineru.config as config_module
 import mineru.model.vlm.runtime as vlm_runtime
 import mineru.parser.api_server as api_server
 from mineru.model.runtime import lifecycle
@@ -214,16 +215,15 @@ def _published_idle_ttl(app: Any) -> int:
         return int(client.get("/monitor/state").json()["model_idle_ttl_s"])
 
 
-def test_create_app_defaults_to_five_minute_idle_unload(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    """不传参数也不设环境变量：缺省空闲 5 分钟后卸载模型归还显存。"""
-    monkeypatch.delenv("MINERU_MODEL_IDLE_TTL_S", raising=False)
-    assert api_server.DEFAULT_MODEL_IDLE_TTL_S == 300.0
+def test_create_app_reads_idle_ttl_from_config(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """不传参数时空闲 TTL 取 model.idle_ttl_s，不是写死的常数。"""
+    monkeypatch.setattr(api_server, "get_config", lambda: config_module.PatchedConfig(model={"idle_ttl_s": 42}))
     app = api_server.create_app(upload_dir=str(tmp_path / "api"), tiers=("flash",), job_db_path=str(tmp_path / "queue.db"))
-    assert _published_idle_ttl(app) == 300
+    assert _published_idle_ttl(app) == 42
 
 
-def test_env_var_zero_keeps_models_resident(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    """MINERU_MODEL_IDLE_TTL_S=0 回到模型常驻。"""
-    monkeypatch.setenv("MINERU_MODEL_IDLE_TTL_S", "0")
+def test_create_app_keeps_models_resident_when_ttl_is_zero(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """model.idle_ttl_s 为 0 时常驻不卸载。"""
+    monkeypatch.setattr(api_server, "get_config", lambda: config_module.PatchedConfig(model={"idle_ttl_s": 0}))
     app = api_server.create_app(upload_dir=str(tmp_path / "api"), tiers=("flash",), job_db_path=str(tmp_path / "queue.db"))
     assert _published_idle_ttl(app) == 0

@@ -97,6 +97,21 @@ def test_default_paths_use_environment_at_construction(tmp_path: Path, monkeypat
     assert config_module._loaded_config is None
 
 
+def test_model_idle_ttl_defaults_then_file_then_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """空闲卸载时长默认 5 分钟，配置文件与环境变量依次覆盖。"""
+    assert config_module.DEFAULT_MODEL_IDLE_TTL_S == 300.0
+    assert Config().model.idle_ttl_s == config_module.DEFAULT_MODEL_IDLE_TTL_S
+
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text("model:\n  idle_ttl_s: 60\n", encoding="utf-8")
+    assert config_module.load_config().config.model.idle_ttl_s == 60.0
+
+    monkeypatch.setenv("MINERU_MODEL_IDLE_TTL_S", "0")
+    loaded = config_module.load_config()
+    assert loaded.config.model.idle_ttl_s == 0.0
+    assert loaded.sources[("model", "idle_ttl_s")] == "env"
+
+
 def test_independent_loads_do_not_replace_default_configuration(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """独立装载读取当前文件和环境，同时保持默认实例及其配置来源稳定。"""
     config_path = tmp_path / "config.yaml"
