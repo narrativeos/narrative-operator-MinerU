@@ -10,6 +10,7 @@ import typer
 from packaging.specifiers import SpecifierSet
 
 from ...types import SERVER_STARTUP_TIERS, ServerStartupTier
+from ...parser.execution_limits import DEFAULT_TASK_TIMEOUT_SECONDS
 from ...utils.i18n import t
 from ...utils.logger import configure_global_log_level
 from ...utils.stdio import configure_standard_streams
@@ -72,6 +73,7 @@ def launch_webui(
     server_port: int | None = None,
     output_dir: str = "./output",
     max_pages: int | None = None,
+    task_timeout_seconds: float = DEFAULT_TASK_TIMEOUT_SECONDS,
     enable_example: bool = True,
     enable_api: bool = True,
     tier: ServerStartupTier = "auto",
@@ -104,6 +106,7 @@ def launch_webui(
             server_port=server_port,
             output_dir=output_dir,
             max_pages=max_pages,
+            task_timeout_seconds=task_timeout_seconds,
             enable_example=enable_example,
             enable_api=enable_api,
             tier=normalized_tier,
@@ -141,6 +144,10 @@ def webui_cmd(
     api_server_preload_models: bool = typer.Option(
         False, "--api-server-preload-models", "--preload-models", help=t("Preload managed server models")
     ),
+    task_timeout: int = typer.Option(
+        DEFAULT_TASK_TIMEOUT_SECONDS, "--task-timeout", min=1,
+        help=t("Maximum execution seconds per file (managed mode only; default: 3600)")
+    ),
 ) -> None:
     """启动基于 MinerU V1 API 的 Gradio 文档解析界面。"""
     launch_webui(
@@ -150,6 +157,7 @@ def webui_cmd(
         server_port=server_port,
         output_dir=output_dir,
         max_pages=max_pages,
+        task_timeout_seconds=task_timeout,
         enable_example=enable_example,
         enable_api=enable_api,
         tier=tier,

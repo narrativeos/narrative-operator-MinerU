@@ -98,7 +98,7 @@ SaaS 可按共同契约仅发布 standard，原生文档由同一服务解析。
 
 非连续精确集合只用于 Python 工厂或部署方自己的服务配置，不能通过本地 CLI 表达。原 `--tiers standard` 只开放 standard，与新 `--tier standard` 的上限展开语义不同。
 
-WebUI、Router、Doclib 的托管 standard 均只开放到 standard，不再隐含 advanced；需要时显式配置 advanced。WebUI 默认配置为 auto，Router、Doclib 仍为 standard。Doclib 的 `parse_server.local.managed_tier` 支持 basic、standard、advanced，其原生执行路径保持现状。Advanced 的模型检查与下载使用 Standard 模型配置。
+WebUI、Router、Doclib 的托管 standard 均只开放到 standard，不再隐含 advanced；需要时显式配置 advanced。WebUI 和 Router 默认配置为 auto，Doclib 仍为 standard。Doclib 的 `parse_server.local.managed_tier` 支持 basic、standard、advanced，其原生执行路径保持现状。Advanced 的模型检查与下载使用 Standard 模型配置。
 
 ## 4. self-hosted 与 managed
 
@@ -135,6 +135,10 @@ OCR 模式通过每次 `POST /v1/tasks` 请求的 `ocr_mode` 设置，可选 `au
 服务在 `GET /monitor` 提供内置监控页（单文件 HTML，不进入 OpenAPI）：模型状态卡片（Loaded / Loading / In use / Unloaded 与空闲卸载配置）、运行与排队计数、用量统计、最近任务耗时，以及任务列表与逐文件页级进度详情。第二行卡片展示其他服务的可达性（Web UI / VLM server / Router）与 GPU 利用率，数据来自 `/monitor/state` 里附带的 `services` / `gpu` 段落。页面每 2 秒轮询 `/monitor/state`、`/v1/usage` 与 `/v1/parse/jobs`；页面本身公开，数据接口沿用 `--api-key` 鉴权，401 时页面内输入 API key 即可。页内 Unload models 按钮调用 `POST /monitor/unload` 手动触发一次卸载，有任务在飞或排队时返回 409。
 
 `/monitor/state` 是 `mineru.monitor.collect_snapshot()` 经 `server_state()` 折算出的快照，与 CLI 监控页（`mineru-kit monitor` / `./setup.sh monitor`）同源：服务可达性、队列计数、GPU 与模型状态的判定只有一套实现（ADR-0036）。模型与队列的数取自本进程（JobStore 与模型生命周期），其他服务与 GPU 走只读探测；前端轮询按 1s TTL 复用快照，手动卸载后快照立即失效。
+### 执行超时
+
+`--task-timeout` 控制每个文件的实际执行期限，默认 `3600` 秒，必须为正整数；Python 工厂对应 `task_timeout_seconds`。计时从取得执行名额开始，包含解析和产物打包，不包含上传、排队、下载及启动预加载。
+超时后任务进入失败终态、服务拒绝继续接单；独立 API 不自行杀死宿主，由部署方重建。Router 托管模式另有父进程监督，即使 API 事件循环或取消清理挂起，也能回收整个 worker 并恢复。
 
 ### 服务日志级别
 
