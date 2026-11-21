@@ -57,13 +57,18 @@ def _optional_torch() -> tuple[Any | None, Any | None]:
 
 
 def clean_memory(device: str = "cuda") -> None:
-    """释放指定模型设备的框架缓存并执行 Python 垃圾回收。"""
+    """先回收 Python 引用，再释放指定模型设备的框架缓存。
+
+    回收顺序是这张显存的唯一归还路径：模型对象要等 Python 真正回收，它的显存块
+    才进入框架的缓存分配器，`empty_cache` 才可能把整块缓存交还驱动。反过来先
+    `empty_cache` 再 `gc.collect`，带循环引用的模型（如完整 Hybrid 上下文）会把
+    已经无人引用的缓存留在进程里，显存不降。
+    """
+    gc.collect()
     if str(device).startswith("cpu"):
-        gc.collect()
         return
     torch, torch_npu = _optional_torch()
     if torch is None:
-        gc.collect()
         return
 
     device_name = str(device)
@@ -81,7 +86,6 @@ def clean_memory(device: str = "cuda") -> None:
             if accelerator is not None and accelerator.is_available():
                 accelerator.empty_cache()
             break
-    gc.collect()
 
 
 def get_vram(device: str) -> int:

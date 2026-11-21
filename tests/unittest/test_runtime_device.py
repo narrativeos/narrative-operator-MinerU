@@ -8,6 +8,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from mineru.model.runtime import memory
 from mineru.model.runtime.device import get_device, prefer_first_cuda_device
 from mineru.model.runtime.memory import clean_memory, get_vram
 
@@ -77,6 +78,27 @@ def test_get_vram_reads_xpu_total_memory(monkeypatch: pytest.MonkeyPatch) -> Non
     )
     _install_fake_torch(monkeypatch, fake_torch)
     assert get_vram("xpu") == 12
+
+
+def test_clean_memory_collects_references_before_empty_cache(monkeypatch: pytest.MonkeyPatch) -> None:
+    """显存块先经 Python 回收才会进入框架缓存分配器，gc 必须排在 empty_cache 之前。"""
+    events: list[str] = []
+    fake_torch = _fake_torch()
+    fake_torch.cuda = SimpleNamespace(is_available=lambda: True, empty_cache=lambda: events.append("empty_cache"))
+    _install_fake_torch(monkeypatch, fake_torch)
+    monkeypatch.setattr(memory, "gc", SimpleNamespace(collect=lambda: events.append("gc")))
+    clean_memory("cuda")
+    assert events == ["gc", "empty_cache"]
+
+
+def test_clean_memory_collects_when_no_accelerator_is_loadable(monkeypatch: pytest.MonkeyPatch) -> None:
+    """torch 缺失或设备不可用时仍回收引用，不能静默跳过。"""
+    events: list[str] = []
+    _install_fake_torch(monkeypatch, _fake_torch(xpu_available=False, generic_available=False))
+    monkeypatch.setattr(memory, "gc", SimpleNamespace(collect=lambda: events.append("gc")))
+    clean_memory("xpu")
+    clean_memory("cpu")
+    assert events == ["gc", "gc"]
 
 
 def test_prefer_first_cuda_device_defaults_to_first_gpu() -> None:
