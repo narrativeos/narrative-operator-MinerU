@@ -76,6 +76,7 @@ class MonitorDeps:
         snapshot_ttl_s: float,
         probe_timeout_s: float,
         gpu_timeout_s: float,
+        vlm_idle: Callable[[], dict[str, Any] | None] | None = None,
     ) -> None:
         self.store = store
         self.warm = warm
@@ -89,6 +90,8 @@ class MonitorDeps:
         self.snapshot_ttl_s = snapshot_ttl_s
         self.probe_timeout_s = probe_timeout_s
         self.gpu_timeout_s = gpu_timeout_s
+        # 远端 VLM 的显存不在本进程，只能问握它的服务；None = 没配远端 VLM。
+        self.vlm_idle = vlm_idle
 
 
 def build_monitor_router(deps: MonitorDeps) -> APIRouter:
@@ -116,12 +119,18 @@ def build_monitor_router(deps: MonitorDeps) -> APIRouter:
 
             def models() -> dict[str, Any]:
                 warm = deps.warm()
-                return {
+                section: dict[str, Any] = {
                     "status": model_status(running=counts["running"], warm=warm),
                     "warm": warm,
                     "idle_ttl_s": deps.model_idle_ttl_s,
                     "source": "process",
                 }
+                # 独立 VLM 服务自己那份显存：只能问它自己。读不到就不写，页面退回只说本进程。
+                if deps.vlm_idle is not None:
+                    remote = deps.vlm_idle()
+                    if remote is not None:
+                        section["vlm"] = remote
+                return section
 
             return collect_snapshot(
                 sources=SnapshotSources(

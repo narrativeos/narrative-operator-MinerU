@@ -118,7 +118,7 @@ jobs=page.data;
 const running=st.queue.running,pending=st.queue.pending;
 const label=st.model_status==="loading"?"Loading…":running?"In use":st.model_status==="loaded"?"Loaded":"Unloaded";
 text("model-status",label);$("model-state").className=`value ${running||st.model_status==="loading"?"busy":st.model_status==="loaded"?"loaded":""}`;
-text("model-note",(st.model_idle_ttl_s>0?`Idle unload after ${st.model_idle_ttl_s}s`:st.model_status==="loaded"?"Resident until shutdown":"Loads on demand with the next job")+(st.models&&st.models.source?` · via ${st.models.source}`:""));
+text("model-note",(st.model_idle_ttl_s>0?`Idle unload after ${st.model_idle_ttl_s}s`:st.model_status==="loaded"?"Resident until shutdown":"Loads on demand with the next job")+(st.models&&st.models.source?` · via ${st.models.source}`:"")+(st.vlm?` · VLM ${st.vlm.status}`:""));
 text("running",String(running));text("queue-note",`${pending} queued · max ${st.limits.max_concurrent_jobs} concurrent`);
 text("files",String(usage.current.files_processed));text("usage-note",`${usage.current.pages_processed} pages · ${usage.current.jobs_created} jobs`);
 const last=jobs.find(j=>!active(j.status));

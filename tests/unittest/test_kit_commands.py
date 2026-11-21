@@ -872,6 +872,11 @@ def test_vlm_server_forwards_extra_args(monkeypatch: Any) -> None:
     monkeypatch.setattr(vlm_server, "_mlx_server_available", lambda: False)
     monkeypatch.setattr(vlm_server, "_module_available", lambda module_name: module_name == "vllm")
     monkeypatch.setitem(sys.modules, "mineru.kit.vlm_server.vllm_server", fake_vllm_server)
+    # 只顶 sys.modules 不够：别的测试文件已经把真模块绑到了父包属性上，
+    # `from ..vlm_server import vllm_server` 会拿属性，这里就会真拉起一个 vLLM 服务。
+    from mineru.kit import vlm_server as vlm_server_package
+
+    monkeypatch.delattr(vlm_server_package, "vllm_server", raising=False)
 
     result = runner.invoke(app, ["vlm-server", "--host", "0.0.0.0", "--port", "30000"])
 

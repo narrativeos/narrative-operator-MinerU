@@ -222,6 +222,10 @@ def test_standalone_server_preserves_valid_startup(
     monkeypatch.setattr(vllm_server, "enable_custom_logits_processors", lambda: False)
     monkeypatch.setattr(vllm_server, "set_default_gpu_memory_utilization", lambda: 0.8)
     monkeypatch.delenv("MINERU_VLLM_DEVICE", raising=False)
+    # fork 默认给 vLLM 接上空闲休眠（ADR-0045）；本用例只关心原有参数是否原样转发，
+    # 因此把两个影响它的开关钉成确定值，不跟着宿主环境或平台变。
+    monkeypatch.delenv("MINERU_VLM_IDLE_SLEEP", raising=False)
+    monkeypatch.setattr(vllm_server, "_is_mac_cpu_mode", lambda: False)
     monkeypatch.setenv("OMP_NUM_THREADS", "2")
     monkeypatch.setattr(sys, "argv", ["mineru-openai-server", "--host", "127.0.0.1"])
     vllm_server.main()
@@ -237,6 +241,9 @@ def test_standalone_server_preserves_valid_startup(
         "30000",
         "--gpu-memory-utilization",
         "0.8",
+        "--enable-sleep-mode",
+        "--middleware",
+        "mineru.model.vlm.idle_sleep.VlmIdleSleepMiddleware",
     ]
 
 

@@ -107,6 +107,11 @@ def test_vllm_entry_points_apply_both_jit_guards(monkeypatch: pytest.MonkeyPatch
     fake_module.main = lambda: (_ for _ in ()).throw(RuntimeError("stopped after setup"))
     calls: list[str] = []
     monkeypatch.setitem(sys.modules, "mineru.kit.vlm_server.vllm_server", fake_module)
+    # 只顶 sys.modules 不够：同一个包里别的测试已经把真模块绑到了父包属性上，
+    # `from ..vlm_server import vllm_server` 会拿属性而不是 sys.modules（同 test_vllm_transformers_compatibility 的做法）。
+    from mineru.kit import vlm_server as vlm_server_package
+
+    monkeypatch.delattr(vlm_server_package, "vllm_server", raising=False)
     monkeypatch.setattr(vlm_server_cmd, "_module_available", lambda name: name == "vllm")
     monkeypatch.setattr(vlm_server_cmd, "ensure_jit_cuda_home", lambda: calls.append("cuda_home") or "/opt/cuda")
     monkeypatch.setattr(vlm_server_cmd, "prefer_stable_vllm_sampler", lambda: calls.append("sampler"))

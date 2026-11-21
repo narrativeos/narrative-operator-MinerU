@@ -356,6 +356,9 @@ def server_state(
     }
     if models.get("unloaded") is not None:
         state["unloaded"] = models["unloaded"]
+    # 远端 VLM 的休眠状态是 fork 扩展键，只在探测得到时出现，不凭猜测写默认值。
+    if isinstance(models.get("vlm"), dict):
+        state["vlm"] = models["vlm"]
     return state
 
 

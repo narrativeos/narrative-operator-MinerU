@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from importlib.resources import files as package_resources
 from typing import Annotated, Any, AsyncIterator, Awaitable, Callable, Literal, TypedDict
-from urllib.parse import quote, urlparse
+from urllib.parse import quote, urljoin, urlparse
 
 import click
 import httpx
@@ -2381,6 +2381,40 @@ MONITOR_PROBE_TIMEOUT_S = 0.4
 MONITOR_GPU_TIMEOUT_S = 1.5
 
 
+def _remote_vlm_idle_status(vlm_config: VlmConfig, timeout: float) -> dict[str, Any] | None:
+    """问一次 VLM 服务的空闲休眠状态；拿不到就返回 ``None``。
+
+    独立 `vlm-server` 进程的显存不在本进程（ADR-0045），本进程的 `model_status` 说「已卸载」并不
+    意味着显存降下来了。服务自己带一个只读状态端点，读不到（没配远程地址、第三方端点、版本早于
+    空闲休眠）就退回只展示本进程，不猜一个默认值。
+    """
+    if not vlm_config.server_url:
+        return None
+    url = urljoin(vlm_config.server_url, "v1/idle_status")
+    headers = {"Authorization": f"Bearer {vlm_config.api_key}"} if vlm_config.api_key else {}
+    try:
+        response = httpx.get(url, timeout=timeout, headers=headers, follow_redirects=True)
+    except Exception:
+        return None
+    if response.status_code != 200:
+        return None
+    try:
+        data = response.json()
+    except Exception:
+        return None
+    if not isinstance(data, dict) or data.get("object") != "vlm_idle_status":
+        return None
+    sleeping = data.get("sleeping")
+    status = "unknown" if sleeping is None else ("sleeping" if sleeping else "resident")
+    return {
+        "status": status,
+        "idle_for_s": data.get("idle_for_s"),
+        "idle_ttl_s": data.get("idle_ttl_s"),
+        "in_flight": data.get("in_flight"),
+        "url": url,
+    }
+
+
 def create_app(
     *,
     upload_dir: str = "",
@@ -2793,6 +2827,7 @@ def create_app(
                 snapshot_ttl_s=MONITOR_SNAPSHOT_TTL_S,
                 probe_timeout_s=MONITOR_PROBE_TIMEOUT_S,
                 gpu_timeout_s=MONITOR_GPU_TIMEOUT_S,
+                vlm_idle=lambda: _remote_vlm_idle_status(vlm_config, MONITOR_PROBE_TIMEOUT_S),
             )
         )
     )

@@ -13,13 +13,27 @@ import sys
 
 from loguru import logger
 
+from ...model.registry import MINERU_2_5_PRO_2605_1_2B
 from ...model.vlm.engine_utils import (
     enable_custom_logits_processors,
     ensure_vllm_transformers_compatibility,
     mod_kwargs_by_device_type,
     set_default_gpu_memory_utilization,
 )
-from ...model.registry import MINERU_2_5_PRO_2605_1_2B
+from ...model.vlm.idle_sleep import MIDDLEWARE_IMPORT_PATH
+
+
+def _idle_sleep_disabled_reason() -> str | None:
+    """返回不休眠的原因；``None`` 表示本次启动接入空闲休眠。"""
+    if os.getenv("MINERU_VLM_IDLE_SLEEP", "").strip().lower() in {"0", "false", "no", "off"}:
+        return "MINERU_VLM_IDLE_SLEEP is off"
+    if _is_mac_cpu_mode():
+        # vLLM 在 macOS 上可能默默退回 CPU 平台，sleep 语义在 CPU 后端上没有验过。
+        return "macOS CPU mode"
+    if os.getenv("MINERU_VLLM_DEVICE", "").strip():
+        # 非 CUDA 加速卡走 mod_kwargs_by_device_type 的特殊配置，显存回收路径未验证。
+        return f"non-CUDA device (MINERU_VLLM_DEVICE={os.environ['MINERU_VLLM_DEVICE']})"
+    return None
 
 
 def _is_mac_cpu_mode() -> bool:
@@ -52,6 +66,8 @@ def main() -> None:
     has_gpu_memory_utilization_arg = False
     has_logits_processors_arg = False
     has_max_num_batched_tokens_arg = False
+    has_sleep_mode_arg = False
+    has_middleware_arg = False
     model_path = None
     model_arg_indices = []
 
@@ -65,6 +81,10 @@ def main() -> None:
             has_logits_processors_arg = True
         if arg == "--max-num-batched-tokens" or arg.startswith("--max-num-batched-tokens="):
             has_max_num_batched_tokens_arg = True
+        if arg == "--enable-sleep-mode" or arg.startswith("--enable-sleep-mode="):
+            has_sleep_mode_arg = True
+        if arg == "--middleware" or arg.startswith("--middleware="):
+            has_middleware_arg = True
         if arg == "--model":
             if i + 1 < len(args):
                 model_path = args[i + 1]
@@ -90,6 +110,17 @@ def main() -> None:
         model_path = str(MINERU_2_5_PRO_2605_1_2B.ensure())
     if (not has_logits_processors_arg) and custom_logits_processors:
         args.extend(["--logits-processors", "mineru_vl_utils:MinerULogitsProcessor"])
+
+    # 空闲休眠：显存在握着它的那个进程里归还（ADR-0045）。两个参数缺一不可，只要没被显式
+    # 给过就不重复追加；调用方自己给了 --middleware 就以调用方为准，不强行接管。
+    disabled_reason = _idle_sleep_disabled_reason()
+    if disabled_reason is not None:
+        logger.info(f"VLM idle sleep is off: {disabled_reason}")
+    else:
+        if not has_sleep_mode_arg:
+            args.append("--enable-sleep-mode")
+        if not has_middleware_arg:
+            args.extend(["--middleware", MIDDLEWARE_IMPORT_PATH])
 
     # On macOS CPU mode, vLLM defaults to max_num_batched_tokens=2048 which is too small
     # for the model's max_model_len=8192. Set it to match max_model_len.

@@ -147,6 +147,15 @@ def _models_lines(snapshot: dict[str, Any]) -> list[str]:
     unloaded = models.get("unloaded")
     if isinstance(unloaded, dict) and any(unloaded.values()):
         detail.append("已卸载 " + " ".join(f"{key}={value}" for key, value in sorted(unloaded.items())))
+    vlm = models.get("vlm")
+    if isinstance(vlm, dict):
+        # 独立 VLM 服务自己那份显存不在本进程；不说清就会出现「本页已卸载、显存一条没降」。
+        detail.append(
+            {
+                "sleeping": "VLM 服务已休眠（显存已归还）",
+                "resident": "VLM 服务仍常驻",
+            }.get(str(vlm.get("status")), "VLM 服务休眠状态未知")
+        )
     if detail:
         lines.append("      " + "  ".join(detail))
     return lines

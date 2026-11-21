@@ -308,6 +308,27 @@ def test_server_state_defaults_unknown_model_to_unloaded() -> None:
     assert state["model_status"] == "unloaded" and state["model_idle_ttl_s"] == 0
 
 
+def test_server_state_exposes_the_remote_vlm_sleep_state() -> None:
+    """独立 VLM 服务自己那份显存：拿到状态就透传，并在 CLI 页面上说清。"""
+    data = {
+        **SNAPSHOT,
+        "models": {
+            **SNAPSHOT["models"],
+            "vlm": {"status": "sleeping", "idle_for_s": 301.0, "idle_ttl_s": 300, "in_flight": 0},
+        },
+    }
+    state = server_state(data, version="4.0.1", tiers=["standard"], max_concurrent_jobs=1)
+    assert state["vlm"]["status"] == "sleeping"
+    assert "VLM 服务已休眠" in render_view(data, "overview")
+
+
+def test_server_state_omits_the_vlm_state_when_it_is_unknown() -> None:
+    """探测不到就不写键，不拿默认值冒充「已休眠」。"""
+    state = server_state(SNAPSHOT, version="4.0.1", tiers=[], max_concurrent_jobs=1)
+    assert "vlm" not in state
+    assert "VLM 服务" not in render_view(SNAPSHOT, "overview")
+
+
 def test_snapshot_cache_reuses_within_ttl() -> None:
     now = [0.0]
     calls: list[int] = []

@@ -97,6 +97,83 @@ def test_monitor_data_requires_api_key(tmp_path: Path) -> None:
         assert client.get("/monitor/state", headers=headers).status_code == 200
 
 
+class _VlmProbeResponse:
+    """空闲休眠状态端点的响应替身。"""
+
+    def __init__(self, status_code: int = 200, payload: Any = None) -> None:
+        self.status_code = status_code
+        self._payload = payload
+
+    def json(self) -> Any:
+        if self._payload is None:
+            raise ValueError("not json")
+        return self._payload
+
+
+def _vlm_config(server_url: str, api_key: str = "") -> api_server.VlmConfig:
+    return api_server.VlmConfig(engine="vllm", server_url=server_url, api_key=api_key)
+
+
+def test_monitor_state_includes_remote_vlm_sleep_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """本进程说「已卸载」不等于显存降了：独立 VLM 服务那一份要单独问。"""
+    seen: list[dict[str, Any]] = []
+
+    def fake_get(url: str, **kwargs: Any) -> _VlmProbeResponse:
+        seen.append({"url": url, **kwargs})
+        return _VlmProbeResponse(
+            200,
+            {
+                "object": "vlm_idle_status",
+                "supported": True,
+                "sleeping": True,
+                "idle_for_s": 311.0,
+                "idle_ttl_s": 300.0,
+                "in_flight": 0,
+            },
+        )
+
+    monkeypatch.setattr(api_server.httpx, "get", fake_get)
+    monkeypatch.setattr(api_server, "models_warm", lambda: False)
+    with TestClient(_app(tmp_path, vlm_config=_vlm_config("http://127.0.0.1:8402/v1", api_key="k"))) as client:
+        state = client.get("/monitor/state").json()
+
+    assert state["model_status"] == "unloaded"
+    assert state["vlm"]["status"] == "sleeping"
+    assert state["vlm"]["idle_for_s"] == 311.0
+    assert seen[0]["url"].endswith("/v1/idle_status")
+    assert seen[0]["headers"] == {"Authorization": "Bearer k"}
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected"),
+    [
+        (None, None),
+        ({"object": "something_else"}, None),
+        ({"object": "vlm_idle_status", "supported": True, "sleeping": None}, "unknown"),
+        ({"object": "vlm_idle_status", "supported": True, "sleeping": False}, "resident"),
+        ({"object": "vlm_idle_status", "supported": True, "sleeping": True}, "sleeping"),
+    ],
+)
+def test_remote_vlm_probe_degrades_without_a_supported_endpoint(
+    monkeypatch: pytest.MonkeyPatch, payload: Any, expected: str | None
+) -> None:
+    """第三方 VLM 端点没这个能力时降级：要么不写，要么写 unknown，不能猜。"""
+    response = _VlmProbeResponse(200, payload)
+    monkeypatch.setattr(api_server.httpx, "get", lambda url, **kwargs: response)
+    status = api_server._remote_vlm_idle_status(_vlm_config("http://127.0.0.1:8402/v1"), 0.4)
+    assert (status or {}).get("status") == expected
+
+
+def test_remote_vlm_probe_skipped_without_a_server_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    """没配远端 VLM（内联引擎）时不发探测请求。"""
+
+    def fail_get(url: str, **kwargs: Any) -> Any:
+        raise AssertionError("没有远端 VLM 时不该发探测请求")
+
+    monkeypatch.setattr(api_server.httpx, "get", fail_get)
+    assert api_server._remote_vlm_idle_status(_vlm_config(""), 0.4) is None
+
+
 def test_monitor_unload_idle_and_busy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[int] = []
     monkeypatch.setattr(api_server, "unload_idle_models", lambda: calls.append(1) or {"vlm": 0, "local": 0})
