@@ -1,6 +1,6 @@
 # ADR-0045: 独立 VLM 服务的空闲显存归还
 
-- 状态: Proposed（方案已实测可行，等待产品裁决：唤醒延迟预算、跨引擎是否统一走停进程）
+- 状态: Proposed（方案已实测可行；裁决进度：唤醒延迟已定为可接受，仍待 宿主内存代价与 跨引擎统一性）
 - 日期: 2026-11-21
 - 关联: [ADR-0017](./0017-mineru-kit-api-server-command.md)、[ADR-0018](./0018-mineru-kit-vlm-server-command.md)、[ADR-0036](./0036-monitor-shared-snapshot.md)、[config](../config.md)、[cli/mineru-kit-api-server](../cli/mineru-kit-api-server.md)、[cli/mineru-kit-vlm-server](../cli/mineru-kit-vlm-server.md)、[backlog D-34](../backlog.md)
 
@@ -76,6 +76,34 @@ Idle model unload complete: vlm=0 local=5
 
 LMDeploy 与 MLX 没有等价语义（没有 sleep/wake，`--cache-max-entry-count` 只在启动时生效）。
 
+### sleep level 1 与 level 2 的代价（fresh 进程分开测）
+
+文档把 level 2 描成「丢弃权重、唤醒时重载」，实测在 vLLM 0.28 上看不到这个差别，因此不能拿它当「省
+内存的开关」：
+
+| 度量 | 常驻 | sleep level=1 | sleep level=2 |
+|---|---|---|---|
+| EngineCore 显存 | 3946 MiB | 842 MiB | 842 MiB |
+| EngineCore RSS | 2.51 GiB | **5.91 GiB**（+3.4 GiB） | 2.51 GiB（不变） |
+| `wake_up` 耗时 | — | 0.77s | **0.03s** |
+
+显存收益两个 level 相同。level 1 的代价是睡眠期间多占约 **3.4 GiB 宿主内存**（本模型 1.2B）；
+level 2 不额外占，但它的 wake 只花 0.03s——把 2.4 GiB 权重重新装回显存的物理下限就远高于此（PCIe
+4.0 x16 理论上限约 32 GB/s，即至少 0.1s；vLLM 冷启动加载这份权重是秒级），说明这条路径**没做我们
+以为的重载**。日志也只给出 `wake up tags {'weights', 'kv_cache'}` 在 0.02s 完成。**因此不推荐把
+level 2 做成产品开关**：它省下的内存不明来源，唤醒后的权重正确性未验证（本轮用纯文本提示试做对照，
+但该模型在无图提示下本身输出退化，不能当证据）。要用 level 2 必须先拿真实页面解析的产物 diff 验证
+正确性。
+
+## 需要裁决的四件事与当前结论
+
+1. **唤醒延迟预算**：第一份任务多等约 1s。→ **已接受**（2026-11-21，实测 0.77–0.90s）。
+2. **谁发 sleep / 谁发 wake**：由 vlm-server 自己拥有（middleware），见下一节。→ 本 ADR 推荐。
+3. **权重是否常驻宿主内存**：level 1 多占约 3.4 GiB；level 2 不占但唤醒语义存疑。→ 本 ADR 推荐
+   只用 level 1 且不做出开关（见实测表）。
+4. **跨引擎统一性**：vLLM 才有的 sleep 是否值得单独一条路径，还是统一走 supervisor 停/起进程。→
+   **仍待定**；不阻塞 vLLM 这条先行。
+
 ## 建议方案：VLM 服务自己拥有显存，vLLM 用 ASGI middleware 落地
 
 vLLM 的 `serve` 支持 `--middleware <module.Class>`，会把我们的类装进它自己的 app
@@ -134,8 +162,9 @@ vLLM 的 `serve` 支持 `--middleware <module.Class>`，会把我们的类装进
 - 代码面：`mineru/kit/vlm_server/vllm_server.py`（追加两个参数与关闭入口）、
   `mineru/model/vlm/idle_sleep.py`（新 leaf）、`mineru/monitor/`（状态选形）、
   `docs/next/config.md` 与两份 CLI 文档。api-server 执行路径**不改**。
-- 用户体验：空闲后的第一份 standard/advanced 任务多约 **1s**；权重在宿主内存留一份 CPU 副本
-  （level 1，本模型约 2.15 GB）。要 level 2（唤醒时从磁盘重载、更久）就得再开一个产品开关。
+- 用户体验：空闲后的第一份 standard/advanced 任务多约 **1s**（**已接受**，2026-11-21），且不再加
+  逐请求的开关或预计费；写入任务阶段计时以便归因。宿主内存代价按实测：**睡眠期间多约 3.4 GiB**
+  （level 1，1.2B 模型），唤醒后不释放回宿主（实测 RSS 从 2.51 → 5.91 GiB 后不再回落）。
 - 兼容性：第三方 VLM 端点走不到这条路径（我们没有对非 fork 启动的 vLLM 注入参数的义务），行为不变；
   flash/basic 档不受影响；`--data-parallel-size > 1` 时每个 API server 进程各有一份 middleware，
   sleep/wake 幂等但**未实测**。
@@ -144,9 +173,12 @@ vLLM 的 `serve` 支持 `--middleware <module.Class>`，会把我们的类装进
 
 ## 后续动作
 
-- 已落地：`clean_memory` 回收顺序修复 + 顺序回归测试（`tests/unittest/test_runtime_device.py`）。
-  需要重启服务才对线上生效。
-- 裁决后实现本 ADR 的 1–5，验收至少覆盖：sleep 期间来任务、唤醒超时、活动口径不被健康轮询锁住、
+- 已落地：`clean_memory` 回收顺序修复 + 顺序回归测试（`tests/unittest/test_runtime_device.py`，
+  commit `a2683675`）。已重启验证：basic 任务后 api-server 从 640 MiB 降到 **346 MiB**，日志
+  `Idle model unload complete: vlm=0 local=3`。
+- **已裁决（2026-11-21）**：接受唤醒延迟约 1s（实测 0.77–0.90s），不逐任务开开关。
+- 待裁决后再实现本 ADR 的 1–5，验收至少覆盖：sleep 期间来任务、唤醒超时、活动口径不被健康轮询锁住、
   远端不支持 sleep 时安静降级、LMDeploy/MLX 路径不变、部分成功不得 sleep。
+- 本 ADR 不带 level 开关；若将来要 level 2，先补「唤醒后用真实页面解析做产物 diff」的正确性用例。
 - 在那之前，`docs/next/cli/mineru-kit-api-server.md` 那句「独立 vlm-server 的显存不由此回收」继续
   有效，文档里不要给出已实现的暗示。
