@@ -1,7 +1,7 @@
 # ADR-0045: 独立 VLM 服务的空闲显存归还
 
-- 状态: Proposed（方案已实测可行；裁决进度：唤醒延迟已定为可接受，仍待 宿主内存代价与 跨引擎统一性）
-- 日期: 2026-11-21
+- 状态: Accepted（vLLM 部分已落地；LMDeploy／MLX 仍按现状，保留重开条件）
+- 日期: 2026-11-21（裁决与实现同日）
 - 关联: [ADR-0017](./0017-mineru-kit-api-server-command.md)、[ADR-0018](./0018-mineru-kit-vlm-server-command.md)、[ADR-0036](./0036-monitor-shared-snapshot.md)、[config](../config.md)、[cli/mineru-kit-api-server](../cli/mineru-kit-api-server.md)、[cli/mineru-kit-vlm-server](../cli/mineru-kit-vlm-server.md)、[backlog D-34](../backlog.md)
 
 ## 背景
@@ -176,9 +176,21 @@ vLLM 的 `serve` 支持 `--middleware <module.Class>`，会把我们的类装进
 - 已落地：`clean_memory` 回收顺序修复 + 顺序回归测试（`tests/unittest/test_runtime_device.py`，
   commit `a2683675`）。已重启验证：basic 任务后 api-server 从 640 MiB 降到 **346 MiB**，日志
   `Idle model unload complete: vlm=0 local=3`。
-- **已裁决（2026-11-21）**：接受唤醒延迟约 1s（实测 0.77–0.90s），不逐任务开开关。
-- 待裁决后再实现本 ADR 的 1–5，验收至少覆盖：sleep 期间来任务、唤醒超时、活动口径不被健康轮询锁住、
-  远端不支持 sleep 时安静降级、LMDeploy/MLX 路径不变、部分成功不得 sleep。
-- 本 ADR 不带 level 开关；若将来要 level 2，先补「唤醒后用真实页面解析做产物 diff」的正确性用例。
-- 在那之前，`docs/next/cli/mineru-kit-api-server.md` 那句「独立 vlm-server 的显存不由此回收」继续
-  有效，文档里不要给出已实现的暗示。
+- **已裁决（2026-11-21）**：接受唤醒延迟约 1s（实测 0.77–0.90s），不逐任务加开关；level 固定 1，
+  不做 level 2 开关。跨引擎统一性按方案 A：vLLM 先落地，LMDeploy／MLX 维持现状并在 CLI 文档写明。
+- 已落地（本 ADR 的 1–5）：
+  - `mineru/model/vlm/idle_sleep.py`：休眠循环在 vLLM 的 `lifespan.startup.complete` 处装配——拿
+    首个请求当触发条件恰好会让空转的服务永不休眠；活动口径排除健康与状态路径；在飞计数加
+    `mode=wait` 双重保护；唤醒失败返回 503 且不转发；没有 sleep 协议时完全直通；连错三次即停。
+  - `mineru/kit/vlm_server/vllm_server.py`：默认追加 `--enable-sleep-mode` 与自有 `--middleware`；
+    调用方显式给了就不重复追加；`MINERU_VLM_IDLE_SLEEP=0`、macOS CPU 模式、`MINERU_VLLM_DEVICE`
+    三种情形不接管。不开 `VLLM_SERVER_DEV_MODE`，不暴露 dev 管理路由。
+  - 监控面：middleware 自带只读 `GET /v1/idle_status`，api-server 快照透传成 `vlm` 字段
+    （`resident` / `sleeping` / `unknown`），探不到就不写键，不拿默认值冒充。
+  - 文档：`mineru-kit-vlm-server.md` §空闲休眠与显存归还、`mineru-kit-api-server.md` 的空闲卸载段、
+    `config.md` 的 `model.idle_ttl_s`。
+  - 测试：`tests/unittest/test_vlm_idle_sleep.py`（在飞保护、健康轮询不算活动、唤醒失败不转发、
+    不支持时直通、参数不重复追加、TTL 只有一个来源）。
+- 仍待定（不阻塞）：LMDeploy／MLX 的停进程路径。重开条件：这两种引擎成为常见部署，或空闲不回收
+  成为实际运维痛点；先写 ADR 再动 supervisor 控制面。
+- level 2 若要启用，先补「唤醒后用真实页面解析做产物 diff」的正确性用例。

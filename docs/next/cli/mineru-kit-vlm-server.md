@@ -189,3 +189,40 @@ MLX server 默认传入 `--max-num-seqs 8`，最多八条序列参与活跃推�
 显式 `--max-num-seqs` 优先于 `MLX_VLM_MAX_NUM_SEQS` 环境变量，环境变量优先于默认值。
 上游 prefill 批次上限已为八，活跃序列限制也将实际 decode batch 限制为八；仍使用一个 GPU 工作线程。
 这不改变其他推理引擎或通用 HTTP client 的全局默认值。
+
+## 10. 空闲休眠与显存归还（vLLM）
+
+`--engine vllm` 时，本命令默认给 `vllm serve` 追加两个参数：
+
+| 参数 | 作用 |
+|---|---|
+| `--enable-sleep-mode` | 让 vLLM 用可换出的显存分配器，具备 `sleep`/`wake_up` 能力 |
+| `--middleware mineru.model.vlm.idle_sleep.VlmIdleSleepMiddleware` | 由本仓库提供，在本进程内做「空闲休眠 + 请求前唤醒」（[ADR-0045](../decisions/0045-vlm-server-idle-vram.md)） |
+
+行为：
+
+- 队列意义上的空闲由 `model.idle_ttl_s` 决定（与 api-server 的模型卸载同一个来源，默认 300 秒，
+  环境变量 `MINERU_MODEL_IDLE_TTL_S`）；`0` 表示模型常驻，不休眠。
+- 空闲满该时长后执行 `sleep(level=1, mode="wait")`：`wait` 让在飞请求收尾，不会打断它们。
+  实测一份 1.2B 模型从 4472 MiB 降到 842 MiB（1.6 秒），睡眠期间多占约 3.4 GiB 宿主内存。
+- 只有真正会产生推理的请求算「VLM 活动」。`GET /v1/models`、`/v1/health`、`/metrics` 这类健康
+  与状态查询不清零空闲计时——否则监控页每两秒一次的轮询会让引擎永远睡不着。
+- 睡着的 vLLM **不会**被请求自动叫醒（请求只会一直挂着），所以 middleware 在转给引擎之前先
+  `wake_up`。第一份任务因此多约 1 秒（实测 0.77–0.90 秒）。唤醒失败直接返回 503
+  （`code=vlm_wake_failed`），不会把请求转给还在睡觉的引擎。
+- 只读状态端点 `GET /v1/idle_status` 由 middleware 自己回答，供 api-server 的监控页区分
+  「常驻」与「已休眠」；它不算活动，也不唤醒引擎。
+
+不用这些默认值的方式：
+
+| 场景 | 结果 |
+|---|---|
+| `MINERU_VLM_IDLE_SLEEP=0`（或 `false`/`no`/`off`） | 不追加两个参数，模型常驻 |
+| 调用方自己传了 `--enable-sleep-mode` 或 `--middleware` | 以调用方为准，不重复追加、不接管别人的 middleware |
+| macOS CPU 模式、`MINERU_VLLM_DEVICE` 指定的非 CUDA 加速卡 | 不追加：这些平台的显存回收路径未验证 |
+| `--engine lmdeploy` / `mlx` / `llama-cpp` | 不适用：这些引擎没有 sleep/wake 语义，显存仍按进程常驻（ADR-0045 的待决项） |
+
+安全边界：本仓库**不**打开 `VLLM_SERVER_DEV_MODE`。vLLM 的 HTTP `/sleep`、`/wake_up`、
+`/is_sleeping` 只在 dev 模式下存在，并会一并暴露 `/rpc`、`/cache/*` 等管理路由；我们的做法是让
+自己的 middleware 在进程内直接调用引擎客户端的 `sleep`/`wake_up`，不新增任何管理端点。
+因此第三方启动的 vLLM 不会被本仓库接管，除非显式按上表传入参数。

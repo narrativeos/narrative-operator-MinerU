@@ -72,7 +72,7 @@
 | [ADR-0042](0042-per-page-parse-mode.md) | Accepted | 按页决定解析分支，并把 PDF 原始事实写进输出 |
 | [ADR-0043](0043-doclib-no-engine-options.md) | Accepted | Doclib 不暴露引擎执行选项（含 ocr_mode） |
 | [ADR-0044](0044-webui-gradio-alignment-mode.md) | Accepted | WebUI／Gradio 的上游对齐模式（D-15 关闭，含 gradio_app 归因更正） |
-| [ADR-0045](0045-vlm-server-idle-vram.md) | Proposed | 独立 VLM 服务的空闲显存归还（D-34） |
+| [ADR-0045](0045-vlm-server-idle-vram.md) | Accepted | 独立 VLM 服务的空闲显存归还（vLLM 空闲休眠；D-34） |
 | [ADR-0036](0036-process-runtime-device.md) | Accepted | 进程默认设备决策与 ONNX 配置边界（上游 origin；编号与 fork 的 0036-monitor-shared-snapshot 撞号，按原文件保留） |
 
 ## 模板

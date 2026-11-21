@@ -128,7 +128,7 @@ OCR 模式通过每次 `POST /v1/tasks` 请求的 `ocr_mode` 设置，可选 `au
 
 模型默认在首次解析时懒加载。`--preload-models` 会在 Basic、Standard 或 Advanced 服务启动时提前初始化所需模型或 VLM 客户端，并在失败时让能力接口返回明确错误；该参数对 Flash 无操作，但 Flash OCR 首次使用时仍需要小模型资源。Doclib managed parse-server 会自动启用模型预加载。
 
-`--model-idle-ttl <秒>` 控制空闲卸载：队列（无排队且无执行中任务）持续空闲超过该秒数后，服务卸载缓存的 VLM 与本地模型并回收显存，下一个请求自动按需重新加载。**缺省 300 秒**：不传参数时读配置字段 `model.idle_ttl_s`（见[配置体系](../config.md)），该字段又可被 `MINERU_MODEL_IDLE_TTL_S` 覆盖，优先级为 `--model-idle-ttl` > `MINERU_MODEL_IDLE_TTL_S` > `model.idle_ttl_s`（默认 300）；任一入口显式传 `0` 回到模型常驻。卸载只作用于本进程缓存的运行时：独立 `vlm-server` 进程（vLLM / LMDeploy / MLX）的显存不由此回收，`--vlm-engine inline` 时 VLM 权重在 api-server 进程内才会被一并释放。任务运行期间，`running` job 响应携带 `model_status` 字段（`loading` / `ready`）反馈加载状态，见 [API 文档](../api/parse-jobs.md)。
+`--model-idle-ttl <秒>` 控制空闲卸载：队列（无排队且无执行中任务）持续空闲超过该秒数后，服务卸载缓存的 VLM 与本地模型并回收显存，下一个请求自动按需重新加载。**缺省 300 秒**：不传参数时读配置字段 `model.idle_ttl_s`（见[配置体系](../config.md)），该字段又可被 `MINERU_MODEL_IDLE_TTL_S` 覆盖，优先级为 `--model-idle-ttl` > `MINERU_MODEL_IDLE_TTL_S` > `model.idle_ttl_s`（默认 300）；任一入口显式传 `0` 回到模型常驻。卸载只作用于本进程缓存的运行时：独立 `vlm-server` 进程自己那份显存由该进程归还——`--engine vllm` 的 VLM 服务在同一个 TTL 后休眠、下一个请求前唤醒（见 [mineru-kit vlm-server](mineru-kit-vlm-server.md) §空闲休眠与显存归还，ADR-0045）；LMDeploy / MLX 没有 sleep 语义，那部分显存仍按进程常驻；`--vlm-engine inline` 时 VLM 权重在 api-server 进程内，会随本进程一并释放。监控页因此额外显示远端 VLM 的 `resident` / `sleeping`，避免「本页显示已卸载但显存没降」。任务运行期间，`running` job 响应携带 `model_status` 字段（`loading` / `ready`）反馈加载状态，见 [API 文档](../api/parse-jobs.md)。
 
 ### 内置监控页
 
