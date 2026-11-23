@@ -3091,10 +3091,6 @@ def main(
             control_watcher.close()
 
 
-if __name__ == "__main__":
-    main()
-
-
 # ═══════════════════════════════════════════════════════════════════════
 #  TASKS 执行内核（ADR-0041 P1 切片 1a：搬入但未接路由，jobs 仍走原内核）
 #  来源：上游 mineru/parser/api_server.py 的执行层。`_extract_bytes` 与
@@ -3985,3 +3981,7 @@ async def submit_execution(
 
 
 __all__ = ["create_app", "main"]
+
+
+if __name__ == "__main__":
+    main()
