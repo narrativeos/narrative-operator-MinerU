@@ -143,8 +143,20 @@ class TestDoclibContractIsClosed:
     """doclib 不暴露引擎执行选项，这是 ADR-0043 的决定，不是漏接。"""
 
     def test_parse_request_fields_are_pinned(self) -> None:
-        """字段集合钉死。加任何引擎旋钮都要同时改解析身份 `(sha256, tier, page_range)` 与那份 ADR。"""
-        assert set(ParseRequest.model_fields) == {"path", "tier", "page_range", "force", "remote"}
+        """字段集合钉死。加任何引擎旋钮都要同时改解析身份 `(sha256, tier, page_range)` 与那份 ADR。
+
+        `coordinate_page_count`（上游 4.4.0 长页分页）不新增身份维度：它是选页时的坐标
+        声明，经分页计划翻译成具体 `page_range` 后仍按 `(sha256, tier, 翻译后 page_range)`
+        入身份；声明与当前分页不匹配时直接 `stale_cache`，不产生第二份产物。
+        """
+        assert set(ParseRequest.model_fields) == {
+            "path",
+            "tier",
+            "page_range",
+            "coordinate_page_count",
+            "force",
+            "remote",
+        }
 
     def test_doclib_execution_does_not_set_a_mode(self) -> None:
         """doclib 走 MinerUApiParser 时只传 tier，其余按服务端默认（也就是 `auto`）执行。"""

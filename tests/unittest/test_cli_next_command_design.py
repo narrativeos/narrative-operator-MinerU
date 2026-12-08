@@ -2085,6 +2085,7 @@ def test_config_set_uses_key_path_and_value_body(monkeypatch: Any) -> None:
 
 
 def test_server_start_failure_points_to_log_and_does_not_discard_child_stderr(monkeypatch: Any, tmp_path: Path) -> None:
+    monkeypatch.setenv("COLUMNS", "40")
     popen_calls: list[dict[str, Any]] = []
     log_path = tmp_path / "doclib.log"
     stdout_log_path = tmp_path / "doclib.stdout.log"
@@ -2127,9 +2128,9 @@ def test_server_start_failure_points_to_log_and_does_not_discard_child_stderr(mo
     output = result.output.replace("\n", "")
     assert result.exit_code == 1
     assert "See log:" in output
-    assert "doclib.log" in output
-    assert "doclib.stdout.log" in output
-    assert "doclib.stderr.log" in output
+    assert str(log_path) in output
+    assert str(stdout_log_path) in output
+    assert str(stderr_log_path) in output
     assert "child stdout\n" not in log_path.read_text(encoding="utf-8")
     assert "child failed\n" not in log_path.read_text(encoding="utf-8")
     assert "child stdout\n" in stdout_log_path.read_text(encoding="utf-8")

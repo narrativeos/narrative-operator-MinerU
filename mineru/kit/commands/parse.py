@@ -14,7 +14,7 @@ from ...parser import parse as local_parse
 from ...parser.api_client import _V1APIError
 from ...parser.base import ParseResult
 from ...parser.page_range import normalize_page_range_input
-from ...types import OcrMode, Tier, validate_ocr_mode, validate_tier
+from ...types import OCR_MODES, OcrMode, Tier, validate_ocr_mode, validate_tier
 from ...utils.i18n import t
 from ..batch_parse import BatchParseSummary, classify_parse_error, validate_parse_input
 from ..common import (
@@ -57,7 +57,7 @@ def parse_cmd(
         pages = normalize_page_range_input(pages)
         if tier is not None:
             validate_tier(tier)
-        if ocr_mode not in {"auto", "txt", "ocr"}:
+        if ocr_mode not in OCR_MODES:
             raise ValueError(t("Unsupported OCR mode: {mode}", mode=ocr_mode))
         if format not in OUTPUT_FILE_SUFFIXES:
             raise ValueError(t("Unsupported format: {format}", format=format))

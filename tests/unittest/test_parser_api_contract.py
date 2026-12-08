@@ -21,6 +21,8 @@ import pytest
 from click.testing import CliRunner
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
+from pypdf import PdfWriter
+from test_tasks_sdk import bind_transport, parse, task_snapshot, zip_output
 
 import mineru.parser.api_client as api_client
 import mineru.parser.api_server as api_server
@@ -524,6 +526,47 @@ def test_api_client_builds_file_page_range_without_options(tmp_path: Path) -> No
     assert payload["files"][0]["sha256sum"]
 
 
+@pytest.mark.parametrize("asynchronous", [False, True], ids=["sync", "async"])
+@pytest.mark.parametrize("page_range, expected", [("", None), ("   ", None), (" 2 - 4 ", "2-4"), ("all", "all")])
+def test_api_client_payload_omits_only_empty_page_range(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, asynchronous: bool, page_range: str, expected: str | None
+) -> None:
+    """同步和异步解析 PDF 时，提交请求省略空白页范围，并规范化显式范围。"""
+    source = tmp_path / "source.pdf"
+    writer = PdfWriter()
+    for _ in range(4):
+        writer.add_blank_page(width=72, height=72)
+    writer.write(source)
+    snapshot = task_snapshot(file_name=source.name, size=source.stat().st_size)
+    submitted: list[dict[str, Any]] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        """记录任务创建请求，并提供已完成的任务详情和结果包。"""
+        if request.method == "POST" and request.url.path == "/v1/tasks":
+            submitted.append(json.loads(request.content)["files"][0])
+            return httpx.Response(202, json=snapshot)
+        if request.method == "GET" and request.url.path == "/v1/tasks/task-one":
+            return httpx.Response(200, json=snapshot)
+        assert request.method == "GET" and request.url.host == "storage.test"
+        return httpx.Response(200, content=zip_output())
+
+    bind_transport(monkeypatch, respond)
+    parse(MinerUApiParser(api_url="https://api.test"), source, asynchronous, page_range=page_range)
+    (file,) = submitted
+    if expected is None:
+        assert "page_range" not in file
+    else:
+        assert file["page_range"] == expected
+
+
+def test_api_client_uses_env_api_key_when_no_api_key_argument(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MINERU_API_KEY", "env-key")
+
+    parser = MinerUApiParser(api_url="https://mineru.net/api", tier="standard")
+
+    assert parser._headers()["Authorization"] == "Bearer env-key"
+
+
 class _FakeResponse:
     def __init__(self, status_code: int, payload: dict[str, object], text: str = "") -> None:
         self.status_code = status_code
@@ -749,15 +792,6 @@ def test_api_client_constructor_exposes_request_ocr_without_legacy_options() -> 
     assert parameters["ocr_mode"].default is None
     assert "method" not in parameters
     assert "image_analysis" not in parameters
-
-
-def test_api_client_omits_page_range_when_unspecified(tmp_path: Path) -> None:
-    """未指定页范围时提交空串，表示整本。"""
-    pdf = tmp_path / "demo.pdf"
-    pdf.write_bytes(b"%PDF-1.7\n")
-    parser = MinerUApiParser(api_url="http://localhost:8000", tier="standard")
-
-    assert parser._payload(pdf, "")["files"][0]["page_range"] == ""
 
 
 def test_api_client_rejects_missing_middle_json_output() -> None:

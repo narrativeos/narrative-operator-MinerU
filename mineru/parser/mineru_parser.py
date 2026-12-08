@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import time
 from dataclasses import dataclass
@@ -32,6 +33,7 @@ from ..types import (
     validate_tier,
 )
 from .base import DocumentParser, ParseResult
+from .pagination import SINGLE_PAGE_IMAGE_PLAN, prepare_image_for_mineru, prepare_pdf_for_mineru
 from .tier import effort_for_tier
 
 logger = logging.getLogger(__name__)
@@ -51,6 +53,21 @@ class _PreparedInput:
     retained_page_indices: list[int] | None = None
     broken_page_indices: list[int] | None = None
     source_properties: DocumentProperties | None = None
+    derived_pdf_bytes: bytes | None = None
+    pagination_plan_json: str | None = None
+    pagination_plan_sha256: str | None = None
+    single_image_plan_json: str | None = None
+
+    def result(self, middle_json: MiddleJson) -> ParseResult:
+        """单页图片记录实际编码计划，供本地或远程结果按原像素重放。"""
+        if self.single_image_plan_json is not None:
+            middle_json.extensions[SINGLE_PAGE_IMAGE_PLAN] = json.loads(self.single_image_plan_json)
+        return ParseResult(
+            middle_json=middle_json,
+            derived_pdf_bytes=self.derived_pdf_bytes,
+            pagination_plan_json=self.pagination_plan_json,
+            pagination_plan_sha256=self.pagination_plan_sha256,
+        )
 
 
 class MinerUParser(DocumentParser):
@@ -116,7 +133,7 @@ class MinerUParser(DocumentParser):
                 prepared.retained_page_indices,
                 prepared.broken_page_indices,
             )
-        return ParseResult(middle_json=middle_json)
+        return prepared.result(middle_json)
 
     async def parse_async(
         self,
@@ -146,7 +163,7 @@ class MinerUParser(DocumentParser):
                 prepared.retained_page_indices,
                 prepared.broken_page_indices,
             )
-        return ParseResult(middle_json=middle_json)
+        return prepared.result(middle_json)
 
     def _run_analysis(
         self, prepared: _PreparedInput, *, progress_callback: PageProgressCallback | None = None
@@ -204,9 +221,8 @@ class MinerUParser(DocumentParser):
             raise InvalidRequestError("file_permission_denied", str(exc), "input") from exc
         source_suffix = suffix
 
+        pagination = None
         if suffix in IMAGE_EXTENSIONS:
-            from docvortex.document.pdf import PDFDocument
-
             conversion_started_at = time.perf_counter()
             input_size = len(file_bytes)
             logger.debug(
@@ -215,7 +231,8 @@ class MinerUParser(DocumentParser):
                 suffix,
                 input_size,
             )
-            file_bytes = PDFDocument.from_image(file_bytes).bytes
+            pagination = prepare_image_for_mineru(file_bytes)
+            file_bytes = pagination.pdf_bytes
             logger.debug(
                 "Image input conversion completed filename=%s suffix=%s input_bytes=%d pdf_bytes=%d elapsed_ms=%d",
                 path.name,
@@ -250,11 +267,30 @@ class MinerUParser(DocumentParser):
             if source_suffix in IMAGE_EXTENSIONS
             else read_source_properties(file_bytes, cast(FileSuffix, suffix), resolved_source_context)
         )
+        original_bytes = file_bytes
         file_bytes, retained_page_indices, broken_page_indices = self._maybe_adjust_pdf_bytes(
             file_bytes,
             suffix,
             page_range,
         )
+        if source_suffix == "pdf":
+            pagination = prepare_pdf_for_mineru(
+                file_bytes,
+                original_pdf=original_bytes,
+                source_indices=retained_page_indices,
+                broken_indices=broken_page_indices,
+            )
+            if pagination.paginated:
+                file_bytes = pagination.pdf_bytes
+                if retained_page_indices is not None:
+                    retained_page_indices = list(range(pagination.output_page_count))
+                    if broken_page_indices:
+                        broken_page_indices = [
+                            item["output_page_index"]
+                            for item in json.loads(pagination.plan_json)["page_mappings"]
+                            if item["strategy"] == "broken"
+                        ]
+        frozen = pagination if pagination and pagination.paginated else None
         return _PreparedInput(
             file_name=file_name,
             file_bytes=file_bytes,
@@ -263,6 +299,12 @@ class MinerUParser(DocumentParser):
             retained_page_indices=retained_page_indices,
             broken_page_indices=broken_page_indices,
             source_properties=source_properties,
+            derived_pdf_bytes=frozen.pdf_bytes if frozen else None,
+            pagination_plan_json=frozen.plan_json if frozen else None,
+            pagination_plan_sha256=frozen.plan_sha256 if frozen else None,
+            single_image_plan_json=(
+                pagination.plan_json if pagination and pagination.source_kind == "image" and not pagination.paginated else None
+            ),
         )
 
     def _maybe_adjust_pdf_bytes(
@@ -300,7 +342,7 @@ class MinerUParser(DocumentParser):
 
         rewrite_result = safe_rewrite_pdf_bytes_with_pdfium_result(file_bytes, page_indices=page_indices)
         if rewrite_result.used_original:
-            return rewrite_result.pdf_bytes or file_bytes, None, rewrite_result.broken_page_indices
+            raise InvalidRequestError("file_corrupted", "Unable to extract the requested PDF pages", "page_range")
         return (
             rewrite_result.pdf_bytes or file_bytes,
             rewrite_result.retained_page_indices,

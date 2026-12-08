@@ -38,12 +38,10 @@ classifiers = [
     "Programming Language :: Python :: 3.14",
 ]
 dependencies = [
-    # DocVortex 已汇流到 fork 的 main：main = 上游 main（v0.6.21）的 merge 保留 block_id 补丁（不是 force-push）。
+    # DocVortex 已汇流到 fork 的 main：main = 上游 main（v0.8.2，tag mineru-4.4.0 对应窗）的 merge 保留 block_id 与 1024 MiB 元数据上限补丁（不是 force-push）。
     # 补丁不再靠 cherry-pick 分支维护：下次同步上游只需在 main 上 git merge upstream/main，然后抬这里的 pin。
     # 流程见 docs/next/decisions/0039-upstream-sync-deferrals.md D6。
-    # 本轮上游把下限抬到 docvortex>=0.6.24（image suppression callbacks 修复在 0.6.24 开发窗）：
-    # fork pin 仍停在 0.6.21 汇流，按 D6 需先在 DocVortex main 汇流上游再抬 pin，遗留待人工。
-    "docvortex @ git+https://github.com/narrativeos/DocVortex.git@cb384b55f5bc28283ac3b9e9cd101ba74ee91870",
+    "docvortex @ git+https://github.com/narrativeos/DocVortex.git@d60995d056fccf70578d062c50b71c0ac09e9db8",
     "gradio>=6.21,<7",
     "mineru[torch] ; sys_platform == 'darwin' and platform_machine == 'arm64'",
     "mineru-vl-utils>=2.0.9,<3",
@@ -77,10 +75,10 @@ dependencies = [
     "typer>=0.9.0",
     "rich>=13.0.0",
     "jieba>=0.42.1",
-    "onnx>=1.19,<2",
-    "onnxruntime-directml>=1.23,<2 ; sys_platform == 'win32' and (platform_machine == 'AMD64' or platform_machine == 'amd64' or platform_machine == 'x86_64')",
+    "onnx>=1.20.1,<2",
+    "onnxruntime-directml>=1.24.4,<2 ; sys_platform == 'win32' and (platform_machine == 'AMD64' or platform_machine == 'amd64' or platform_machine == 'x86_64')",
     "onnxruntime>=1.24.4,<2 ; sys_platform != 'win32' or (platform_machine != 'AMD64' and platform_machine != 'amd64' and platform_machine != 'x86_64')",
-    "onnxruntime-ep-webgpu>=0.4.0,<1 ; sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "onnxruntime-ep-webgpu>=0.4.0,<1 ; sys_platform == 'linux' and (platform_machine == 'x86_64' or platform_machine == 'aarch64')",
     "ftfy>=6.3.1,<7",
     "shapely>=2.0.7,<3",
     "pyclipper>=1.3.0,<2",
@@ -111,7 +109,7 @@ torch = [
 ]
 full = [
     "mineru[torch]",
-    "vllm>=0.19.1,<0.31.0 ; sys_platform == 'linux'",
+    "vllm>=0.29.0,<0.31.0 ; sys_platform == 'linux'",
     "lmdeploy>=0.17.0,<0.19 ; sys_platform == 'win32'",
     "qwen-vl-utils>=0.0.14,<1 ; sys_platform == 'win32'",
     # Apple Silicon 的独立 VLM 服务引擎（ADR-0038）；与 vllm/lmdeploy 同样按平台标记。

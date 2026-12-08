@@ -14,7 +14,9 @@ from ...parser.execution_limits import DEFAULT_TASK_TIMEOUT_SECONDS
 from ...utils.i18n import t
 from ...utils.logger import configure_global_log_level
 from ...utils.stdio import configure_standard_streams
+from ...utils.update_check import cli_update_check
 from ..errors import exit_with_message
+from ._base import RuntimeCommand
 
 
 def _require_gradio_dependencies() -> None:
@@ -77,7 +79,7 @@ def launch_webui(
     enable_example: bool = True,
     enable_api: bool = True,
     tier: ServerStartupTier = "auto",
-    api_server_concurrency: int = 1,
+    api_server_concurrency: int | None = None,
     api_server_disable_image_analysis: bool = False,
     api_server_preload_models: bool = False,
 ) -> None:
@@ -92,7 +94,6 @@ def launch_webui(
         _validate_server_port(server_port)
     if max_pages is not None:
         _validate_positive_option(max_pages, name="max_pages")
-    _validate_positive_option(api_server_concurrency, name="api_server_concurrency")
     normalized_tier = _validate_server_tier(tier)
 
     from ..gradio.app import launch_gradio
@@ -132,8 +133,10 @@ def webui_cmd(
     enable_example: bool = typer.Option(True, "--enable-example/--no-enable-example", help=t("Show local examples")),
     enable_api: bool = typer.Option(True, "--enable-api/--no-enable-api", help=t("Expose the Gradio event API")),
     tier: str = typer.Option("auto", "--tier", help=t("Managed API server capability tier")),
-    api_server_concurrency: int = typer.Option(
-        1, "--api-server-concurrency", "--concurrency", help=t("Managed server job concurrency")
+    api_server_concurrency: int | None = typer.Option(
+        None, "--api-server-concurrency", "--concurrency", min=1,
+        help=t("WebUI conversion limit (MINERU_WEBUI_CONCURRENCY). Managed worker shares the limit (default: 1); "
+               "with --api-url the default is no local limit."),
     ),
     api_server_disable_image_analysis: bool = typer.Option(
         False,
@@ -172,8 +175,9 @@ def main() -> None:
     configure_standard_streams()
     configure_global_log_level()
     app = typer.Typer(add_completion=False)
-    app.command(help=t("Start the Gradio document parsing web UI backed by the MinerU V1 API."))(webui_cmd)
-    app()
+    app.command(cls=RuntimeCommand, help=t("Start the Gradio document parsing web UI backed by the MinerU V1 API."))(webui_cmd)
+    with cli_update_check():
+        app()
 
 
 __all__ = ["launch_webui", "webui_cmd", "main"]

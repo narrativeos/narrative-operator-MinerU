@@ -18,11 +18,14 @@ uv pip install -U "mineru[torch]>=4.0,<5"
 uv pip install -U "mineru[full]>=4.0,<5"
 ```
 
+!!! note "Windows 平台提示"
+    基础包在 Windows 上已支持调用 NVIDIA、AMD、Intel 等多家主流 GPU 进行推理加速。若安装 `mineru[torch]` 或 `mineru[full]` 并在 Windows 上启用 **NVIDIA CUDA 加速与高吞吐部署**，需额外安装 **CUDA** 与**支持 CUDA 的 GPU 版 PyTorch**，详见 [Windows CUDA 加速](../faq/index.md#windows-cuda-acceleration)；计划通过 WSL2 使用 vLLM 获取最佳吞吐量时，请先阅读 [Windows 上使用 WSL2 部署说明](../faq/index.md#windows-wsl2)（WSL2 中必须安装 `full` 包）。
+
 `all` 是 `full` 的组合别名。`core`、`pipeline`、`vlm`、`vllm`、`lmdeploy`、`gradio` 不再是 MinerU 4.0 的 extras。档位名称也不是 extra。
 
 ## 可选引擎约束
 
-当前声明 `torch>=2.7.0,<3`、`transformers>=5.10.1,<6`、Linux `vllm>=0.19.1,<0.31.0`、Windows `lmdeploy>=0.17.0,<0.19`。Python 支持范围还应与这些依赖实际提供的 wheel 取交集。升级已有厂商环境前，先确认它是否属于[旧平台适配](../usage/compatibility.md)。
+当前声明 `torch>=2.7.0,<3`、`transformers>=5.10.1,<6`、Linux `vllm>=0.29.0,<0.31.0`、Windows `lmdeploy>=0.17.0,<0.19`。Python 支持范围还应与这些依赖实际提供的 wheel 取交集。升级已有厂商环境前，先确认它是否属于[旧平台适配](../usage/compatibility.md)。
 
 Apple Silicon 的默认 VLM 是 llama.cpp。
 
