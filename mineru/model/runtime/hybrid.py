@@ -7,6 +7,7 @@ import os
 import threading
 from collections.abc import Callable
 from functools import cached_property
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from loguru import logger
@@ -323,13 +324,25 @@ def _create_atom_model(model_name: str, **kwargs: Any) -> Any:
     elif model_name == AtomicModelName.OCR:
         if small_backend == "onnx":
             from ..ocr.pp_ocr_v6_onnx import PPOCRv6ONNX
+            from ..ocr.tier import uses_medium_ocr_rec
+            from ..runtime.device_state import resolve_model_device
 
             lang = normalize_ocr_model_lang(kwargs.get("lang"))
             detector = MINERU_4_MODELS_ONNX.seal_det if lang == "seal" else MINERU_4_MODELS_ONNX.ocr_det
+            det_model_path = str(detector.ensure())
+            # 离散 GPU 路由用服务器档识别；与推理同一设备决策，CPU 保持 small。
+            device_state = resolve_model_device(small_backend, kwargs.get("device"))
+            if uses_medium_ocr_rec(device_state):
+                from ..registry import PP_OCR_V6_MEDIUM_REC_ONNX
+
+                rec_path = str(PP_OCR_V6_MEDIUM_REC_ONNX.rec.ensure())
+                logger.debug("OCR rec tier=medium on discrete GPU: {}", Path(rec_path).name)
+            else:
+                rec_path = str(MINERU_4_MODELS_ONNX.ocr_rec.ensure())
 
             atom_model = PPOCRv6ONNX(
-                det_model_path=str(detector.ensure()),
-                rec_model_path=str(MINERU_4_MODELS_ONNX.ocr_rec.ensure()),
+                det_model_path=det_model_path,
+                rec_model_path=rec_path,
                 dict_path=str(PPOCRV6_DICT_PATH),
                 lang=lang,
                 device=kwargs.get("device"),

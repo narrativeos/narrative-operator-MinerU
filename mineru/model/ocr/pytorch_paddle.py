@@ -10,8 +10,9 @@ import yaml
 from PIL import Image, ImageDraw
 from loguru import logger
 
-from ..registry import MINERU_4_MODELS_TORCH
+from ..registry import MINERU_4_MODELS_TORCH, PP_OCR_V6_MEDIUM_REC_TORCH
 from ..runtime.device_state import resolve_model_device
+from .tier import uses_medium_ocr_rec
 from .._internal.pytorchocr.infer import pytorchocr_utility as utility
 from .._internal.pytorchocr.infer.predict_system import TextSystem
 from .geometry import merge_det_boxes, sorted_boxes, update_det_boxes
@@ -23,7 +24,8 @@ import argparse
 from typing import Any
 
 
-def get_model_params(lang, config):
+def get_model_params(lang: str, config: dict[str, Any]) -> tuple[str, str, str]:
+    """从 pytorchocr 模型配置中取当前语言的 det/rec/dict 文件名。"""
     if lang in config['lang']:
         params = config['lang'][lang]
         det = params.get('det')
@@ -53,7 +55,9 @@ class PytorchPaddleOCR(TextSystem):
         self.is_seal = requested_lang in ['seal', 'seal_lite']
         self.enable_merge_det_boxes = kwargs.get("enable_merge_det_boxes", True)
 
-        device = resolve_model_device("torch", kwargs.get("device")).model_device
+        device_state = resolve_model_device("torch", kwargs.get("device"))
+        device = device_state.model_device
+        self.ocr_rec_tier = "medium" if uses_medium_ocr_rec(device_state) else "small"
         models_config_path = PYTORCHOCR_RESOURCE_DIR / "models_config.yml"
         with open(models_config_path, encoding='utf-8') as file:
             config = yaml.safe_load(file)
@@ -64,7 +68,12 @@ class PytorchPaddleOCR(TextSystem):
             )
             det, rec, _dict_file = get_model_params(self.lang, config)
         det_model_path = str(MINERU_4_MODELS_TORCH.pytorch_paddle.path(det).ensure())
-        rec_model_path = str(MINERU_4_MODELS_TORCH.pytorch_paddle.path(rec).ensure())
+        if self.ocr_rec_tier == "medium":
+            # 显存充裕的 CUDA 设备用服务器档识别；mac 的 MPS 与 CPU 保持 small。
+            rec_model_path = str(PP_OCR_V6_MEDIUM_REC_TORCH.rec.ensure())
+            logger.debug("OCR rec tier=medium on CUDA: {}", Path(rec_model_path).name)
+        else:
+            rec_model_path = str(MINERU_4_MODELS_TORCH.pytorch_paddle.path(rec).ensure())
         kwargs['det_model_path'] = det_model_path
         kwargs['rec_model_path'] = rec_model_path
         kwargs['rec_char_dict_path'] = str(PPOCRV6_DICT_PATH)
@@ -96,7 +105,7 @@ class PytorchPaddleOCR(TextSystem):
             self._seal_debug_counter = 0
             self._seal_debug_dir = self._resolve_seal_debug_dir()
 
-    def _resolve_seal_debug_dir(self):
+    def _resolve_seal_debug_dir(self) -> str | None:
         if not self.is_seal:
             return None
 
@@ -117,7 +126,13 @@ class PytorchPaddleOCR(TextSystem):
         with Image.fromarray(pixels) as canvas:
             canvas.save(path)
 
-    def _dump_seal_debug_artifacts(self, input_image, dt_boxes, img_crop_list, rec_res=None):
+    def _dump_seal_debug_artifacts(
+        self,
+        input_image: np.ndarray,
+        dt_boxes: Any,
+        img_crop_list: list[Any],
+        rec_res: Any | None = None,
+    ) -> None:
 
         if not self._seal_debug_dir:
             return

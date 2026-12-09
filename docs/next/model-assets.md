@@ -57,6 +57,10 @@ server 的 `--offline` 同样约束 ONNX 校准模型读取，缺少本地模型
 
 - Layout：PP-DocLayoutV2。ONNX 版读取官方 `inference.yml`，按调用方 batch 合并固定尺寸输入，并用逐页框数量拆分结果，保持页序。
 - OCR：PP-OCRv6 Tiny Det + Small Rec。OCR TXT 字符表位于 `mineru/model/ocr/data/ppocrv6_dict.txt`，Torch/ONNX 共用。
+  识别档位按设备自动选择：CUDA（Torch）或离散 GPU（ONNX DML/WebGPU）用 medium
+  （官方导出 `PaddlePaddle/PP-OCRv6_medium_rec_safetensors` / `_onnx`，权重约 76 MB，首次使用时
+  惰性下载到独立目录，不进上述两仓的必需路径）；mac 的 MPS、CPU 与集成显卡维持 small——官方
+  延迟对比显示 Apple Silicon 上 medium 明显更慢。见 `mineru/model/ocr/tier.py`。
 - Seal：PP-OCRv4 mobile detector，使用多边形后处理、弯曲文字裁剪和共享 Small Rec。没有普通 OCR 替代 seal 的隐式降级。
 - MFR：PP-FormulaNet plus-M，共用预处理、tokenizer 和公式修复；ONNX 自回归循环包含在图中；CPU 按原图面积排序，以最多 8 张一次合批推理，并恢复原顺序。
 - Table：SlanetPlus、Unet 和 PP-LCNet 表格分类文件在两仓库中逐字节一致。

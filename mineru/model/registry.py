@@ -63,6 +63,28 @@ MINERU_4_MODELS_ONNX = ModelRepo(
     },
 )
 
+# PP-OCRv6 medium 识别：官方导出的服务器档权重，仅在设备决策选中 medium 时按需下载。
+# 与 MinerU 自有仓库同层独立，不改动现有 torch/onnx 仓库的必需路径清单。
+PP_OCR_V6_MEDIUM_REC_TORCH = ModelRepo(
+    name="PP-OCRv6_medium_rec_safetensors",
+    download_mode="required_paths",
+    repos={
+        "huggingface": "PaddlePaddle/PP-OCRv6_medium_rec_safetensors",
+        "modelscope": "PaddlePaddle/PP-OCRv6_medium_rec_safetensors",
+    },
+    paths={"rec": "model.safetensors", "rec_config": "inference.yml"},
+)
+
+PP_OCR_V6_MEDIUM_REC_ONNX = ModelRepo(
+    name="PP-OCRv6_medium_rec_onnx",
+    download_mode="required_paths",
+    repos={
+        "huggingface": "PaddlePaddle/PP-OCRv6_medium_rec_onnx",
+        "modelscope": "PaddlePaddle/PP-OCRv6_medium_rec_onnx",
+    },
+    paths={"rec": "inference.onnx", "rec_config": "inference.yml"},
+)
+
 # llama.cpp 使用 GGUF 主模型与多模态投影文件。
 MINERU_2_5_PRO_2605_1_2B_GGUF = ModelRepo(
     name="MinerU2.5-Pro-2605-1.2B-GGUF",
@@ -81,6 +103,8 @@ MODEL_REPOS: tuple[ModelRepo, ...] = (
     MINERU_4_MODELS_ONNX,
     MINERU_2_5_PRO_2605_1_2B,
     MINERU_2_5_PRO_2605_1_2B_GGUF,
+    PP_OCR_V6_MEDIUM_REC_TORCH,
+    PP_OCR_V6_MEDIUM_REC_ONNX,
 )
 
 MODEL_REPOS_BY_NAME: dict[str, ModelRepo] = {repo.name: repo for repo in MODEL_REPOS}
@@ -169,6 +193,8 @@ __all__ = [
     "ModelRepo",
     "MINERU_4_MODELS_TORCH",
     "MINERU_4_MODELS_ONNX",
+    "PP_OCR_V6_MEDIUM_REC_ONNX",
+    "PP_OCR_V6_MEDIUM_REC_TORCH",
     "small_model_repo",
     "vlm_model_repo",
     "get_model_repo",
