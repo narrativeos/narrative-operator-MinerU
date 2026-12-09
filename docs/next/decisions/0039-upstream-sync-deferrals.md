@@ -108,10 +108,16 @@ fork 的 `_parse_result_from_job` 随上游删除，远端解析客户端改为 
    以及 `render/_internal/epub/renderer.py` 里对指纹输入的 `block_id` 剔除（漏掉会让每个 epub
    的 `urn:uuid` 随 schema 字段变化而变）。
 3. 跑 DocVortex 自己的套件（基线：7801 passed / 14 skipped）。
-4. 抬 `pyproject.toml` 的 git pin 到新提交，再跑 MinerU 套件。
+4. 抬 `pyproject.toml` 的依赖到新提交，再跑 MinerU 套件。
 
 因此 git pin 是长期状态，不再计划改回 `docvortex>=0.6.15,<0.7`；MinerU 侧仍只消费公开接口，
 除 `block_id` 外不依赖 fork 私有行为。
+
+**后续演进（2026-12-09）**：部署痛点从「维护 pin」变成「每台部署机器都要 Rust 工具链现场编译 git 依赖」。
+解法是不改仓库形态：fork 版本 bump 为 `0.8.2+narrative`（PEP 440 本地版本），在 DocVortex 仓
+发 GitHub Release 附自产 wheel；macOS arm64 与 Linux x86_64 两个已覆盖平台在 `pyproject.toml` 里
+直接引 wheel URL，其余平台回退 git 源码。同步上游后第 4 步变为：先构建并发 wheel，再抬
+两条 URL 里的版本号（未覆盖平台仍需同步抬 git 回退行的 commit）。
 
 ## 后果
 
