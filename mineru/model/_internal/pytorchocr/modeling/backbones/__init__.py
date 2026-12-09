@@ -38,6 +38,7 @@ def build_backbone(config, model_type):
         from .rec_svtrnet import SVTRNet
         from .rec_mv1_enhance import MobileNetV1Enhance
         from .rec_pphgnetv2 import PPHGNetV2_B4, PPHGNetV2_B4_Formula, PPHGNetV2_B6_Formula
+        from .rec_vary_vit import Vary_VIT_B_Formula
         support_dict = {
             "MobileNetV1Enhance": MobileNetV1Enhance,
             "MobileNetV3": MobileNetV3,
@@ -48,6 +49,7 @@ def build_backbone(config, model_type):
             "PPHGNetV2_B4": PPHGNetV2_B4,
             "PPHGNetV2_B6_Formula": PPHGNetV2_B6_Formula,
             "PPHGNetV2_B4_Formula": PPHGNetV2_B4_Formula,
+            "Vary_VIT_B_Formula": Vary_VIT_B_Formula,
         }
     else:
         raise NotImplementedError

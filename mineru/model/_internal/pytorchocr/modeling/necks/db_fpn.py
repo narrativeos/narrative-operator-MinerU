@@ -416,29 +416,37 @@ class RepLKFPN(nn.Module):
 
 
 class LKPAN(nn.Module):
+    """带 intra-class 块的 PAN neck；只用于 PP-OCRv6 medium 检测。
+
+    外层列表名对齐官方导出（PaddlePaddle/PP-OCRv6_medium_det_safetensors）；内部复用
+    IntraCLBlock，其属性名经加载期的 LKPAN 专用转换表归一（BaseOCRV20）。
+    官方导出的 lateral 卷积带 bias；lite 的 DSConv 保持无 bias。
+    """
+
     def __init__(self, in_channels, out_channels, mode="large", **kwargs):
         super(LKPAN, self).__init__()
         self.out_channels = out_channels
 
-        self.ins_conv = nn.ModuleList()
-        self.inp_conv = nn.ModuleList()
+        self.input_channel_adjustment_convolution = nn.ModuleList()
+        self.input_feature_projection_convolution = nn.ModuleList()
         # pan head
-        self.pan_head_conv = nn.ModuleList()
-        self.pan_lat_conv = nn.ModuleList()
+        self.path_aggregation_head_convolution = nn.ModuleList()
+        self.path_aggregation_lateral_convolution = nn.ModuleList()
 
         if mode.lower() == "lite":
             p_layer = DSConv
+            official_bias = False
         elif mode.lower() == "large":
             p_layer = nn.Conv2d
+            # 官方导出在 projection 与 lateral 两类 9x9 卷积上都带 bias。
+            official_bias = True
         else:
             raise ValueError(
-                "mode can only be one of ['lite', 'large'], but received {}".format(
-                    mode
-                )
+                "mode can only be one of ['lite', 'large'], but received {}".format(mode)
             )
 
         for i in range(len(in_channels)):
-            self.ins_conv.append(
+            self.input_channel_adjustment_convolution.append(
                 nn.Conv2d(
                     in_channels=in_channels[i],
                     out_channels=self.out_channels,
@@ -447,18 +455,18 @@ class LKPAN(nn.Module):
                 )
             )
 
-            self.inp_conv.append(
+            self.input_feature_projection_convolution.append(
                 p_layer(
                     in_channels=self.out_channels,
                     out_channels=self.out_channels // 4,
                     kernel_size=9,
                     padding=4,
-                    bias=False,
+                    bias=official_bias,
                 )
             )
 
             if i > 0:
-                self.pan_head_conv.append(
+                self.path_aggregation_head_convolution.append(
                     nn.Conv2d(
                         in_channels=self.out_channels // 4,
                         out_channels=self.out_channels // 4,
@@ -468,54 +476,51 @@ class LKPAN(nn.Module):
                         bias=False,
                     )
                 )
-            self.pan_lat_conv.append(
+            self.path_aggregation_lateral_convolution.append(
                 p_layer(
                     in_channels=self.out_channels // 4,
                     out_channels=self.out_channels // 4,
                     kernel_size=9,
                     padding=4,
-                    bias=False,
+                    bias=official_bias,
                 )
             )
-            self.intracl = False
-            if "intracl" in kwargs.keys() and kwargs["intracl"] is True:
-                self.intracl = kwargs["intracl"]
-                self.incl1 = IntraCLBlock(self.out_channels // 4, reduce_factor=2)
-                self.incl2 = IntraCLBlock(self.out_channels // 4, reduce_factor=2)
-                self.incl3 = IntraCLBlock(self.out_channels // 4, reduce_factor=2)
-                self.incl4 = IntraCLBlock(self.out_channels // 4, reduce_factor=2)
+        self.intraclass_blocks = nn.ModuleList()
+        if "intracl" in kwargs.keys() and kwargs["intracl"] is True:
+            for _ in range(4):
+                self.intraclass_blocks.append(IntraCLBlock(self.out_channels // 4, reduce_factor=2))
 
     def forward(self, x):
         c2, c3, c4, c5 = x
 
-        in5 = self.ins_conv[3](c5)
-        in4 = self.ins_conv[2](c4)
-        in3 = self.ins_conv[1](c3)
-        in2 = self.ins_conv[0](c2)
+        in5 = self.input_channel_adjustment_convolution[3](c5)
+        in4 = self.input_channel_adjustment_convolution[2](c4)
+        in3 = self.input_channel_adjustment_convolution[1](c3)
+        in2 = self.input_channel_adjustment_convolution[0](c2)
 
         out4 = in4 + F.interpolate(in5, scale_factor=2, mode="nearest")  # 1/16
         out3 = in3 + F.interpolate(out4, scale_factor=2, mode="nearest")  # 1/8
         out2 = in2 + F.interpolate(out3, scale_factor=2, mode="nearest")  # 1/4
 
-        f5 = self.inp_conv[3](in5)
-        f4 = self.inp_conv[2](out4)
-        f3 = self.inp_conv[1](out3)
-        f2 = self.inp_conv[0](out2)
+        f5 = self.input_feature_projection_convolution[3](in5)
+        f4 = self.input_feature_projection_convolution[2](out4)
+        f3 = self.input_feature_projection_convolution[1](out3)
+        f2 = self.input_feature_projection_convolution[0](out2)
 
-        pan3 = f3 + self.pan_head_conv[0](f2)
-        pan4 = f4 + self.pan_head_conv[1](pan3)
-        pan5 = f5 + self.pan_head_conv[2](pan4)
+        pan3 = f3 + self.path_aggregation_head_convolution[0](f2)
+        pan4 = f4 + self.path_aggregation_head_convolution[1](pan3)
+        pan5 = f5 + self.path_aggregation_head_convolution[2](pan4)
 
-        p2 = self.pan_lat_conv[0](f2)
-        p3 = self.pan_lat_conv[1](pan3)
-        p4 = self.pan_lat_conv[2](pan4)
-        p5 = self.pan_lat_conv[3](pan5)
+        p2 = self.path_aggregation_lateral_convolution[0](f2)
+        p3 = self.path_aggregation_lateral_convolution[1](pan3)
+        p4 = self.path_aggregation_lateral_convolution[2](pan4)
+        p5 = self.path_aggregation_lateral_convolution[3](pan5)
 
-        if self.intracl is True:
-            p5 = self.incl4(p5)
-            p4 = self.incl3(p4)
-            p3 = self.incl2(p3)
-            p2 = self.incl1(p2)
+        if len(self.intraclass_blocks) == 4:
+            p2 = self.intraclass_blocks[0](p2)
+            p3 = self.intraclass_blocks[1](p3)
+            p4 = self.intraclass_blocks[2](p4)
+            p5 = self.intraclass_blocks[3](p5)
 
         p5 = F.interpolate(p5, scale_factor=8, mode="nearest")
         p4 = F.interpolate(p4, scale_factor=4, mode="nearest")

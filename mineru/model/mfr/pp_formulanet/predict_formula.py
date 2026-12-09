@@ -34,14 +34,19 @@ class FormulaRecognizer(BaseOCRV20):
         model_name="PP-FormulaNet_plus-M",
     ):
         """按明确的模型变体加载权重和配置，默认保持 plus-M 兼容。"""
-        variants = {"PP-FormulaNet_plus-M", "PP-FormulaNet_plus-S"}
+        variants = {"PP-FormulaNet_plus-M", "PP-FormulaNet_plus-S", "PP-FormulaNet_plus-L"}
         if model_name not in variants:
             raise ValueError(f"Unsupported formula model: {model_name}")
         self.model_name = model_name
-        self.weights_path = os.path.join(
-            weight_dir,
-            f"{model_name}.pth",
-        )
+        if model_name == "PP-FormulaNet_plus-L":
+            # 官方 safetensors 导出目录固定命名 model.safetensors / inference.yml，
+            # 不像仓内 M/S 仓库的 {model_name}.pth 命名。
+            self.weights_path = os.path.join(weight_dir, "model.safetensors")
+        else:
+            self.weights_path = os.path.join(
+                weight_dir,
+                f"{model_name}.pth",
+            )
         self.yaml_path = str(
             Path(__file__).resolve().parents[2]
             / "_internal"
@@ -52,17 +57,23 @@ class FormulaRecognizer(BaseOCRV20):
         )
         self.infer_yaml_path = os.path.join(
             weight_dir,
-            f"{model_name}_inference.yml",
+            "inference.yml" if model_name == "PP-FormulaNet_plus-L" else f"{model_name}_inference.yml",
         )
 
         # 同一配置文件按模型名选择完整架构，避免 S/M 参数混用。
         with open(self.yaml_path, encoding="utf-8") as config_file:
             network_config = yaml.safe_load(config_file)[model_name]["Architecture"]
         # 新版 ZIP 权重使用 mmap；旧版 pickle 权重仍支持普通读取。
-        weights = torch.load(
-            self.weights_path, map_location="cpu", weights_only=True,
-            mmap=zipfile.is_zipfile(self.weights_path),
-        )
+        if model_name == "PP-FormulaNet_plus-L":
+            from safetensors.torch import load_file
+
+            weights = load_file(self.weights_path)
+            weights = {self._rename_formulanet_l_key(key): value for key, value in weights.items()}
+        else:
+            weights = torch.load(
+                self.weights_path, map_location="cpu", weights_only=True,
+                mmap=zipfile.is_zipfile(self.weights_path),
+            )
         # 只创建结构，避免父类临时解码器及随机初始化占用实际内存。
         with torch.device("meta"):
             super(FormulaRecognizer, self).__init__(network_config)
@@ -74,10 +85,10 @@ class FormulaRecognizer(BaseOCRV20):
         )
         self.net.to(device=self.device, dtype=self.ocr_inference_dtype)
         self.net.eval()
-        if model_name == "PP-FormulaNet_plus-M" and self.device.type == "cpu":
+        if model_name in {"PP-FormulaNet_plus-M", "PP-FormulaNet_plus-L"} and self.device.type == "cpu":
             # CPU 仅使用增量缓存，attention 仍保持原有 eager 算子。
             self.net.head.use_growing_cache = True
-        if model_name == "PP-FormulaNet_plus-M" and self.device.type in {"mps", "cuda", "xpu"}:
+        if model_name in {"PP-FormulaNet_plus-M", "PP-FormulaNet_plus-L"} and self.device.type in {"mps", "cuda", "xpu"}:
             # 仅为经过适配的公式解码器启用快速 attention；CPU 和其他模型保持原路径。
             self.net.head.set_fast_attention()
         logger.debug(
@@ -91,7 +102,10 @@ class FormulaRecognizer(BaseOCRV20):
             data = yaml.load(yaml_file, Loader=yaml.FullLoader)
 
         self.pre_tfs = {
-            "UniMERNetImgDecode": UniMERNetImgDecode(input_size=(384, 384)),
+            # L 的官方预处理是 768 输入（见其 inference.yml PreProcess）；M/S 是 384。
+            "UniMERNetImgDecode": UniMERNetImgDecode(
+                input_size=(768, 768) if model_name == "PP-FormulaNet_plus-L" else (384, 384)
+            ),
             "UniMERNetTestTransform": UniMERNetTestTransform(
                 paddle_compatible=model_name == "PP-FormulaNet_plus-S"
             ),
@@ -102,6 +116,21 @@ class FormulaRecognizer(BaseOCRV20):
         self.post_op = UniMERNetDecode(
             character_list=data["PostProcess"]["character_dict"]
         )
+
+    @staticmethod
+    def _rename_formulanet_l_key(key: str) -> str:
+        """把官方 L 导出的 transformers 命名映射到仓内 M 同构命名。
+
+        命名空间已逐键比对：decoder 与 M 的 head 命名空间 1:1，只有层数
+        8 vs 6 与 enc_to_dec_proj 差异（L 由 encoder_hidden_size=512 免投影）。
+        """
+        if key.startswith("model.encoder."):
+            return "backbone." + key[len("model.encoder."):]
+        if key.startswith("model.decoder."):
+            return "head.decoder.model." + key[len("model."):]
+        if key == "lm_head.weight":
+            return "head.decoder.lm_head.weight"
+        return key
 
     @staticmethod
     def _normalize_bbox(bbox, image):

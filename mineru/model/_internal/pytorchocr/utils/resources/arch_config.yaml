@@ -58,10 +58,10 @@ ch_PP-OCRv6_small_rec_infer:
       - NRTRHead:
           nrtr_dim: 384
           max_text_length: 25
-# 官方导出 PaddlePaddle/PP-OCRv6_medium_rec_safetensors 的文件名固定为 model.safetensors，
-# 本表按权重文件名 stem 索引；该文件只物化在 MinerU-4_models 之外的独立 medium 目录，
-# 与自有仓库的命名不冲突。medium 识别权重结构（head.encoder/head.head）与 small 相同。
-model:
+# 官方导出（PaddlePaddle/PP-OCRv6_medium_*）的文件名固定为 model.safetensors / inference.onnx，
+# 本表优先按权重文件名 stem 索引；stem 为通用名 "model" 时按 "<本地目录名>/model" 的目录限定键查找。
+# medium 识别权重结构（head.encoder/head.head）与 small 相同。
+PP-OCRv6_medium_rec_safetensors/model:
   model_type: rec
   algorithm: SVTR_LCNet
   Transform:
@@ -85,3 +85,25 @@ model:
       - NRTRHead:
           nrtr_dim: 384
           max_text_length: 25
+
+# 官方导出 PaddlePaddle/PP-OCRv6_medium_det_safetensors 的检测模型：
+# PPLCNetV4 medium + LKPAN(intracl) + DBHead ppocrv6（与 tiny 同 head 结构，head_in 1024=4x256）。
+PP-OCRv6_medium_det_safetensors/model:
+  model_type: det
+  algorithm: DB
+  Transform: null
+  Backbone:
+    name: PPLCNetV4
+    det: True
+    model_size: medium
+  Neck:
+    name: LKPAN
+    out_channels: 256
+    mode: large
+    intracl: True
+  Head:
+    name: DBHead
+    k: 50
+    mode: ppocrv6
+    fix_nan: True
+    kernel_list: [3, 2, 2]

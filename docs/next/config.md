@@ -15,6 +15,15 @@ ONNX 小模型新增 `model.onnx_device: auto | cpu | gpu`，环境变量为
 该字段只作为 ONNX 选型输入和持久化偏好；模块间运行设备通过进程快照共享，修改默认设备需重启进程。
 集显测速、重新选择及 DirectML 厂商预设见 [ONNX 设备选择](onnx-device.md)。
 
+小模型档位有两个显式字段，`auto` 时按设备家族推断、非 `auto` 时强制生效；实际执行档位与
+决策说明随解析服务监控页 `/monitor` 上报（`models.tiers`）：
+
+- `model.ocr_tier: auto | small | medium`（环境变量 `MINERU_MODEL_OCR_TIER`）：控制 OCR 的
+  检测与识别是否成对切到 PP-OCRv6 medium；auto 规则与依据见
+  [模型资源](model-assets.md) §OCR。
+- `model.formula_variant: auto | M | L`（环境变量 `MINERU_MODEL_FORMULA_VARIANT`）：控制
+  公式识别用 plus-M 还是 plus-L；auto 规则见 [模型资源](model-assets.md) §MFR。
+
 解析服务的空闲卸载使用 `model.idle_ttl_s`（秒，默认 `300`；`0` 表示模型常驻），环境变量为
 `MINERU_MODEL_IDLE_TTL_S`。它只作用于本进程缓存的模型运行时：解析队列持续空闲满该秒数后卸载模型
 并归还显存，下一个请求按需重新加载。独立 `vlm-server` 进程用**同一个字段**计时归还自己那份显存

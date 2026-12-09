@@ -46,3 +46,35 @@ PP-FormulaNet_plus-S:
       length_aware: true
       use_parallel: true
       parallel_step: 3
+
+# 官方导出 PaddlePaddle/PP-FormulaNet_plus-L_safetensors：Vary ViT 骨干 + 8 层解码器。
+# 骨干经导出内置 linear_2 直接输出 512 维，head 以 encoder_hidden_size=512 消费，
+# 不再建 enc_to_dec_proj（paddle 训练配置里的 1024→512 投影已折进导出权重）。
+PP-FormulaNet_plus-L:
+  Architecture:
+    model_type: rec
+    algorithm: PP-FormulaNet_plus-L
+    in_channels: 3
+    Transform:
+    Backbone:
+      name: Vary_VIT_B_Formula
+      image_size: 768
+      encoder_embed_dim: 768
+      encoder_depth: 12
+      encoder_num_heads: 12
+      encoder_global_attn_indexes: [2, 5, 8, 11]
+    Head:
+      name: PPFormulaNet_Head
+      max_new_tokens: 2560
+      decoder_start_token_id: 0
+      decoder_ffn_dim: 2048
+      decoder_hidden_size: 512
+      decoder_layers: 8
+      temperature: 0.2
+      do_sample: false
+      top_p: 0.95
+      encoder_hidden_size: 512
+      is_export: false
+      length_aware: false
+      use_parallel: false
+      parallel_step: 0

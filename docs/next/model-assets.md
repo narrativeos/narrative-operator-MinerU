@@ -57,12 +57,21 @@ server 的 `--offline` 同样约束 ONNX 校准模型读取，缺少本地模型
 
 - Layout：PP-DocLayoutV2。ONNX 版读取官方 `inference.yml`，按调用方 batch 合并固定尺寸输入，并用逐页框数量拆分结果，保持页序。
 - OCR：PP-OCRv6 Tiny Det + Small Rec。OCR TXT 字符表位于 `mineru/model/ocr/data/ppocrv6_dict.txt`，Torch/ONNX 共用。
-  识别档位按设备自动选择：CUDA（Torch）或离散 GPU（ONNX DML/WebGPU）用 medium
-  （官方导出 `PaddlePaddle/PP-OCRv6_medium_rec_safetensors` / `_onnx`，权重约 76 MB，首次使用时
-  惰性下载到独立目录，不进上述两仓的必需路径）；mac 的 MPS、CPU 与集成显卡维持 small——官方
-  延迟对比显示 Apple Silicon 上 medium 明显更慢。见 `mineru/model/ocr/tier.py`。
+  识别与检测档位按设备自动选择，显式配置可覆盖（`MINERU_MODEL_OCR_TIER` / `model.ocr_tier`）：
+  CUDA（Torch）或离散 GPU（ONNX DML/WebGPU）用 medium 档且 **det/rec 成对切换**
+  （官方导出 `PaddlePaddle/PP-OCRv6_medium_det_safetensors` / `_onnx` 与
+  `PP-OCRv6_medium_rec_safetensors` / `_onnx`，首次使用时惰性下载到独立目录，
+  不进上述两仓的必需路径）；mac 的 MPS、CPU 与集成显卡维持 tiny det + small rec——官方
+  延迟对比显示 Apple Silicon 上 medium 明显更慢。印章链路始终用 v4 专用检测，只升级识别侧。
+  实际执行档位与决策说明随监控页上报（`models.tiers.ocr_tier_decision`）。见 `mineru/model/ocr/tier.py`。
 - Seal：PP-OCRv4 mobile detector，使用多边形后处理、弯曲文字裁剪和共享 Small Rec。没有普通 OCR 替代 seal 的隐式降级。
-- MFR：PP-FormulaNet plus-M，共用预处理、tokenizer 和公式修复；ONNX 自回归循环包含在图中；CPU 按原图面积排序，以最多 8 张一次合批推理，并恢复原顺序。
+- MFR：PP-FormulaNet plus-M 默认，CUDA 家族自动升 plus-L（官方导出
+  `PaddlePaddle/PP-FormulaNet_plus-L_safetensors`，约 182M 参数；可用 `MINERU_MODEL_FORMULA_VARIANT`
+  覆盖），显式决策随监控页上报（`models.tiers.formula_variant_decision`）。plus-L 的 ViT 骨干已按
+  官方导出键名移植为 `Vary_VIT_B_Formula`（`mineru/model/_internal/pytorchocr/modeling/backbones/rec_vary_vit.py`），
+  导出把 1024→512 投影折进权重，head 不再建 `enc_to_dec_proj`；官方推理权重直接以
+  `model.safetensors` 读取。ONNX 侧固定 plus-M（官方尚无 plus-L 的现成导出）。两档共用
+  预处理、tokenizer 和公式修复；ONNX 自回归循环包含在图中；CPU 按原图面积排序，以最多 8 张一次合批推理，并恢复原顺序。
 - Table：SlanetPlus、Unet 和 PP-LCNet 表格分类文件在两仓库中逐字节一致。
 
 OCR YAML 保留上游配置，`MinerU` 字段另外记录普通 OCR 的实际阈值、宽度边界和字典位置。调用方传入的表格专用检测参数仍显式覆盖默认值。

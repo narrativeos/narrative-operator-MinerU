@@ -218,8 +218,11 @@ def get_arch_config(model_path):
         all_arch_config = yaml.safe_load(f)
     path = Path(model_path)
     file_name = path.stem
-    if file_name not in all_arch_config:
-        raise ValueError(f"architecture {file_name} is not in arch_config.yaml")
-
-    arch_config = all_arch_config[file_name]
-    return arch_config
+    keys = [file_name]
+    if path.parent.name:
+        # 官方导出的通用 stem "model" 用本地目录名限定，避免 det/rec 互相遮蔽。
+        keys.append(f"{path.parent.name}/{file_name}")
+    for key in keys:
+        if key in all_arch_config:
+            return all_arch_config[key]
+    raise ValueError(f"architecture {file_name} is not in arch_config.yaml")

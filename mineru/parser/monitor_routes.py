@@ -77,6 +77,7 @@ class MonitorDeps:
         probe_timeout_s: float,
         gpu_timeout_s: float,
         vlm_idle: Callable[[], dict[str, Any] | None] | None = None,
+        model_tiers: Callable[[], dict[str, str]] | None = None,
     ) -> None:
         self.store = store
         self.warm = warm
@@ -92,6 +93,8 @@ class MonitorDeps:
         self.gpu_timeout_s = gpu_timeout_s
         # 远端 VLM 的显存不在本进程，只能问握它的服务；None = 没配远端 VLM。
         self.vlm_idle = vlm_idle
+        # 模型档位决策（OCR / 公式）的显式参数；None = 不上报。
+        self.model_tiers = model_tiers
 
 
 def build_monitor_router(deps: MonitorDeps) -> APIRouter:
@@ -130,6 +133,9 @@ def build_monitor_router(deps: MonitorDeps) -> APIRouter:
                     remote = deps.vlm_idle()
                     if remote is not None:
                         section["vlm"] = remote
+                # 模型档位是纯配置读取，无远端依赖；直接随快照上报。
+                if deps.model_tiers is not None:
+                    section["tiers"] = deps.model_tiers()
                 return section
 
             return collect_snapshot(

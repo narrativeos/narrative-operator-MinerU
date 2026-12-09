@@ -85,6 +85,40 @@ PP_OCR_V6_MEDIUM_REC_ONNX = ModelRepo(
     paths={"rec": "inference.onnx", "rec_config": "inference.yml"},
 )
 
+# 与 medium 识别成对的检测模型：medium 档位启用时 det/rec 一起切换，
+# 避免 tiny det 的漏检卡住 medium rec 的精度收益。
+PP_OCR_V6_MEDIUM_DET_TORCH = ModelRepo(
+    name="PP-OCRv6_medium_det_safetensors",
+    download_mode="required_paths",
+    repos={
+        "huggingface": "PaddlePaddle/PP-OCRv6_medium_det_safetensors",
+        "modelscope": "PaddlePaddle/PP-OCRv6_medium_det_safetensors",
+    },
+    paths={"det": "model.safetensors", "det_config": "inference.yml"},
+)
+
+PP_OCR_V6_MEDIUM_DET_ONNX = ModelRepo(
+    name="PP-OCRv6_medium_det_onnx",
+    download_mode="required_paths",
+    repos={
+        "huggingface": "PaddlePaddle/PP-OCRv6_medium_det_onnx",
+        "modelscope": "PaddlePaddle/PP-OCRv6_medium_det_onnx",
+    },
+    paths={"det": "inference.onnx", "det_config": "inference.yml"},
+)
+
+# 公式识别 plus-L：官方 safetensors 导出（约 182M 参数），目录内另有官方
+# inference.yml 提供 PostProcess 字典与 768 预处理参数。
+PP_FORMULA_NET_PLUS_L_TORCH = ModelRepo(
+    name="PP-FormulaNet_plus-L_safetensors",
+    download_mode="required_paths",
+    repos={
+        "huggingface": "PaddlePaddle/PP-FormulaNet_plus-L_safetensors",
+        "modelscope": "PaddlePaddle/PP-FormulaNet_plus-L_safetensors",
+    },
+    paths={"mfr_weights": "model.safetensors", "mfr_config": "inference.yml"},
+)
+
 # llama.cpp 使用 GGUF 主模型与多模态投影文件。
 MINERU_2_5_PRO_2605_1_2B_GGUF = ModelRepo(
     name="MinerU2.5-Pro-2605-1.2B-GGUF",
@@ -105,6 +139,9 @@ MODEL_REPOS: tuple[ModelRepo, ...] = (
     MINERU_2_5_PRO_2605_1_2B_GGUF,
     PP_OCR_V6_MEDIUM_REC_TORCH,
     PP_OCR_V6_MEDIUM_REC_ONNX,
+    PP_OCR_V6_MEDIUM_DET_TORCH,
+    PP_OCR_V6_MEDIUM_DET_ONNX,
+    PP_FORMULA_NET_PLUS_L_TORCH,
 )
 
 MODEL_REPOS_BY_NAME: dict[str, ModelRepo] = {repo.name: repo for repo in MODEL_REPOS}
@@ -193,8 +230,11 @@ __all__ = [
     "ModelRepo",
     "MINERU_4_MODELS_TORCH",
     "MINERU_4_MODELS_ONNX",
+    "PP_OCR_V6_MEDIUM_DET_ONNX",
+    "PP_OCR_V6_MEDIUM_DET_TORCH",
     "PP_OCR_V6_MEDIUM_REC_ONNX",
     "PP_OCR_V6_MEDIUM_REC_TORCH",
+    "PP_FORMULA_NET_PLUS_L_TORCH",
     "small_model_repo",
     "vlm_model_repo",
     "get_model_repo",

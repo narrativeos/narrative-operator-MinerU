@@ -156,6 +156,11 @@ def _models_lines(snapshot: dict[str, Any]) -> list[str]:
                 "resident": "VLM 服务仍常驻",
             }.get(str(vlm.get("status")), "VLM 服务休眠状态未知")
         )
+    tiers = models.get("tiers")
+    if isinstance(tiers, dict):
+        # 模型档位的显式参数：配置值与 auto 推断结果都展示，避免「为什么用了这档」不可见。
+        detail.append(f"OCR 档位 {tiers.get('ocr_tier_decision', '?')}")
+        detail.append(f"公式模型 {tiers.get('formula_variant_decision', '?')}")
     if detail:
         lines.append("      " + "  ".join(detail))
     return lines

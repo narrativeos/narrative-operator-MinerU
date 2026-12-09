@@ -596,6 +596,13 @@ class ModelConfig(BaseModel):
     source: str = "auto"
     small_backend: Literal["auto", "onnx", "torch"] = "auto"
     onnx_device: OnnxDevice = "auto"
+    # 显式覆盖 OCR 识别/检测档位：auto = 按设备家族推断（CUDA 家族 → medium，
+    # 其余 small），small/medium 强制固定。环境变量 MINERU_MODEL_OCR_TIER 经
+    # MINERU_ 前缀映射自动落入本字段。实际执行档位与决策说明经 monitor 展示。
+    ocr_tier: Literal["auto", "small", "medium"] = "auto"
+    # 显式覆盖公式识别模型：auto = 按设备家族推断（CUDA 家族 → plus-L，
+    # 其余 plus-M）。环境变量 MINERU_MODEL_FORMULA_VARIANT 同上自动落入。
+    formula_variant: Literal["auto", "M", "L"] = "auto"
     # 解析队列空闲多久后卸载本进程缓存的模型并归还显存；0 = 常驻不卸载。
     # 环境变量 MINERU_MODEL_IDLE_TTL_S 经 MINERU_ 前缀映射自动落入本字段。
     idle_ttl_s: float = Field(default=DEFAULT_MODEL_IDLE_TTL_S, ge=0.0)

@@ -35,6 +35,23 @@ NET_CONFIG_DET = {
             [[3, 192, 384, 2, False], [3, 384, 384, 1, True], [3, 384, 384, 1, False]],
         ],
     },
+    # 官方导出 PaddlePaddle/PP-OCRv6_medium_det_safetensors 的 config.json；
+    # medium 检测配 LKPAN(intracl) + PFHeadLocal(large) 的头部族，见 arch_config.yaml。
+    "medium": {
+        "stem_channels": [3, 64, 128],
+        "block_configs": [
+            [[3, 128, 128, 1, True], [3, 128, 128, 1, False]],
+            [[3, 128, 256, 2, False], [3, 256, 256, 1, True], [3, 256, 256, 1, False]],
+            [
+                [3, 256, 512, 2, False],
+                [3, 512, 512, 1, True],
+                [3, 512, 512, 1, False],
+                [3, 512, 512, 1, True],
+                [3, 512, 512, 1, False],
+            ],
+            [[3, 512, 896, 2, False], [3, 896, 896, 1, True], [3, 896, 896, 1, False]],
+        ],
+    },
 }
 
 

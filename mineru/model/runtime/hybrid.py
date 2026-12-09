@@ -7,7 +7,6 @@ import os
 import threading
 from collections.abc import Callable
 from functools import cached_property
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from loguru import logger
@@ -163,11 +162,24 @@ def wireless_table_model_init(
     return table_model
 
 
-def mfr_model_init(weight_dir: str, device: str = "cpu") -> "FormulaRecognizer":
-    """初始化默认 Torch 公式模型 plus-M，精度由设备策略决定。"""
+def _resolved_formula_variant(kwargs: dict) -> str:
+    """解析公式模型档位：显式配置优先，auto 按设备家族推断。"""
+    from ...config import get_config
+    from ..ocr.tier import _is_cuda_family
+    from .device_state import resolve_model_device
+
+    configured = get_config().model.formula_variant
+    device_state = resolve_model_device(kwargs.get("small_backend"), kwargs.get("device"))
+    if configured != "auto":
+        return configured
+    return "L" if _is_cuda_family(device_state) else "M"
+
+
+def mfr_model_init(weight_dir: str, device: str = "cpu", *, variant: str = "M") -> "FormulaRecognizer":
+    """初始化 Torch 公式模型，按档位选 plus-M 或 plus-L，精度由设备策略决定。"""
     from ..mfr.pp_formulanet.predict_formula import FormulaRecognizer
 
-    return FormulaRecognizer(weight_dir, device, model_name="PP-FormulaNet_plus-M")
+    return FormulaRecognizer(weight_dir, device, model_name=f"PP-FormulaNet_plus-{variant}")
 
 
 def pp_doclayout_v2_model_init(weight: str, device: str = "cpu") -> "PPDocLayoutV2LayoutModel":
@@ -304,6 +316,8 @@ def _create_atom_model(model_name: str, **kwargs: Any) -> Any:
             )
     elif model_name == AtomicModelName.MFR:
         if small_backend == "onnx":
+            # 官方只提供 plus-M 的现成 ONNX 导出；plus-L 的 ONNX 侧在导出
+            # 落地前不接入，onnx 后端固定 plus-M。
             from ..mfr.pp_formulanet_plus_m_onnx import PPFormulaNetPlusMONNX
 
             atom_model = PPFormulaNetPlusMONNX(
@@ -312,33 +326,51 @@ def _create_atom_model(model_name: str, **kwargs: Any) -> Any:
                 device=kwargs.get("device"),
             )
         else:
-            from ..registry import MINERU_4_MODELS_TORCH
+            from ..registry import MINERU_4_MODELS_TORCH, PP_FORMULA_NET_PLUS_L_TORCH
 
             # 按文件检查手工放置的资源，不要求模型目录存在下载完成标记。
-            weights_path = MINERU_4_MODELS_TORCH.pp_formulanet_plus_m_weights.ensure()
-            MINERU_4_MODELS_TORCH.pp_formulanet_plus_m_config.ensure()
+            variant = _resolved_formula_variant(kwargs)
+            if variant == "L":
+                # 显式配置或 CUDA 家族推断选中 plus-L；权重目录自带官方 inference.yml，
+                # 架构定义走 MinerU 的 pp_formulanet_arch_config.yaml。
+                weights_path = PP_FORMULA_NET_PLUS_L_TORCH.mfr_weights.ensure()
+                logger.debug("MFR variant=plus-L ({})", weights_path.parent.name)
+            else:
+                weights_path = MINERU_4_MODELS_TORCH.pp_formulanet_plus_m_weights.ensure()
+                MINERU_4_MODELS_TORCH.pp_formulanet_plus_m_config.ensure()
             atom_model = mfr_model_init(
                 str(weights_path.parent),
                 kwargs.get("device"),
+                variant=variant,
             )
     elif model_name == AtomicModelName.OCR:
         if small_backend == "onnx":
             from ..ocr.pp_ocr_v6_onnx import PPOCRv6ONNX
-            from ..ocr.tier import uses_medium_ocr_rec
+            from ..ocr.tier import resolve_ocr_tier
             from ..runtime.device_state import resolve_model_device
 
             lang = normalize_ocr_model_lang(kwargs.get("lang"))
-            detector = MINERU_4_MODELS_ONNX.seal_det if lang == "seal" else MINERU_4_MODELS_ONNX.ocr_det
-            det_model_path = str(detector.ensure())
-            # 离散 GPU 路由用服务器档识别；与推理同一设备决策，CPU 保持 small。
+            # 离散 GPU 路由用服务器档；与推理同一设备决策，CPU 保持 small。
             device_state = resolve_model_device(small_backend, kwargs.get("device"))
-            if uses_medium_ocr_rec(device_state):
-                from ..registry import PP_OCR_V6_MEDIUM_REC_ONNX
+            from ...config import get_config
 
+            tier, decision = resolve_ocr_tier(get_config().model.ocr_tier, device_state)
+            if tier == "medium" and lang != "seal":
+                # 服务器档：det/rec 成对切到 medium；印章链路仍用 v4 检测。
+                from ..registry import PP_OCR_V6_MEDIUM_DET_ONNX, PP_OCR_V6_MEDIUM_REC_ONNX
+
+                det_model_path = str(PP_OCR_V6_MEDIUM_DET_ONNX.det.ensure())
                 rec_path = str(PP_OCR_V6_MEDIUM_REC_ONNX.rec.ensure())
-                logger.debug("OCR rec tier=medium on discrete GPU: {}", Path(rec_path).name)
+                logger.debug("OCR tier=medium ({}) det/rec: {} / {}", decision, det_model_path, rec_path)
             else:
-                rec_path = str(MINERU_4_MODELS_ONNX.ocr_rec.ensure())
+                detector = MINERU_4_MODELS_ONNX.seal_det if lang == "seal" else MINERU_4_MODELS_ONNX.ocr_det
+                det_model_path = str(detector.ensure())
+                if tier == "medium":
+                    from ..registry import PP_OCR_V6_MEDIUM_REC_ONNX
+
+                    rec_path = str(PP_OCR_V6_MEDIUM_REC_ONNX.rec.ensure())
+                else:
+                    rec_path = str(MINERU_4_MODELS_ONNX.ocr_rec.ensure())
 
             atom_model = PPOCRv6ONNX(
                 det_model_path=det_model_path,

@@ -223,6 +223,9 @@ def collect_models(ports: Mapping[str, int] | None = None, timeout: float = DEFA
         }
         if section["status"] is None:
             section["warning"] = "服务端未上报模型状态（版本早于模型生命周期上报）"
+        # 模型档位决策（OCR / 公式）：服务端显式参数，CLI 只转述。
+        if isinstance(data.get("tiers"), dict):
+            section["tiers"] = data["tiers"]
         return section
     return {"status": None, "warm": None, "idle_ttl_s": None, "source": None}
 

@@ -2381,6 +2381,30 @@ MONITOR_PROBE_TIMEOUT_S = 0.4
 MONITOR_GPU_TIMEOUT_S = 1.5
 
 
+def _model_tier_status() -> dict[str, str]:
+    """模型档位的显式参数：配置值与 auto 推断结果，供 monitor 页面展示。
+
+    配置在进程启动后不再变化；设备优先取已发布的选型快照，没选型时先做一次
+    不下载的选型——监控页可能在首次推理之前就被访问。
+    """
+    from ..model.ocr.tier import describe_formula_variant, describe_ocr_tier
+    from ..model.runtime.device_state import cached_runtime_device, resolve_runtime_device
+
+    model_config = get_config().model
+    device = cached_runtime_device()
+    if device is None:
+        try:
+            device = resolve_runtime_device(allow_download=False)
+        except Exception:
+            device = None
+    return {
+        "ocr_tier": model_config.ocr_tier,
+        "ocr_tier_decision": describe_ocr_tier(model_config.ocr_tier, device),
+        "formula_variant": model_config.formula_variant,
+        "formula_variant_decision": describe_formula_variant(model_config.formula_variant, device),
+    }
+
+
 def _remote_vlm_idle_status(vlm_config: VlmConfig, timeout: float) -> dict[str, Any] | None:
     """问一次 VLM 服务的空闲休眠状态；拿不到就返回 ``None``。
 
@@ -2828,6 +2852,7 @@ def create_app(
                 probe_timeout_s=MONITOR_PROBE_TIMEOUT_S,
                 gpu_timeout_s=MONITOR_GPU_TIMEOUT_S,
                 vlm_idle=lambda: _remote_vlm_idle_status(vlm_config, MONITOR_PROBE_TIMEOUT_S),
+                model_tiers=_model_tier_status,
             )
         )
     )

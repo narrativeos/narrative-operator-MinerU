@@ -10,9 +10,9 @@ import yaml
 from PIL import Image, ImageDraw
 from loguru import logger
 
-from ..registry import MINERU_4_MODELS_TORCH, PP_OCR_V6_MEDIUM_REC_TORCH
+from ..registry import MINERU_4_MODELS_TORCH, PP_OCR_V6_MEDIUM_DET_TORCH, PP_OCR_V6_MEDIUM_REC_TORCH
 from ..runtime.device_state import resolve_model_device
-from .tier import uses_medium_ocr_rec
+from .tier import resolve_ocr_tier
 from .._internal.pytorchocr.infer import pytorchocr_utility as utility
 from .._internal.pytorchocr.infer.predict_system import TextSystem
 from .geometry import merge_det_boxes, sorted_boxes, update_det_boxes
@@ -45,6 +45,13 @@ DEFAULT_SEAL_DEBUG_DIR = os.path.join(
 
 
 class PytorchPaddleOCR(TextSystem):
+    @staticmethod
+    def _configured_ocr_tier() -> str:
+        """从进程默认配置读取显式档位；无配置环境时回退 auto。"""
+        from ...config import get_config
+
+        return get_config().model.ocr_tier
+
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         """初始化所选设备的 Torch OCR，并使用跨后端共享字符表。"""
         parser = utility.init_args()
@@ -57,7 +64,11 @@ class PytorchPaddleOCR(TextSystem):
 
         device_state = resolve_model_device("torch", kwargs.get("device"))
         device = device_state.model_device
-        self.ocr_rec_tier = "medium" if uses_medium_ocr_rec(device_state) else "small"
+        # 档位来自显式配置或 auto 设备推断；medium 时 det/rec 成对切换。
+        self.ocr_tier, self.ocr_tier_decision = resolve_ocr_tier(
+            self._configured_ocr_tier(), device_state
+        )
+        self.ocr_rec_tier = self.ocr_tier
         models_config_path = PYTORCHOCR_RESOURCE_DIR / "models_config.yml"
         with open(models_config_path, encoding='utf-8') as file:
             config = yaml.safe_load(file)
@@ -67,13 +78,23 @@ class PytorchPaddleOCR(TextSystem):
                 supported_langs=config['lang'],
             )
             det, rec, _dict_file = get_model_params(self.lang, config)
-        det_model_path = str(MINERU_4_MODELS_TORCH.pytorch_paddle.path(det).ensure())
-        if self.ocr_rec_tier == "medium":
-            # 显存充裕的 CUDA 设备用服务器档识别；mac 的 MPS 与 CPU 保持 small。
+        if self.ocr_tier == "medium" and not self.is_seal:
+            # 服务器档：检测与识别成对切到 medium，避免 tiny det 漏检卡住 rec 精度。
+            det_model_path = str(PP_OCR_V6_MEDIUM_DET_TORCH.det.ensure())
             rec_model_path = str(PP_OCR_V6_MEDIUM_REC_TORCH.rec.ensure())
-            logger.debug("OCR rec tier=medium on CUDA: {}", Path(rec_model_path).name)
+            logger.debug(
+                "OCR tier=medium ({}) det/rec: {} / {}",
+                self.ocr_tier_decision,
+                Path(det_model_path).name,
+                Path(rec_model_path).name,
+            )
         else:
-            rec_model_path = str(MINERU_4_MODELS_TORCH.pytorch_paddle.path(rec).ensure())
+            det_model_path = str(MINERU_4_MODELS_TORCH.pytorch_paddle.path(det).ensure())
+            if self.ocr_tier == "medium":
+                # 印章链路仍用专用 v4 检测，只升级识别侧。
+                rec_model_path = str(PP_OCR_V6_MEDIUM_REC_TORCH.rec.ensure())
+            else:
+                rec_model_path = str(MINERU_4_MODELS_TORCH.pytorch_paddle.path(rec).ensure())
         kwargs['det_model_path'] = det_model_path
         kwargs['rec_model_path'] = rec_model_path
         kwargs['rec_char_dict_path'] = str(PPOCRV6_DICT_PATH)
