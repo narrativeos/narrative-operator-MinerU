@@ -8,7 +8,8 @@
 
 这个脚本把 D6 里"必须复核的两处"变成机器检查：
 
-1. pyproject 里 pin 的 commit == 已安装 docvortex 的来源 commit（防止装了旧包或改了 pin 没重装）；
+1. 已安装 docvortex 的来源与 pyproject 当前 pin 一致：git 安装核对来源 commit；
+   wheel 安装（已覆盖平台自产 wheel）核对 direct_url 与 pyproject 里的 wheel URL 同一条；
 2. 已安装的包里那两处**确实存在**，用的是可 grep 的锚点而不是行号。
 
 用法（在项目根目录）：
@@ -46,18 +47,32 @@ REQUIRED_POINTS: tuple[tuple[str, tuple[str, ...], str], ...] = (
 )
 
 
-def pinned_commit() -> str:
-    """从 pyproject 的 git pin 里取 commit sha。"""
+def pinned_sources() -> tuple[str, list[str]]:
+    """从 pyproject 里取 docvortex 的 git pin 与 wheel 直接 URL。
+
+    两条可能同时存在（按平台 marker 分发的 wheel + 其余平台的 git 回退）；
+    体检按已安装形态选用其中一条核对，不要求两条都命中。
+    """
     data: dict[str, Any] = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))
+    pin = ""
+    urls: list[str] = []
     for requirement in data.get("project", {}).get("dependencies", []):
-        match = re.search(r"docvortex\s*@\s*git\+[^@]+@([0-9a-f]{7,40})", str(requirement), re.IGNORECASE)
+        text = str(requirement)
+        if "docvortex" not in text:
+            continue
+        match = re.search(r"git\+[^@]+@([0-9a-f]{7,40})", text, re.IGNORECASE)
         if match:
-            return match.group(1).lower()
-    raise SystemExit("pyproject 里找不到 docvortex 的 git pin；这条检查的前提是 pin 到 commit。")
+            pin = match.group(1).lower()
+        url = re.search(r"https://\S+?\.whl", text)
+        if url:
+            urls.append(url.group(0))
+    if not pin and not urls:
+        raise SystemExit("pyproject 里找不到 docvortex 的 git pin 或 wheel URL；无法体检。")
+    return pin, urls
 
 
 def installed_source(package: Path) -> dict[str, Any]:
-    """读取已安装包记录的来源（pip 对 VCS 安装会写 direct_url.json）。"""
+    """读取已安装包记录的来源（pip 对 VCS / 直接 URL 安装都会写 direct_url.json）。"""
     for meta in sorted(package.parent.glob("docvortex-*.dist-info")):
         record = meta / "direct_url.json"
         if record.is_file():
@@ -65,16 +80,26 @@ def installed_source(package: Path) -> dict[str, Any]:
     return {}
 
 
-def check(pin: str, package: Path) -> list[str]:
+def check(pin: str, wheel_urls: list[str], package: Path) -> list[str]:
     problems: list[str] = []
     source = installed_source(package)
-    # pip 写成 vcs_info.commit_id（平铺），uv 早期写成 vcs_info.git.resolved_commit——两种都认。
-    vcs = source.get("vcs_info", {})
-    installed = str(vcs.get("commit_id", "") or vcs.get("git", {}).get("resolved_commit", "")).lower()
-    if not installed:
-        problems.append("已安装的 docvortex 没有记录来源 commit（可能是 pip 缓存或本地可编辑安装）；无法核对 pin。")
-    elif not installed.startswith(pin):
-        problems.append(f"pin 是 {pin[:12]}，已安装的是 {installed[:12]}——改了 pin 没重装，或装的是别的分支。")
+    installed_url = str(source.get("url", ""))
+    if installed_url.endswith(".whl"):
+        # wheel 安装：无法离线核对 wheel 里的源 commit，能核对的是"装的这条 URL
+        # 就是 pyproject 当前引用的那条"——防的是改了 URL / 建了新 Release 没重装。
+        if installed_url not in wheel_urls:
+            problems.append(
+                f"已安装 wheel 来自 {installed_url.rsplit('/', 1)[-1]}，"
+                "但 pyproject 里没有这条 wheel URL——改了依赖没重装，或装的是旧 Release。"
+            )
+    else:
+        # git 安装：pip 写成 vcs_info.commit_id（平铺），uv 早期写成 vcs_info.git.resolved_commit——两种都认。
+        vcs = source.get("vcs_info", {})
+        installed = str(vcs.get("commit_id", "") or vcs.get("git", {}).get("resolved_commit", "")).lower()
+        if not installed:
+            problems.append("已安装的 docvortex 没有记录来源 commit（可能是 pip 缓存或本地可编辑安装）；无法核对 pin。")
+        elif not installed.startswith(pin):
+            problems.append(f"pin 是 {pin[:12]}，已安装的是 {installed[:12]}——改了 pin 没重装，或装的是别的分支。")
     for relative, anchors, why in REQUIRED_POINTS:
         target = package / relative
         if not target.is_file():
@@ -93,7 +118,7 @@ def main() -> int:
     parser.add_argument("--package", default=None, help="覆盖 docvortex 包目录（自检用）")
     args = parser.parse_args()
 
-    pin = (args.pin or pinned_commit()).lower()
+    pin, wheel_urls = pinned_sources()
     if args.package:
         package = Path(args.package)
     else:
@@ -102,14 +127,15 @@ def main() -> int:
             print("docvortex 未安装，无法体检。", file=sys.stderr)
             return 2
         package = Path(list(spec.submodule_search_locations)[0])
-    print(f"pin={pin[:12]}  package={package}")
-    problems = check(pin, package)
+    label = args.pin or pin or "wheel-only"
+    print(f"pin={label[:12]}  package={package}")
+    problems = check(pin, wheel_urls, package)
     for problem in problems:
         print(f"  [drift] {problem}")
     if problems:
         print("DocVortex 补丁体检未通过：按 ADR-0039 D6 的流程 rebase 补丁并重装，再来跑这一条。")
         return 1
-    print("DocVortex 补丁体检通过：pin 与已安装来源一致，两处必须跟随的点都在。")
+    print("DocVortex 补丁体检通过：安装来源与 pyproject 一致，两处必须跟随的点都在。")
     return 0
 
 

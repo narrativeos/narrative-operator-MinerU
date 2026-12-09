@@ -101,8 +101,9 @@ fork 的 `_parse_result_from_job` 随上游删除，远端解析客户端改为 
 维护流程（跟 DocVortex 发版走）：
 
 0. 先跑体检：`.venv/bin/python scripts/ci/check_docvortex_patch.py`。它核对 pyproject 的
-   pin 与已安装来源是否同一个 commit，并检查下面两处锚点在已安装的包里**确实存在**——
-   补丁失效是静默的（MinerU 照跑，epub 的 `urn:uuid` 却会漂移），不能靠人记得复核。
+   pin / wheel URL 与已安装来源是否一致（wheel 安装比 URL，git 回退安装比 commit），并检查下面
+   两处锚点在已安装的包里**确实存在**——补丁失效是静默的（MinerU 照跑，epub 的 `urn:uuid` 却会
+   漂移），不能靠人记得复核。
 1. 把补丁分支 rebase 到新 tag，保持单提交。
 2. 复核两处必须跟随的点：`postprocess/visual.py::regroup_visual_blocks` 的 `block_id` 填充位置，
    以及 `render/_internal/epub/renderer.py` 里对指纹输入的 `block_id` 剔除（漏掉会让每个 epub
