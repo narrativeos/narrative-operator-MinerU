@@ -765,6 +765,25 @@ def test_api_server_forwards_explicit_tier_list(monkeypatch: Any) -> None:
     assert "--ocr-mode" not in seen["args"]
 
 
+def test_api_server_forwards_allow_local_source(monkeypatch: Any) -> None:
+    """网关分发作业引用本地路径：--allow-local-source 必须原样转发给 click 入口。"""
+    seen: dict[str, Any] = {}
+
+    def _fake_main(*, args: list[str], prog_name: str, standalone_mode: bool) -> None:
+        """记录转发参数。"""
+        seen["args"] = args
+
+    monkeypatch.setattr(api_server.parser_api_server.main, "main", _fake_main)
+
+    result = runner.invoke(app, ["api-server", "--allow-local-source"])
+    assert result.exit_code == 0
+    assert "--allow-local-source" in seen["args"]
+
+    result = runner.invoke(app, ["api-server"])
+    assert result.exit_code == 0
+    assert "--allow-local-source" not in seen["args"]
+
+
 def test_api_server_without_tiers_forwards_auto(monkeypatch: Any) -> None:
     """省略启动集合时转发 auto，交由服务进行硬件推荐。"""
     seen: dict[str, Any] = {}

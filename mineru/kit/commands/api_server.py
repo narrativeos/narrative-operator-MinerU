@@ -32,6 +32,9 @@ def api_server_cmd(
     ),
     url_timeout: int = typer.Option(60, "--url-timeout", help=t("Timeout for URL source downloads")),
     allow_http_source: bool = typer.Option(False, "--allow-http-source", help=t("Allow URL sources to use plain HTTP")),
+    # 本机路径源：网关（如 stackctl /v1/jobs）分发作业引用的是服务进程可见的本地绝对路径；
+    # 上游 click 入口已有 --allow-local-source，这里补齐 kit 命令的同名转发。
+    allow_local_source: bool = typer.Option(False, "--allow-local-source", help=t("Allow local path sources")),
     disable_image_analysis: bool = typer.Option(False, "--disable-image-analysis", help=t("Disable image analysis")),
     preload_models: bool = typer.Option(
         False, "--preload-models", help=t("Initialize VLM client and local Hybrid models at startup")
@@ -98,6 +101,7 @@ def api_server_cmd(
                 tier,
                 *vlm_args,
                 *(["--allow-http-source"] if allow_http_source else []),
+                *(["--allow-local-source"] if allow_local_source else []),
                 *(["--upload-dir", upload_dir] if upload_dir else []),
                 *(["--disable-image-analysis"] if disable_image_analysis else []),
                 *(["--preload-models"] if preload_models else []),
