@@ -331,8 +331,10 @@ def _create_atom_model(model_name: str, **kwargs: Any) -> Any:
             # 按文件检查手工放置的资源，不要求模型目录存在下载完成标记。
             variant = _resolved_formula_variant(kwargs)
             if variant == "L":
-                # 显式配置或 CUDA 家族推断选中 plus-L；权重目录自带官方 inference.yml，
-                # 架构定义走 MinerU 的 pp_formulanet_arch_config.yaml。
+                # 显式配置或 CUDA 家族推断选中 plus-L；权重目录自带官方 inference.yml
+                # （PostProcess 字典与 768 预处理参数），架构定义走 MinerU 的
+                # pp_formulanet_arch_config.yaml；两个文件都必须先物化。
+                PP_FORMULA_NET_PLUS_L_TORCH.mfr_config.ensure()
                 weights_path = PP_FORMULA_NET_PLUS_L_TORCH.mfr_weights.ensure()
                 logger.debug("MFR variant=plus-L ({})", weights_path.parent.name)
             else:
