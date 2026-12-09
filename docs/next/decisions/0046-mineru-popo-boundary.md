@@ -28,12 +28,18 @@ MinerU 与 MinerU-Popo 的职责按一句话切分：
 
 交接面只有一个：**MinerU 的结果包**，Popo 不依赖 MinerU 的进程、配置或私有接口。
 
+交接包形态（MinerU 4.4 起 `mineru-kit parse --format package`，即 `ParseResult.save(writer, extras=False)`）：
+
 ```text
 <doc 目录>/
 ├── middle_json.json    # docvortex MiddleJson v2.0（schema: "docvortex.middle"）
-├── images/             # 物化素材，middle_json 内的相对路径引用
-└── markdown.md         # MinerU 自己的忠实回放渲染（见 §7，非交接必需）
+└── images/             # 物化素材，middle_json 内的相对路径引用
 ```
+
+交接包之外的产物（`markdown.md`、`structured_content.json`）属于 MinerU 自有出口，
+**显式传参才输出**：`--format zip`（完整结果包）或 `ParseResult.save()` 默认 `extras=True`。
+既有能力不变：markdown 仍是 CLI 默认，zip 仍是全量形态；`package` 是给 Popo 下游的
+裁剪形态，不改变任何已有消费方看到的东西。
 
 Popo 支持的目录形态（`post_processing/label_normalization.py::MineruReader`）：平铺、
 `<doc_id>/`、`<doc_id>/hybrid_auto/` 三种。zip 导出解包后落入其中一种即可。

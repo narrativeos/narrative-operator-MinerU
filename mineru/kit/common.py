@@ -15,14 +15,18 @@ from ..parser.writer import FileBasedDataWriter
 from ..types import Tier
 from ..utils.i18n import t
 
-KitFormat = Literal["markdown", "middle_json", "zip"]
+KitFormat = Literal["markdown", "middle_json", "package", "zip"]
 LocalTier: TypeAlias = Tier
 
 
 PARSEABLE_SUFFIXES = frozenset(f".{ext}" for ext in PARSEABLE_EXTENSIONS)
+# package 与 zip 同为 zip 归档，区别在内容：package 是交接包（middle_json + 素材，
+# 见 ADR-0046 §2），zip 是含自有渲染产物的完整结果包。两者后缀碰撞无害：输出路径
+# 只在同一次解析中选一种格式。
 OUTPUT_FILE_SUFFIXES = {
     "markdown": ".md",
     "middle_json": ".json",
+    "package": ".zip",
     "zip": ".zip",
 }
 
@@ -111,12 +115,13 @@ def save_parse_result(result: ParseResult, dest: Path, format: KitFormat) -> Non
     if format == "middle_json":
         _write_utf8_text(dest, result.to_json())
         return
-    if format == "zip":
+    if format in ("package", "zip"):
         # 临时素材沿用输出盘，避免大文档占满系统临时盘；只清理本次导出创建的独立目录。
+        extras = format == "zip"
         with TemporaryDirectory(prefix=".mineru-kit-", dir=dest.parent) as tmp_dir_name:
             tmp_dir = Path(tmp_dir_name)
             writer = FileBasedDataWriter(tmp_dir_name)
-            result.save(writer)
+            result.save(writer, extras=extras)
             with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED) as zf:
                 for child in sorted(tmp_dir.rglob("*")):
                     if child.is_file():

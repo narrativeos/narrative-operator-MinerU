@@ -81,18 +81,27 @@ class ParseResult:
     def structured_content(self, *, asset_base_url: str = "") -> dict[str, Any]:
         return render_structured_content(self.middle_json, asset_base_url=asset_base_url)
 
-    def save(self, writer: DataWriter) -> None:
-        """在副本上外置并校验素材，再保存可离线重渲染的协议及原始图片字节。"""
+    def save(self, writer: DataWriter, *, extras: bool = True) -> None:
+        """在副本上外置并校验素材，再保存可离线重渲染的协议及原始图片字节。
+
+        ``extras=False`` 时只写交接包（``middle_json.json`` + 素材）：markdown 与
+        structured_content 是 MinerU 自有出口的渲染产物，下游是 Popo 时不随交接物
+        分发，见 ADR-0046 §2。两种形态的素材物化与校验路径完全一致，差异只在
+        附加渲染是否落盘。
+        """
         from docvortex.export import materialize_middle, validate_materialized_assets
 
         middle_json, assets = materialize_middle(self.middle_json)
         validate_materialized_assets(middle_json, assets)
         exported = ParseResult(middle_json=middle_json)
-        text_files = {
-            "markdown.md": exported.markdown(),
-            "middle_json.json": exported.to_json(),
-            "structured_content.json": json.dumps(exported.structured_content(), ensure_ascii=False, indent=2),
-        }
+        text_files = {"middle_json.json": exported.to_json()}
+        if extras:
+            text_files.update(
+                {
+                    "markdown.md": exported.markdown(),
+                    "structured_content.json": json.dumps(exported.structured_content(), ensure_ascii=False, indent=2),
+                }
+            )
 
         # 所有引用和序列化均先完成，避免缺失素材时写出貌似完整的结果包。
         for path, content in text_files.items():

@@ -42,7 +42,7 @@ def parse_cmd(
         "markdown",
         "-f",
         "--format",
-        help=t("Output format: markdown, middle_json, zip"),
+        help=t("Output format: markdown, middle_json, package, zip"),
     ),
     verbose: bool = typer.Option(False, "-v", "--verbose", help=t("Verbose output")),
     tier: str | None = typer.Option(None, "--tier", help=t("Parse tier: flash, basic, standard, advanced")),
@@ -64,7 +64,7 @@ def parse_cmd(
         api_url = build_remote_api_url(remote, remote_url)
     except (MineruError, ValueError) as exc:
         exit_with_message("invalid_request", str(exc))
-    output_format = cast(Literal["markdown", "middle_json", "zip"], format)
+    output_format = cast(Literal["markdown", "middle_json", "package", "zip"], format)
     parse_tier = cast(Tier | None, tier)
     parse_ocr_mode: OcrMode = validate_ocr_mode(ocr_mode)
     if not inputs:

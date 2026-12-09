@@ -57,9 +57,12 @@ mineru-kit parse saved-page.mhtml -o saved-page.md --tier flash
 
 - markdown
 - middle_json
+- package
 - zip
 
-默认格式是 `markdown`。
+默认格式是 `markdown`。`package` 是交接包（`middle_json.json` + 素材，无自有渲染产物，
+见 [ADR-0046](../decisions/0046-mineru-popo-boundary.md) §2）；`zip` 是含 markdown 与
+structured_content 的完整结果包。下游是 Popo 时用 `package`，人读验收用 `markdown`。
 
 `--output` 必填，并自动创建父目录。
 
@@ -71,7 +74,7 @@ mineru-kit parse saved-page.mhtml -o saved-page.md --tier flash
 
 - `markdown` -> `<原文件名去扩展>.md`
 - `middle_json` -> `<原文件名去扩展>.json`
-- `zip` -> `<原文件名去扩展>.zip`
+- `package` / `zip` -> `<原文件名去扩展>.zip`
 
 ### 多文件输出
 

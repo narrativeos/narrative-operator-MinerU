@@ -95,7 +95,7 @@ def test_zip_export_cleans_up_after_save_failure(
     sentinel = sibling / "private.txt"
     sentinel.write_bytes(b"unrelated user data")
 
-    def fail_save(self: ParseResult, writer: DataWriter) -> None:
+    def fail_save(self: ParseResult, writer: DataWriter, *, extras: bool = True) -> None:
         """模拟写出部分图片后序列化失败。"""
         writer.write("images/partial.png", b"partial image")
         raise RuntimeError("save failed")
