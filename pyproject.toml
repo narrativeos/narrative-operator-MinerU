@@ -38,14 +38,12 @@ classifiers = [
     "Programming Language :: Python :: 3.14",
 ]
 dependencies = [
-    # DocVortex 已汇流到 fork 的 main：main = 上游 main（v0.8.2，tag mineru-4.4.0 对应窗）的 merge 保留 block_id 与 1024 MiB 元数据上限补丁（不是 force-push）。
+    # DocVortex 已汇流到 fork 的 main：main = 上游 main（v0.8.4，tag mineru-4.4.2 对应窗）的 merge 保留 block_id 与 1024 MiB 元数据上限补丁（不是 force-push）。
     # 补丁不再靠 cherry-pick 分支维护：下次同步上游只需在 main 上 git merge upstream/main，然后抬这里的 pin。
     # 流程见 docs/next/decisions/0039-upstream-sync-deferrals.md D6。
-    # 已覆盖平台直接引 GitHub Release 自产 wheel（cp311-abi3，版本 0.8.2+narrative），
-    # 部署机器不再需要 Rust 工具链；其余平台回退 git 源码构建（需要 cargo）。
-    "docvortex @ https://github.com/narrativeos/DocVortex/releases/download/v0.8.2%2Bnarrative/docvortex-0.8.2%2Bnarrative-cp311-abi3-macosx_11_0_arm64.whl ; sys_platform == 'darwin' and platform_machine == 'arm64'",
-    "docvortex @ https://github.com/narrativeos/DocVortex/releases/download/v0.8.2%2Bnarrative/docvortex-0.8.2%2Bnarrative-cp311-abi3-linux_x86_64.whl ; sys_platform == 'linux' and platform_machine == 'x86_64'",
-    "docvortex @ git+https://github.com/narrativeos/DocVortex.git@f1dfdf9 ; sys_platform == 'win32' or sys_platform == 'darwin' and platform_machine != 'arm64' or sys_platform == 'linux' and platform_machine != 'x86_64' or sys_platform not in 'win32' and sys_platform not in 'darwin' and sys_platform not in 'linux'",
+    # 4.4.2 需要 DocVortex 0.8.4 的分页模块，而 0.8.4+narrative 的自产 wheel 尚未发布：
+    # 暂全平台走 git 源码构建（需要 cargo），wheel 发布后把覆盖平台两行换回 Release wheel（版本 0.8.4+narrative）。
+    "docvortex @ git+https://github.com/narrativeos/DocVortex.git@155df83",
     "gradio>=6.21,<7",
     "mineru[torch] ; sys_platform == 'darwin' and platform_machine == 'arm64'",
     "mineru-vl-utils>=2.0.9,<3",
