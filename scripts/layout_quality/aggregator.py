@@ -45,6 +45,9 @@ class BookAggregator:
         self.stability_index = None
         self.spread_symmetry = None
         self.outliers = pd.DataFrame(columns=['页码', '异常指标', '最大偏离(σ)'])
+        # 排版风格档案中间品 (逐页 typography 分布, ADR D5): None = 本结果无
+        # docvortex_typography 扩展, 风格档案降级为 available=False。
+        self.typography = None
 
     def add_page(self, page_no, metrics, coverage=1.0, text_blocks=None,
                  center=None, page_width=None):

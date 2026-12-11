@@ -203,6 +203,11 @@ def _build_model_json(
         from docvortex.document.pdf.layout import LAYOUT_EXTENSION, remap_layout_geometry
 
         extensions[LAYOUT_EXTENSION] = remap_layout_geometry(result.layout_geometry, page_index_map)
+    # 排版六件套 (docvortex_typography v1)：抽页解析时把局部页号换回源页号。
+    if file_suffix == "pdf" and result.typography:
+        from docvortex.document.pdf.typography import TYPOGRAPHY_EXTENSION, remap_typography_pages
+
+        extensions[TYPOGRAPHY_EXTENSION] = remap_typography_pages(result.typography, page_index_map)
     # fork 扩展：block 溯源映射（block_id 已是一等字段，此映射为兼容冗余）与页面类型分类
     if result.block_id_map:
         extensions["mineru_block_ids"] = result.block_id_map

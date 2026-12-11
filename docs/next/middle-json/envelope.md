@@ -47,6 +47,18 @@ MinerU 校验已存在的自身扩展；DocVortex 不依赖产品枚举，完整
 「扫描页按文字层分支跑了」，不需要从输出量反推。校验在
 `mineru.backend.analysis.pdf.page_facts.validate_page_facts`，随 `validate_mineru_metadata` 一起跑。
 
+`docvortex_typography` 是 DocVortex 0.9 起的排版事实扩展（协议版本自携带 `version: 1`，
+schema 保持 2.0，无文本层 run 的页不落键）：逐页 `runs` 数组携 run 级六件套
+`font_family_raw` / 规范化 `font_family` / 归一 `size_pt`（>1.0，0.1pt 网格）/ weight 档位
+`{0,400,500,700}`（0 兼作 unknown 哨兵）/ 逐字段 `source`（`pdf-native` /
+`droid-cjk-substitute` / `bbox-proxy` / `office-style` / `visual-proxy`）/ `font_embedded`。
+字段非 null 必有对应 source 键。MinerU 侧消费面在
+`mineru.integrations.typography`（`extract_typography` 读扩展，`validate_typography`
+随 `validate_mineru_metadata` 只在校验已存在键时跑）；书级排版风格档案由
+`scripts/layout_quality` 聚合到 `layout_quality` 产物的 `style_profile` 键，存量
+2.0 结果无此扩展时照常评分。完整口径见 DocVortex 仓
+`docs/dev-notes/typography-materialization-2026-12-11.md` 的 D5 章节。
+
 `text_layer_chars` 的数法**包含字间空格**，跟产物里拼出来的文本直接相除会系统性低估召回（实测同一页
 原始 2,166 / 输出 1,772 → 0.82，而去空白后是 1,828 / 1,721 → 真实召回 93.8%）。拿它算「这页是不是
 漏了很多」时，两侧都先去空白；做法见 `docs/next/pitfalls.md`。

@@ -34,3 +34,6 @@ class AnalysisResult:
     page_types: dict[str, dict[str, str]] | None = None
     # fork 扩展：页级 PDF 原始事实 {str(page_idx): PageFacts 字段}
     page_facts: dict[str, dict[str, Any]] | None = None
+    # DocVortex 0.9 排版六件套 {"version": 1, "pages": [...]}（ADR D3.4：与
+    # docvortex_layout 同一挂接点，在文档关闭前取走；无文本层 run 时为 None）。
+    typography: dict[str, Any] | None = None

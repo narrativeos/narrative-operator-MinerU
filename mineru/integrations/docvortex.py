@@ -16,6 +16,7 @@ from docvortex.document.contracts import HtmlSourceContext
 
 from ..backend.analysis.pdf.page_facts import PAGE_FACTS_KEY, validate_page_facts
 from ..errors import InvalidRequestError
+from .typography import TYPOGRAPHY_EXTENSION, validate_typography
 from ..types import Tier
 
 
@@ -130,6 +131,12 @@ def validate_mineru_metadata(document: ModelJson | MiddleJson) -> None:
         MinerUMetadata.model_validate(document.extensions["mineru"])
     if PAGE_FACTS_KEY in document.extensions:
         validate_page_facts(document.extensions[PAGE_FACTS_KEY])
+    if TYPOGRAPHY_EXTENSION in document.extensions:
+        # 排版扩展的 page_idx 是输出页索引，只在文档确实带该键时校验成员关系。
+        validate_typography(
+            document.extensions[TYPOGRAPHY_EXTENSION],
+            page_indices=[page.page_idx for page in document.pages],
+        )
 
 
 __all__ = [

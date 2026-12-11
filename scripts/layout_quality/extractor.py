@@ -30,6 +30,7 @@ import numpy as np
 
 from .indicators import N_IND
 from .aggregator import BookAggregator, page_gravity
+from .typography import extract_typography_pages, per_page_style_profile
 
 # middle.json 块类型 <- 可匹配的 model.json 原始类型
 # (4.0 的 model/middle 共用同一套 BlockType 字符串, chart 归入 image 兼容集)
@@ -662,6 +663,13 @@ def _build_agg_from_40(model_dict, middle_dict, book_name):
             coverage=r['coverage'], text_blocks=r['text_blocks'],
             center=r['center'], page_width=r['page_width'],
         )
+    # 排版风格档案中间品: 纯下游派生, 扩展缺失时保持 None (向后兼容 2.0 存量)。
+    typo_pages = extract_typography_pages(middle_dict)
+    if typo_pages:
+        agg.typography = [
+            per_page_style_profile(page_idx, runs)
+            for page_idx, runs in sorted(typo_pages.items())
+        ]
     return agg
 
 

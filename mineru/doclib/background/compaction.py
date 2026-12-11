@@ -73,29 +73,37 @@ def _source_keyed_facts(pages: Any) -> dict:
 
 
 def merge_fork_extensions(previous: dict, current: dict, source_page_indices: Sequence[int]) -> dict:
-    """合并同源批次的 extensions：layout 走共享能力，其余键整体严格一致。
+    """合并同源批次的 extensions：layout/typography 走共享能力，其余键整体严格一致。
 
     fork 页级扩展（``mineru_block_ids`` / ``mineru_page_types`` / ``mineru_pdf_pages``）在
     逐批缓存里以输出页序号为键，而缓存 middle json 的页号是源页号：合并按
     ``source_page_indices`` 翻译后并集（同页后批为准）。其余键（含缺键）不同即抛
     ``ValueError``，由调用方放弃本轮压缩；previous 为空时只做首批翻译。
+    ``docvortex_typography`` 在 ``_build_model_json`` 已映射为源页号（与 layout 同口径），
+    走 DocVortex 的共享合并能力。
     """
     from docvortex.document.pdf.layout import LAYOUT_EXTENSION, merge_layout_extensions
+    from docvortex.document.pdf.typography import TYPOGRAPHY_EXTENSION, merge_typography_extensions
 
     merged_layout = merge_layout_extensions(
         {LAYOUT_EXTENSION: previous[LAYOUT_EXTENSION]} if LAYOUT_EXTENSION in previous else {},
         {LAYOUT_EXTENSION: current[LAYOUT_EXTENSION]} if LAYOUT_EXTENSION in current else {},
         list(source_page_indices),
     )
-    result: dict[str, Any] = dict(merged_layout)
+    merged_typography = merge_typography_extensions(
+        {TYPOGRAPHY_EXTENSION: previous[TYPOGRAPHY_EXTENSION]} if TYPOGRAPHY_EXTENSION in previous else {},
+        {TYPOGRAPHY_EXTENSION: current[TYPOGRAPHY_EXTENSION]} if TYPOGRAPHY_EXTENSION in current else {},
+        list(source_page_indices),
+    )
+    result: dict[str, Any] = {**merged_layout, **merged_typography}
     if not previous:
         for key, value in current.items():
-            if key == LAYOUT_EXTENSION:
+            if key in (LAYOUT_EXTENSION, TYPOGRAPHY_EXTENSION):
                 continue
             result[key] = _translated_fork_extension(key, value, source_page_indices)
         return result
     for key in sorted(set(previous) | set(current)):
-        if key == LAYOUT_EXTENSION:
+        if key in (LAYOUT_EXTENSION, TYPOGRAPHY_EXTENSION):
             continue
         if key not in previous or key not in current:
             raise ValueError(f"Incompatible document extension: {key}")

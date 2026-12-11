@@ -180,6 +180,7 @@ def _build_pdf_analysis_result(
 ) -> AnalysisResult:
     """规范化模型结果，并在关闭现有 PDF 之前汇集各档位页面几何与裁图方向。"""
     from docvortex.document.pdf.layout import extract_layout_geometry, attach_layout_image_rotations
+    from docvortex.document.pdf.typography import extract_typography
 
     assert state.document is not None
     # 规范化会删除 angle 并过滤无效块，先按对象保存裁图方向，再按最终索引登记。
@@ -192,6 +193,12 @@ def _build_pdf_analysis_result(
     attach_layout_image_rotations(geometry, rotation_pages, None)
     for diagnostic in diagnostics:
         logger.warning("{}: {}", diagnostic.code, diagnostic.message)
+    # 排版六件套：与几何同一挂接点取走（ADR D3.4）；单页失败已在 DocVortex 侧降级为诊断，
+    # 无文本层 run 时不落空载荷（ADR D2/D4）。
+    with stage_timer("pdf.typography"):
+        typography, typography_diagnostics = extract_typography(state.document, None)
+    for diagnostic in typography_diagnostics:
+        logger.warning("{}: {}", diagnostic.code, diagnostic.message)
     # fork 扩展：趁文档还开着把页级原始事实取走（尺寸、文字层字符数、点阵图覆盖）。
     # 准备阶段已经为按页回退收过的，这里直接复用，不重复读页。
     from .page_facts import collect_page_facts, with_page_modes
@@ -200,7 +207,8 @@ def _build_pdf_analysis_result(
         page_facts = collect_page_facts(state.document, parse_mode=state.parse_mode) or None
     else:
         page_facts = with_page_modes(state.page_facts, {index: "ocr" for index in state.ocr_page_indices}) or None
-    return AnalysisResult(model_list, effort, state.parse_mode, elapsed, geometry, page_facts=page_facts)
+    return AnalysisResult(model_list, effort, state.parse_mode, elapsed, geometry, page_facts=page_facts,
+                          typography=typography["pages"] and typography or None)
 
 
 __all__ = ["analyze_pdf", "aio_analyze_pdf"]

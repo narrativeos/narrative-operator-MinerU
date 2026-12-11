@@ -10,6 +10,7 @@ from .ahp import ahp_subjective_weights
 from .extractor import load_book_from_hybrid_dir, load_book_from_parse_result
 from .indicators import IND_NAMES
 from .scoring import book_quality_score, grade_of
+from .typography import book_style_profile
 
 __all__ = [
     "DEFAULT_N_SIGMA",
@@ -50,6 +51,7 @@ def analyze_book(
           'fingerprint': {指标名: {'mean', 'std'}},
           'outliers': [离群页记录],
           'pages': [逐页明细记录],
+          'style_profile': 书级排版风格档案 (无 docvortex_typography 扩展时 available=False),
           'qa_report': QA 报告全文,
         }
     """
@@ -100,6 +102,10 @@ def analyze_book(
             }
             for p in raw_pages
         ],
+        # 书级排版风格档案 (ADR D5): 逐页 typography 分布 -> 全书风格指纹。
+        # 存量 2.0 结果无 docvortex_typography 扩展时降级为 available=False，
+        # 不影响评分与 12 指标面 (OutputFiles.layout_quality 产物结构不变)。
+        'style_profile': book_style_profile(agg.typography) if agg.typography else {'available': False, 'pages': []},
         'qa_report': agg.qa_report_text(n_sigma),
     }
 
