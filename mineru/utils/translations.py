@@ -462,6 +462,7 @@ ZH_MESSAGES: dict[str, str] = {
         "PDF 页码: '1-5,8'、'r3-r1'(倒数页码)或 'all';默认全部页面"
     ),
     "Output format: markdown, middle_json, zip": "输出格式: markdown、middle_json、zip",
+    "Output format: markdown, middle_json, package, zip": "输出格式: markdown、middle_json、package、zip",
     "Use mineru.net official remote parse service": "使用 mineru.net 官方远程解析服务",
     "Use a custom remote parse service URL": "使用自定义远程解析服务 URL",
     "API key for remote parse service": "远程解析服务的 API key",
@@ -533,6 +534,7 @@ ZH_MESSAGES: dict[str, str] = {
     "Maximum concurrent parse jobs": "最大并发解析任务数",
     "Timeout for URL source downloads": "URL 来源下载超时",
     "Allow local source paths": "允许本地来源路径",
+    "Allow local path sources": "允许本地路径来源",
     "Maximum decoded bytes for inline sources": "内联来源的最大解码字节数",
     "Allow URL sources to use plain HTTP": "允许 URL 来源使用明文 HTTP",
     "Initialize VLM client and local Hybrid models at startup": "启动时初始化 VLM 客户端与本地 Hybrid 模型",

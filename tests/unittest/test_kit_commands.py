@@ -348,6 +348,11 @@ def test_standalone_vlm_matches_kit_arguments_and_exit_code(
     fake_server = ModuleType(module_name)
     fake_server.main = _fake_main
     monkeypatch.setitem(sys.modules, module_name, fake_server)
+    # `from ..vlm_server import X_server` 优先读包属性：套件里任何先行用例一旦真实导入过
+    # 该子模块，只替 sys.modules 会被缓存属性绕过，真实 main 把 vLLM 兼容性检查变成红。
+    import mineru.kit.vlm_server as engine_package
+
+    monkeypatch.setattr(engine_package, f"{engine}_server", fake_server, raising=False)
     monkeypatch.setattr(vlm_server, "_module_available", lambda module_name: module_name == engine)
     extra_args = ["--host", "127.0.0.1", "--port", "30000", "--model=test-model", "--trust-remote-code"]
     args = ["--engine", engine, *extra_args]
@@ -1037,9 +1042,14 @@ def test_router_reload_restores_process_environment(monkeypatch: pytest.MonkeyPa
     def _fake_run(target: str, **kwargs: Any) -> None:
         during.update({key: os.environ.get(key) for key in _ROUTER_ENV_KEYS})
 
-    monkeypatch.setattr(router_cli.uvicorn, "run", _fake_run)
+    # 4.5 的 reload 路径经 run_server 缝转发 factory，不再直接持有 uvicorn。
+    monkeypatch.setattr(router_cli, "run_server", _fake_run)
 
-    result = runner.invoke(app, ["router", "--reload", "--local-gpus", "none"])
+    # 显式钉住 worker tier：4.5 的 CLI 默认是 auto（按设备校准），这条门测的是
+    # env_scope 的写入与还原机制，不搭默认值演进的便车。
+    result = runner.invoke(
+        app, ["router", "--reload", "--local-gpus", "none", "--worker-tier", "standard"]
+    )
 
     assert result.exit_code == 0, result.output
     # 运行期确实写进了通道，否则这条门会空转。

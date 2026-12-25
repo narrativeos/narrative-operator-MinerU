@@ -1558,6 +1558,10 @@ _JOBS_ERR_503: _ErrorResponseMap = {503: {"model": JobsErrorResponse}}
 
 
 def _require_model_preload_ready(request: Request) -> None:
+    # 健康与公开目录面共用引擎死亡状态（fork 4.4 的 87298aad6 接缝；335270c4c 合上游时丢失，
+    # test_lmdeploy_* 三条在 mac 上从那次合并起红）。引擎不可用时公开读接口必须报 503，
+    # 否则 Router 把已死 worker 当健康继续路由。
+    request.app.state.execution_store.require_ready()
     preload_error: _ModelPreloadError | None = request.app.state.model_preload_error
     if preload_error is None:
         return
@@ -2531,8 +2535,6 @@ def create_app(
     effort = effort_for_tier(model_tier or "flash")
     _preflight_tier_dependencies(model_tier, vlm_config)
     _api_key: str | None = api_key or None
-    _upload_dir = pathlib.Path(upload_dir) if upload_dir else pathlib.Path(tempfile.mkdtemp(prefix="mineru_"))
-    _upload_dir.mkdir(parents=True, exist_ok=True)
     if max_inline_bytes < 0:
         raise ValueError("max_inline_bytes must be non-negative")
     if max_url_bytes < 0:
@@ -2704,7 +2706,6 @@ def create_app(
             """保留 Swagger 的本地 OAuth 授权回调页。"""
             return get_swagger_ui_oauth2_redirect_html()
 
-    application.state.upload_dir = _upload_dir
     application.state.tier = tier
     application.state.model_tier = model_tier
     application.state.server_tiers = tuple(server_tiers)
@@ -2730,9 +2731,10 @@ def create_app(
     # 未显式传参时由 resolve_retention_seconds 回落到 MINERU_API_RETENTION_SECONDS；CLI 层的 envvar
     # 读同一个键，显式参数优先，取值与校验只留在这里一处。
     retention = resolve_retention_seconds(retention_seconds)
-    FileStore(_upload_dir, retention_seconds=retention).install(application.state)
     # ADR-0041 F1：唯一状态机是 TaskStore（其下 ExecutionStore）；journal 只负责准入、
     # 跨重启镜像与排队可见性。JobStore 退役，jobs 读写口在 jobs_service / jobs_projection。
+    # ExecutionStore 纯内存构造，留在路由注册前；落盘的 FileStore／TaskStore／TaskJournal
+    # 延迟到应用与路由构造完成后，在下方守卫块里创建（上游 4.5 c967d50b7／004af8484）。
     executions = ExecutionStore(
         concurrency=concurrency,
         retention_seconds=retention,
@@ -2740,8 +2742,6 @@ def create_app(
         execution_reporter=execution_reporter,
     )
     executions.install(application.state)
-    application.state.task_store = TaskStore(retention_seconds=retention)
-    application.state.task_journal = TaskJournal(job_db_path or None, max_pending=100, retention_seconds=retention)
     application.add_middleware(GZipMiddleware, minimum_size=1000)
     application.add_middleware(
         CORSMiddleware,
@@ -2830,6 +2830,19 @@ def create_app(
     from .task_backend import ApiTaskBackend
 
     application.include_router(build_task_router(lambda request: ApiTaskBackend(request)))
+
+    # 延迟到非磁盘初始化完成后再创建上传与任务暂存目录，构造失败时只回收自动创建的上传目录。
+    _upload_dir = pathlib.Path(upload_dir) if upload_dir else pathlib.Path(tempfile.mkdtemp(prefix="mineru_"))
+    try:
+        _upload_dir.mkdir(parents=True, exist_ok=True)
+        application.state.upload_dir = _upload_dir
+        FileStore(_upload_dir, retention_seconds=retention).install(application.state)
+        application.state.task_store = TaskStore(retention_seconds=retention)
+        application.state.task_journal = TaskJournal(job_db_path or None, max_pending=100, retention_seconds=retention)
+    except BaseException:
+        if not upload_dir:
+            shutil.rmtree(_upload_dir, ignore_errors=True)
+        raise
 
     # ── 内置监控页（fork 扩展，不进入 OpenAPI）───────────────────────
     # 路由与 store 适配器在 mineru/parser/monitor_routes.py：上游没有 /monitor，单独放文件

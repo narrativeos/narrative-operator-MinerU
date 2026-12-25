@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "mineru-webui"
-version = "4.5.2"
+version = "4.5.2+narrative"
 license = "LicenseRef-MinerU-Open-Source-License"
 license-files = ["LICENSE.md"]
 description = "MinerU WebUI with local PDF, Office and Markdown previews"

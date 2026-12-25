@@ -34,7 +34,14 @@ def test_orientation_and_structure_share_small_det(monkeypatch: pytest.MonkeyPat
     selection = OnnxSelection("gpu", WebGPUDevice(0x8086, 0x7D51), backend="webgpu") if accelerated else OnnxSelection()
     with model_device_scope(RuntimeDevice(selection)):
         ctx = hybrid.HybridLocalModelContext(small_backend="onnx", device="cpu")
-    body_path = repo.table_det.local_path() if accelerated else repo.ocr_det.local_path()
+    if accelerated:
+        # fork 增量：离散 GPU 的正文 OCR 升 medium 档（det/rec 成对，独立仓）；
+        # 表格／Lynx 管线仍固定 Small Det（下游断言不变）。
+        from mineru.model.registry import PP_OCR_V6_MEDIUM_DET_ONNX
+
+        body_path = PP_OCR_V6_MEDIUM_DET_ONNX.det.local_path()
+    else:
+        body_path = repo.ocr_det.local_path()
     assert detector.call_count == 1
     assert detector.call_args.kwargs["model_path"] == str(body_path)
     assert detector.call_args.kwargs["model_kind"] == "ocr_det"
@@ -65,13 +72,14 @@ def test_torch_table_ocr_weight_selection(monkeypatch: pytest.MonkeyPatch, tmp_p
     from mineru.model.runtime import cpu_threads
 
     repo = registry.MINERU_4_MODELS_TORCH
+    medium_repos = (registry.PP_OCR_V6_MEDIUM_DET_TORCH, registry.PP_OCR_V6_MEDIUM_REC_TORCH)
     monkeypatch.setattr(download.get_config().model, "base_dir", str(tmp_path))
     monkeypatch.setattr(cpu_threads, "initialize_torch_threads", Mock())
     names = []
 
     def ensure(path: download.ModelPath) -> Path:
-        """记录精确下载路径，仅允许访问 Torch 仓库。"""
-        assert path.repo is repo
+        """记录精确下载路径；只放行 4.5 主仓与 fork 的 medium 独立仓。"""
+        assert path.repo is repo or path.repo in medium_repos
         names.append(path.name)
         return path.local_path()
 
@@ -84,16 +92,19 @@ def test_torch_table_ocr_weight_selection(monkeypatch: pytest.MonkeyPatch, tmp_p
     args = build.call_args.args[0]
     assert args.det_model_path == str(repo.table_det.local_path())
     assert (args.det_db_box_thresh, args.det_db_unclip_ratio) == (0.5, 1.6)
-    for device, lang, detector in (
-        ("cpu", "ch", "ocr_det"),
-        ("cuda:0", "ch", "table_det"),
-        ("mps", "ch", "table_det"),
-        ("cpu", "seal", "seal_det"),
-        ("cuda:0", "seal", "seal_det"),
+    for device, lang, expected in (
+        ("cpu", "ch", ["ocr_det", "ocr_rec"]),
+        # fork 增量：CUDA 家族正文 OCR 升 medium 档，det/rec 成对切换（独立仓）。
+        ("cuda:0", "ch", ["det", "rec"]),
+        # 4.5 上游：GPU 正文用小 Det（table_det 权重文件），表格管线固定 Small。
+        ("mps", "ch", ["table_det", "ocr_rec"]),
+        ("cpu", "seal", ["seal_det", "ocr_rec"]),
+        # 印章：专用 v4 检测 + medium 识别侧（表格／Lynx 管线不升级）。
+        ("cuda:0", "seal", ["seal_det", "rec"]),
     ):
         names.clear()
         hybrid.atom_model_init(AtomicModelName.OCR, small_backend="torch", device=device, lang=lang)
-        assert names == [detector, "ocr_rec"]
+        assert names == expected
 
 
 @pytest.mark.usefixtures("tiny_model_release")

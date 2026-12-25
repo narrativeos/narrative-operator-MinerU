@@ -12,7 +12,7 @@ import re
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-RESOURCES = REPO_ROOT / "mineru" / "resources"
+RESOURCES = REPO_ROOT / "webui" / "mineru_webui" / "resources"
 CSS_PATH = RESOURCES / "gradio_app.css"
 APP_JS = RESOURCES / "gradio_app.js"
 SELECTOR = re.compile(r"\.(mineru-[a-z0-9-]+)")
@@ -37,7 +37,12 @@ def _css_selectors() -> set[str]:
 
 def _producers(exclude: Path) -> str:
     """可能给出这些元素的一切来源：Python 渲染、JS 生成、HTML 模板与其它样式表，不含被检查的文件自身。"""
-    chunks = [path.read_text(encoding="utf-8", errors="ignore") for path in REPO_ROOT.glob("mineru/**/*.py")]
+    # 4.5 把 WebUI 迁到独立包 mineru_webui（webui/mineru_webui/），渲染方取证范围随之扩到两棵树。
+    chunks = [
+        path.read_text(encoding="utf-8", errors="ignore")
+        for pattern in ("mineru/**/*.py", "webui/**/*.py")
+        for path in REPO_ROOT.glob(pattern)
+    ]
     for path in RESOURCES.iterdir():
         if path.is_file() and path != exclude and path.suffix in {".py", ".js", ".html", ".css"}:
             chunks.append(path.read_text(encoding="utf-8", errors="ignore"))

@@ -339,7 +339,11 @@ def _run_vllm_entry(monkeypatch: pytest.MonkeyPatch, argv: list[str]) -> list[st
     cli.main = fake_cli_main  # type: ignore[attr-defined]
     # 四层都要顶住：只顶最后一级会让 import 机制去加载真正的 vllm，后面的用例就会真的拉起引擎。
     for name in ("vllm", "vllm.entrypoints", "vllm.entrypoints.cli"):
-        monkeypatch.setitem(sys.modules, name, ModuleType(name))
+        stub = ModuleType(name)
+        if name == "vllm":
+            # 4.5 的显存预算会读 vllm.__version__（≥ 0.11 放宽小卡预算），替身要带真实协议的版本字段。
+            stub.__version__ = "0.11.0"  # type: ignore[attr-defined]
+        monkeypatch.setitem(sys.modules, name, stub)
     monkeypatch.setitem(sys.modules, "vllm.entrypoints.cli.main", cli)
     monkeypatch.setattr(vllm_server, "ensure_vllm_transformers_compatibility", lambda: None)
     monkeypatch.setattr(vllm_server, "enable_custom_logits_processors", lambda: False)

@@ -56,7 +56,7 @@ class PytorchPaddleOCR(TextSystem):
         self.ocr_tier, self.ocr_tier_decision = resolve_ocr_tier(self._configured_ocr_tier(), decision)
         self.ocr_rec_tier = self.ocr_tier
         self.lang = normalize_ocr_model_lang(requested_lang, device=device, supported_langs=("ch", "seal"))
-        if self.ocr_tier == "medium" and not self.is_seal:
+        if self.ocr_tier == "medium" and not self.is_seal and not table_ocr:
             # 服务器档：检测与识别成对切到 medium，避免 tiny det 漏检卡住 rec 精度。
             det_model_path = str(PP_OCR_V6_MEDIUM_DET_TORCH.det.ensure())
             rec_model_path = str(PP_OCR_V6_MEDIUM_REC_TORCH.rec.ensure())
@@ -69,8 +69,8 @@ class PytorchPaddleOCR(TextSystem):
         else:
             detector = ocr_detector(MINERU_4_MODELS_TORCH, self.lang, table=table_ocr, accelerated=not decision.is_cpu)
             det_model_path = str(detector.ensure())
-            if self.ocr_tier == "medium":
-                # 印章链路仍用专用 v4 检测，只升级识别侧。
+            if self.ocr_tier == "medium" and not table_ocr:
+                # 正文与印章链路升 medium 识别；4.5 的表格／Lynx 管线固定 Small Det + Small Rec。
                 rec_model_path = str(PP_OCR_V6_MEDIUM_REC_TORCH.rec.ensure())
             else:
                 rec_model_path = str(MINERU_4_MODELS_TORCH.ocr_rec.ensure())

@@ -1199,7 +1199,12 @@ def test_removed_entries_gone_and_projection_surface_kept(service: tuple[TestCli
     ]:
         assert client.request(method, path).status_code == expected, f"{method} {path}"
     features = client.get("/v1/health").json()["features"]
-    assert set(features) == {"sources", "task_output_formats"}
+    if router_surface:
+        # Router 面仍只聚合 worker 声明的两项能力。
+        assert set(features) == {"sources", "task_output_formats"}
+    else:
+        # 4.5 本地解析面新增能力公告（webhook / output_formats）；fork 的 jobs 面词表仍是 parse_sources。
+        assert set(features) == {"sources", "task_output_formats", "parse_sources", "output_formats", "webhook"}
     assert set(features["sources"]) == {"upload", "url"}
     assert set(features["task_output_formats"]) == {"default", "html", "docx", "latex"}
     assert "task_model_output" not in features

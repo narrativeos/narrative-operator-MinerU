@@ -332,7 +332,7 @@ def _create_atom_model(model_name: str, **kwargs: Any) -> Any:
             from ...config import get_config
 
             tier, decision = resolve_ocr_tier(get_config().model.ocr_tier, device_state)
-            if tier == "medium" and lang != "seal":
+            if tier == "medium" and lang != "seal" and not table_ocr:
                 # 服务器档：det/rec 成对切到 medium；印章链路仍走 ocr_detector 的专用权重。
                 from ..registry import PP_OCR_V6_MEDIUM_DET_ONNX, PP_OCR_V6_MEDIUM_REC_ONNX
 

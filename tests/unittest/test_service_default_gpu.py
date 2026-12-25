@@ -57,10 +57,11 @@ def test_vlm_server_keeps_explicit_cuda_visible_devices(monkeypatch: pytest.Monk
 
 def _run_router(monkeypatch: pytest.MonkeyPatch, *, local_gpus: str, seen: dict[str, str | None]) -> None:
     monkeypatch.setattr(router_cli, "create_app", lambda _settings: object())
+    # 4.5 的 router 入口不再直接持有 uvicorn，经 run_server 缝转发；在这里记录可见设备。
     monkeypatch.setattr(
-        router_cli.uvicorn,
-        "run",
-        lambda _app, **_kwargs: seen.__setitem__("CUDA_VISIBLE_DEVICES", os.environ.get("CUDA_VISIBLE_DEVICES")),
+        router_cli,
+        "run_server",
+        lambda _target, **_kwargs: seen.__setitem__("CUDA_VISIBLE_DEVICES", os.environ.get("CUDA_VISIBLE_DEVICES")),
     )
     router_cli.router_cmd(
         host="127.0.0.1",
@@ -71,6 +72,8 @@ def _run_router(monkeypatch: pytest.MonkeyPatch, *, local_gpus: str, seen: dict[
         worker_host="127.0.0.1",
         worker_tier="standard",
         worker_concurrency=1,
+        # 直接调用绕过 typer，默认值是 OptionInfo 对象；需要把数值参数钉死。
+        task_timeout=3600,
         retention_seconds=None,
         preload_models=False,
         admin_api_key=None,

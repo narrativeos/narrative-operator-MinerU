@@ -68,8 +68,8 @@ def test_medium_rec_paths_point_at_official_exports() -> None:
     # 官方导出文件名固定，MinerU 不改名；torch 用 safetensors，onnx 用 onnx。
     assert PP_OCR_V6_MEDIUM_REC_TORCH.paths["rec"] == "model.safetensors"
     assert PP_OCR_V6_MEDIUM_REC_ONNX.paths["rec"] == "inference.onnx"
-    # 小模型仓库仍保持既有声明，medium 是增量而非替换。
-    assert MINERU_4_MODELS_TORCH.paths["pytorch_paddle"] == "OCR/paddleocr"
+    # 4.5 主仓仍声明 Small 基线（ocr_rec 键），medium 在独立仓里是增量而非替换。
+    assert MINERU_4_MODELS_TORCH.paths["ocr_rec"] == "OCR/paddleocr/ch_PP-OCRv6_small_rec_infer.safetensors"
     assert MINERU_4_MODELS_ONNX.paths["ocr_rec"] == "OCR/paddleocr/ch_PP-OCRv6_small_rec_infer.onnx"
 
 
@@ -113,13 +113,17 @@ def test_resolve_ocr_tier_explicit_beats_device() -> None:
     assert resolve_ocr_tier("small", cuda) == ("small", "explicit:small")
 
 
-def test_describe_formula_variant_tracks_same_device_rule() -> None:
+def test_describe_formula_variant_follows_45_chain_rule() -> None:
+    """4.5.x 起 monitor 标签与 hybrid._resolved_formula_variant 同源。"""
     from mineru.model.ocr.tier import describe_formula_variant
 
     cuda = RuntimeDevice(TorchDeviceSelection("cuda"))
-    assert describe_formula_variant("auto", cuda).endswith("plus-L")
-    assert describe_formula_variant("auto", None) == "auto"
-    assert describe_formula_variant("M", cuda) == "explicit:M"
+    # 设备家族推断退役：auto 不再在 CUDA 上拉 plus-L，默认链是 Plus-M Lite。
+    assert describe_formula_variant("auto", cuda) == "auto→plus-M-Lite"
+    assert describe_formula_variant("auto", None) == "auto→plus-M-Lite"
+    # L 是 fork 增量：显式切换 plus-L 精度链；M 仍指 Lite 链。
+    assert describe_formula_variant("L", cuda) == "explicit:L→plus-L"
+    assert describe_formula_variant("M", cuda) == "explicit:M→plus-M-Lite"
 
 
 def test_small_arch_config_untouched() -> None:
