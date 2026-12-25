@@ -32,7 +32,7 @@ def _function(tree: ast.Module, name: str) -> ast.FunctionDef:
 
 
 def _accepted_params() -> set[str]:
-    launch = _function(_tree("mineru/kit/gradio/app.py"), "launch_gradio")
+    launch = _function(_tree("webui/mineru_webui/app.py"), "launch_gradio")
     return {arg.arg for arg in [*launch.args.args, *launch.args.kwonlyargs]}
 
 

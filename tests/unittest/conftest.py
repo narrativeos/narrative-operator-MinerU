@@ -305,3 +305,19 @@ def _wide_terminal_for_cli_output() -> Iterator[None]:
             os.environ.pop("COLUMNS", None)
         else:
             os.environ["COLUMNS"] = previous
+
+
+@pytest.fixture
+def tiny_model_release(monkeypatch: pytest.MonkeyPatch) -> None:
+    """保留发布清单的完整路径，只把测试模型内容替换为单字节样本。"""
+    import hashlib
+
+    from mineru.model import _release
+
+    manifest = _release.manifest
+
+    def tiny_manifest(name: str) -> dict[str, _release.FileSpec]:
+        """以真实摘要验证小样本，仍可检测缺失、截断及同大小篡改。"""
+        return dict.fromkeys(manifest(name), (1, hashlib.sha256(b"x").hexdigest()))
+
+    monkeypatch.setattr(_release, "manifest", tiny_manifest)

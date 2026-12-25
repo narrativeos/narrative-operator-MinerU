@@ -76,7 +76,6 @@ POST 创建、GET 详情、POST cancel 和本地 PUT 分别返回创建回执、
 ## 单文件 curl 流程 {#curl-example}
 
 下载 [Bash 示例](../../assets/examples/tasks-curl.sh)，准备 `curl`、`jq` 和一个输入文件；先启动本地 API：
-||||||| f0497e0c
 Tasks 与 Files JSON 统一使用 `file_name`；旧字段 `manifest`、`filename` 及新旧混传返回 400。
 
 向 `POST /v1/tasks` 提交 `application/json`：files 每项包含逻辑 file_name、上传文件的 bytes 和可选 sha256sum/page_range，也可提供 URL（bytes 可省略）。禁止传入 client_file_id 或 file_id；服务端生成唯一 file_id，按输入顺序返回，并在上传、查询、取消和产物下载中保持不变。解析选项为 tier/ocr_mode/page_range/output_formats。

@@ -114,3 +114,17 @@ def test_prefer_first_cuda_device_keeps_explicit_choice() -> None:
         env = {"CUDA_VISIBLE_DEVICES": value}
         assert prefer_first_cuda_device(env=env) == value
         assert env == {"CUDA_VISIBLE_DEVICES": value}
+
+
+def test_mps_aliases_share_document_cleanup(monkeypatch: pytest.MonkeyPatch) -> None:
+    """默认设备与显式设备的文档交错时，在最后一份文档退出时同步清理一次。"""
+    from mineru.model.runtime import execution
+
+    monkeypatch.setattr(execution, "_devices", {})
+    cleanup = Mock()
+    execution.acquire_document("mps")
+    execution.acquire_document("mps:0")
+    execution.release_document("mps", cleanup)
+    cleanup.assert_not_called()
+    execution.release_document("mps:0", cleanup)
+    cleanup.assert_called_once_with("mps:0")

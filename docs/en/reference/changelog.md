@@ -2,6 +2,71 @@
 
 This document records the release history of MinerU, including major capability changes, compatibility updates, and notable fixes.
 
+## 4.5.2
+
+CLI tables make it easier to tell files apart in narrow terminals and save full paths to a file.
+
+- **Terminal output.** Resource lists and server status now use borderless tables for better alignment of Chinese and English text. Lists shorten long paths from the left to keep filenames visible. Detail views, watch directories, and rules wrap long fields across lines.
+- **Pipes and redirection.** When you pipe a table to another command or redirect it to a file, MinerU preserves full paths and removes trailing spaces. The `--json` output format is unchanged.
+
+[Full changes](https://github.com/opendatalab/MinerU/compare/mineru-4.5.1-released...mineru-4.5.2-released)
+
+## 4.5.1
+
+Improved PDF layout recognition in the Advanced tier.
+
+- **Headings.** When parsing the PDF text layer, MinerU checks the visible text and position of each page header fragment before merging fragments that form a heading.
+- **Footnotes.** In both text-layer and OCR modes, MinerU can identify footnotes misclassified as body text in the lower half of a page, including continuation lines in the same column. The reading order stays intact.
+- **Tables.** OCR mode preserves the table structure recognized by the vision-language model, so tables such as name lists and two-column glossaries retain their rows and columns.
+
+[Full changes](https://github.com/opendatalab/MinerU/compare/mineru-4.5.0-released...mineru-4.5.1-released)
+
+## 4.5.0
+
+### Scans, photos, and wide foldouts
+
+- **Automatic page correction.** OCR corrects rotation, skew, and perspective by default. The WebUI and Doclib screenshots map detected regions back to the original page.
+- **Panel-by-panel parsing.** Automatic pagination splits wide images from left to right when it detects at least three distinct panels. For eligible single-page wide images without geometric correction, Standard OCR crops small text from the original pixels while preserving the reading order of the full page.
+- **Updated layout detection.** Torch and ONNX now use PP-DocLayoutV4. Flash also uses it to help determine layout and reading order on low-confidence native PDF pages.
+
+### Basic tables, formulas, and speed
+
+- **Automatic table model selection.** Basic uses grid lines and text layout to choose between UNet and LynxTSR. This helps match text, images, and equations to the correct cells.
+- **Smaller model downloads.** PP-FormulaNet Plus-M Lite is the new default formula model. The Basic model bundle is about half the size of the 4.4 bundle, at roughly 433 MB for ONNX or 412 MB for Torch.
+- **Faster multi-page parsing.** Table structure recognition can overlap with text recognition. Supported GPUs can process two page windows concurrently when memory allows.
+
+### WebUI, search, and export
+
+- **Offline document previews.** Preview DOC/DOCX, PPT/PPTX, XLS/XLSX, ODT/ODS/ODP, and RTF files and switch worksheets in the WebUI. The package includes local assets for equations, syntax highlighting, and diagrams.
+- **Search text, titles, and authors.** Doclib improves Chinese tokenization, accent matching, and multilingual search. Existing indexes migrate automatically.
+- **Inline image links.** When MinerU can locate an inline image in a paragraph, it adds a link such as `[IMG-1]` to the image on that page. PDF crops and Basic table-cell crops default to lossless WebP. Tasks and WebUI LaTeX archives include PNG copies and update image references.
+
+### Upgrading from 4.4
+
+- **Installation.** Choose one command below. The `mineru[full]` extra adds inference engines only. If you embed the WebUI, move imports from `mineru.kit.gradio` to `mineru_webui` and mount the [preview asset route](https://github.com/opendatalab/MinerU/blob/mineru-4.5.0-released/webui/README.md#browser-assets).
+- **Offline deployments.** Version 4.5 downloads its own small model bundle and leaves existing directories intact. While online, run `mineru-kit models download --tier basic`. For Standard or Advanced, use `--tier standard`. See [model downloads and verification](../usage/model_source.md#offline-models).
+- **Integrations.** Follow the actual image paths to load `.webp` assets. For overlays, use `extensions.mineru_source_transforms` in Middle JSON. See [output formats](output_files.md). Set `MINERU_MODEL_PAGE_RECTIFICATION=false` to disable page correction or `MINERU_MAX_CONCURRENT_WINDOWS=1` to process one Basic window at a time.
+- **Runtime.** MinerU requires `docvortex>=0.9.2,<0.10`. Windows x64 uses `onnxruntime-windowsml`. On Linux, `full` uses vLLM 0.35.x. The default Docker image uses CUDA 13.2.1. See the [Docker guide](../quick_start/docker_deployment.md) for older environments.
+
+```bash
+# CLI, API, and Doclib
+pip install -U "mineru==4.5.0"
+
+# With WebUI
+pip install -U "mineru[webui]==4.5.0"
+
+# Full inference stack with WebUI
+pip install -U "mineru[all]==4.5.0"
+```
+
+[Full changes](https://github.com/opendatalab/MinerU/compare/mineru-4.4.6-released...mineru-4.5.0-released)
+
+## 4.4.6
+
+- At the default 200 DPI, small PDF pages that still fall short of 1600 pixels on the long edge after regular upscaling can now reach that target when vector content or the resolution of a full-page scan supports it. Larger page images retain their resolution. Flash routing is unchanged.
+- Removed `MINERU_PDF_MAX_UPSCALE_DPI` and `DOCVORTEX_PDF_MAX_UPSCALE_DPI`. The regular limit remains 320 DPI, but eligible small pages can exceed it. The base DPI and automatic upscaling controls remain available. Low-level Python callers can pass `max_upscale_dpi=320` to retain the previous limit. MinerU now requires DocVortex 0.8.8 or later.
+- PP-OCRv6 text detection now runs on MPS on Apple silicon Macs, reducing repeated compilation when processing images of different sizes. The minimum PyTorch version on macOS arm64 is now 2.14.0.
+
 ## 4.4.0
 
 - **Adaptive pagination for long images and long PDF pages**: Automatically split tall images such as long web screenshots and overly long PDF pages into multiple pages with near-standard proportions before parsing. Native PDFs are split as vectors first, preserving the text layer and graphics, and very tall tables are split at complete row boundaries. The CLI, WebUI, API, and Doclib all use the paginated result, and WebUI preview and bidirectional source tracing automatically switch to the PDF that was actually parsed.

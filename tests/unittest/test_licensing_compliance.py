@@ -62,7 +62,7 @@ def test_attribution_constants_match_license_terms() -> None:
 
 def test_online_service_entry_points_carry_attribution() -> None:
     """WebUI 页脚、监控页与每个 FastAPI 服务的公开文档都必须带标识。"""
-    app_source = _read("mineru/kit/gradio/app.py")
+    app_source = _read("webui/mineru_webui/app.py")
     assert "_render_attribution()" in app_source
     monitor = _read("mineru/parser/monitor_page.py")
     assert licensing.ATTRIBUTION_EN in monitor
@@ -75,7 +75,7 @@ def test_online_service_entry_points_carry_attribution() -> None:
 
 def test_gradio_attribution_labels_are_bilingual() -> None:
     """页脚标识走既有双语词典，两个语言都指向 MinerU。"""
-    from mineru.kit.gradio.i18n import MESSAGES
+    from mineru_webui.i18n import MESSAGES
 
     for key in ("attribution_powered", "attribution_license"):
         english, chinese = MESSAGES[key]

@@ -1,6 +1,7 @@
 # Copyright (c) Opendatalab. All rights reserved.
 import os
 from pathlib import Path
+from typing import Any
 
 import torch
 
@@ -39,7 +40,7 @@ def _rename_lkpan_official_key(key: str) -> str:
 
 
 class BaseOCRV20:
-    def __init__(self, config, **kwargs):
+    def __init__(self, config: dict[str, Any], **kwargs: object) -> None:
         self.config = config
         # build_neck 会从 config 里 pop 掉 "name"；官方导出改名需要这个标记，必须在建网前取。
         self._official_neck = (config.get("Neck") or {}).get("name")
@@ -47,11 +48,10 @@ class BaseOCRV20:
         self.ocr_inference_dtype = torch.float32
         self.net.eval()
 
-
-    def build_net(self, **kwargs):
+    def build_net(self, **kwargs: object) -> None:
         self.net = BaseModel(self.config, **kwargs)
 
-    def _resolve_inference_dtype(self, device, precision_override=None):
+    def _resolve_inference_dtype(self, device: str | torch.device, precision_override: str | None = None) -> torch.dtype:
         """根据实例级覆盖、全局常量和设备类型解析 OCR 网络推理精度。"""
         precision = (
             OCR_INFERENCE_PRECISION
@@ -69,7 +69,7 @@ class BaseOCRV20:
             return torch.float32
         return torch.float16
 
-    def _apply_inference_precision(self, device, precision_override=None):
+    def _apply_inference_precision(self, device: str | torch.device, precision_override: str | None = None) -> None:
         """将 OCR 网络移动到目标设备，并按实例级覆盖或默认规则设置精度。"""
         self.net.to(device)
         self.ocr_inference_dtype = self._resolve_inference_dtype(
@@ -79,7 +79,7 @@ class BaseOCRV20:
         if self.ocr_inference_dtype == torch.float16:
             self.net.to(dtype=torch.float16)
 
-    def _to_inference_dtype(self, tensor):
+    def _to_inference_dtype(self, tensor: torch.Tensor) -> torch.Tensor:
         """将浮点输入 tensor 转为 OCR 推理精度，整型/布尔辅助输入保持原 dtype。"""
         if torch.is_tensor(tensor) and torch.is_floating_point(tensor):
             inference_dtype = getattr(self, "ocr_inference_dtype", torch.float32)
@@ -87,42 +87,30 @@ class BaseOCRV20:
         return tensor
 
     @staticmethod
-    def _is_safetensors_path(weights_path):
-        """判断权重文件是否为 safetensors 格式。"""
-        return Path(weights_path).suffix == ".safetensors"
+    def _load_weight_file(weights_path: str | Path) -> dict[str, torch.Tensor]:
+        """仅接受 safetensors 格式的 OCR 权重，统一加载到 CPU。"""
+        if Path(weights_path).suffix.lower() != ".safetensors":
+            raise ValueError(f"OCR weights must use the .safetensors extension: {weights_path}")
+
+        from safetensors.torch import load_file
+
+        return load_file(str(weights_path), device="cpu")
 
     @staticmethod
-    def _load_weight_file(weights_path):
-        """根据文件后缀选择 safetensors 或 torch 原生加载方式。"""
-        if BaseOCRV20._is_safetensors_path(weights_path):
-            from safetensors.torch import load_file
-
-            return load_file(str(weights_path), device="cpu")
-        try:
-            return torch.load(weights_path, map_location="cpu", weights_only=True)
-        except TypeError:
-            return torch.load(weights_path, map_location="cpu")
-
-    @staticmethod
-    def _normalize_ppocrv6_state_dict(weights, weights_path):
-        """归一化 HF OCR safetensors 的外层 `model.` 前缀。"""
-        if not BaseOCRV20._is_safetensors_path(weights_path):
+    def _normalize_ppocrv6_state_dict(weights: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
+        """去掉 PP-OCRv6 的外层 `model.` 前缀，无前缀的印章权重直接复用。"""
+        if not any(key.startswith("model.") for key in weights):
             return weights
-        if not any(key.startswith("model.") for key in weights.keys()):
-            return weights
-        return {
-            key.removeprefix("model."): value
-            for key, value in weights.items()
-        }
+        return {key.removeprefix("model."): value for key, value in weights.items()}
 
-    def read_pytorch_weights(self, weights_path):
-        """读取 PyTorch OCR 权重，并兼容 PP-OCRv6 safetensors。"""
+    def read_pytorch_weights(self, weights_path: str | Path) -> dict[str, torch.Tensor]:
+        """读取 OCR safetensors 权重并归一化参数名。"""
         if not os.path.exists(weights_path):
-            raise FileNotFoundError('{} is not existed.'.format(weights_path))
+            raise FileNotFoundError(f"OCR weights not found: {weights_path}")
         weights = self._load_weight_file(weights_path)
-        return self._normalize_ppocrv6_state_dict(weights, weights_path)
+        return self._normalize_ppocrv6_state_dict(weights)
 
-    def get_out_channels(self, weights):
+    def get_out_channels(self, weights: dict[str, torch.Tensor]) -> int:
         """从权重结构推断识别输出通道数。"""
         if "head.head.weight" in weights:
             # PP-OCRv6 safetensors 的识别分类层固定命名为 head.head。
@@ -133,19 +121,19 @@ class BaseOCRV20:
             out_channels = list(weights.values())[-1].numpy().shape[0]
         return out_channels
 
-    def load_state_dict(self, weights):
+    def load_state_dict(self, weights: dict[str, torch.Tensor]) -> None:
         self.net.load_state_dict(weights)
         # print('weights is loaded.')
 
-    def load_pytorch_weights(self, weights_path):
-        """加载 PyTorch OCR 权重，按后缀兼容 safetensors；LKPAN 导出额外归一键名。"""
+    def load_pytorch_weights(self, weights_path: str | Path) -> None:
+        """将归一化后的 safetensors 权重载入 OCR 网络；LKPAN 导出额外归一键名。"""
         weights = self.read_pytorch_weights(weights_path)
         if self._official_neck == "LKPAN":
             weights = {_rename_lkpan_official_key(key): value for key, value in weights.items()}
         self.net.load_state_dict(weights)
         # print('model is loaded: {}'.format(weights_path))
 
-    def inference(self, inputs):
+    def inference(self, inputs: torch.Tensor) -> torch.Tensor | dict[str, torch.Tensor]:
         with torch.inference_mode():
             infer = self.net(inputs)
         return infer

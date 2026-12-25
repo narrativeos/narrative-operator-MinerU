@@ -18,7 +18,7 @@ import mineru
 from mineru.doclib.services import parse_execution_svc
 from mineru.doclib.types import ParseRequest
 from mineru.kit.commands.parse import parse_cmd
-from mineru.kit.gradio import conversion_service
+from mineru_webui import conversion_service
 from mineru.kit.router import tasks as router_tasks
 from mineru.parser import MinerUApiParser, MinerUParser, parse, parse_async
 from mineru.parser.api_server import CreateJobRequest

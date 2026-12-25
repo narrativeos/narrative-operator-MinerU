@@ -703,3 +703,86 @@ def test_native_script_ownership_propagates_only_when_content_is_filled() -> Non
     assert filled_block["content"][1]["styles"] == ["superscript"]
     assert inline_text(existing_block["content"]) == "literal <sup>text</sup>"
     assert PDF_NATIVE_SCRIPT_MARKUP_KEY not in filled_block
+
+
+def test_code_projects_indentation_blank_rows_and_inline_equations() -> None:
+    """行号按右边界对齐；行内公式不参与估算字宽，空白行由垂直距离决定。"""
+    lines = [
+        _AnalyzeLine(
+            (5, 0, 100, 10),
+            [
+                _AnalyzeSpan(ContentType.TEXT, (25, 0, 85, 10), "int DeadCode"),
+                _AnalyzeSpan(ContentType.TEXT, (5, 0, 10, 10), "1"),
+            ],
+        ),
+        _AnalyzeLine(
+            (0, 30, 100, 40),
+            [
+                _AnalyzeSpan(ContentType.TEXT, (0, 30, 10, 40), "10"),
+                _AnalyzeSpan(ContentType.INLINE_EQUATION, (35, 30, 36, 40), "y=y+2"),
+            ],
+        ),
+    ]
+    assert text_content._lines_to_block_content(lines, BlockType.CODE) == " 1   int DeadCode\n\n10     \\(y=y+2\\)"
+    code = text_content._lines_to_block_content(lines, BlockType.CODE)
+    block = {"type": BlockType.CODE, "bbox": [0, 0, 1, 1], "content": "  \n" + code + "  \n "}
+    normalization._normalize_pdf_model_list([[block]])
+    assert block["type"] == RAW_ALGORITHM
+    assert inline_text(block["content"]) == " 1   int DeadCode\n\n10     y=y+2"
+    lines[1].spans[1].content_format = "text_with_inline_math"
+    assert text_content._lines_to_block_content(lines, BlockType.CODE).endswith("10     y=y+2")
+
+
+@pytest.mark.parametrize("second_box", [(2, 0, 2, 4), (0, 0, float("nan"), 10)])
+def test_code_projection_falls_back_for_invalid_geometry(second_box: tuple[float, ...]) -> None:
+    """无效框沿用输入组行，不引入虚假的缩进。"""
+    lines = _build_text_lines("first", "second")
+    lines[0].spans[0].bbox = (0, 0, 5, 20)
+    lines[1].spans[0].bbox = second_box
+    assert text_content._lines_to_block_content(lines, BlockType.CODE) == "first\nsecond"
+
+
+@pytest.mark.parametrize("preserve_vertical", [False, True])
+def test_layout_vertical_hint_for_short_ocr_fragments(preserve_vertical: bool) -> None:
+    """同一竖列的短框仅在保留版面提示时从上往下组行，提示不进入输出块。"""
+    raw = [[{"label": "vertical_text", "bbox": [10, 10, 30, 90]}]]
+    with Image.new("RGB", (100, 100)) as image:
+        blocks = layout._build_vl_style_layout_blocks(raw, [image], preserve_vertical=preserve_vertical)[0]
+    spans = [
+        _AnalyzeSpan(ContentType.TEXT, (12, 58, 26, 73), "乙"),
+        _AnalyzeSpan(ContentType.TEXT, (13, 19, 27, 34), "甲"),
+    ]
+    lines = text_content._group_page_spans_by_block(blocks, spans, (100, 100), {BlockType.TEXT})[0]
+    assert [line.is_vertical for line in lines] == ([True] if preserve_vertical else [False, False])
+    assert [span.content for line in lines for span in line.spans] == ["甲", "乙"]
+    assert blocks == [{"type": BlockType.TEXT, "bbox": [0.1, 0.1, 0.3, 0.9], "angle": 0}]
+
+
+@pytest.mark.parametrize(
+    ("bbox", "second", "span_type"),
+    [
+        ((0, 0, 30, 60), (10, 40, 20, 50), ContentType.TEXT),
+        ((0, 0, 30, 90), (0, 40, 25, 50), ContentType.TEXT),
+        ((0, 0, 30, 90), (20, 40, 30, 50), ContentType.TEXT),
+        ((0, 0, 30, 90), (10, 40, 20, 50), ContentType.INLINE_EQUATION),
+    ],
+)
+def test_vertical_hint_keeps_ambiguous_fragments_separate(
+    bbox: tuple[int, ...], second: tuple[int, ...], span_type: str
+) -> None:
+    """短标题、明确横行、错列或穿插公式时，竖排标签不能强行拼接。"""
+    spans = [_AnalyzeSpan(ContentType.TEXT, (10, 10, 20, 20), "上"), _AnalyzeSpan(span_type, second, "下")]
+    lines = text_content.group_spans_to_lines(spans, vertical_bbox=bbox)
+    assert [line.is_vertical for line in lines] == [False, False]
+
+
+def test_code_projection_preserves_offset_vertical_columns() -> None:
+    """右侧竖列起点明显偏低时，仍沿用列内从上到下的阅读顺序。"""
+    spans = [
+        _AnalyzeSpan(ContentType.TEXT, (49, 80, 54, 100), "second"),
+        _AnalyzeSpan(ContentType.TEXT, (50, 50, 55, 70), "first"),
+        _AnalyzeSpan(ContentType.TEXT, (30, 0, 35, 20), "third"),
+    ]
+    lines = text_content.group_spans_to_lines(spans)
+    assert [[span.content for span in line.spans] for line in lines] == [["first", "second"], ["third"]]
+    assert text_content._lines_to_block_content(lines, BlockType.CODE) == "first second\nthird"

@@ -2244,11 +2244,10 @@ def _preload_local_models() -> None:
     context = HybridLocalModelContextSingleton().get_model()
     manager = context.atom_model_manager
     manager.get_atom_model(atom_model_name=AtomicModelName.TableOrientationCls)
-    manager.get_atom_model(atom_model_name=AtomicModelName.TableCls)
     # 表格模型的语言必须跟 `HybridLocalModelContext` 的运行时缓存键一致（它自
-    # `get_wireless_table_model` / `get_wired_table_model` 里写死 `lang="ch"`）。把启动期的
+    # `get_lynx_table_model` / `get_wired_table_model` 里写死 `lang="ch"`）。把启动期的
     # `--language` 传进来会预热一个运行时永远不会要的变体：多占一份显存，真正要用的那个仍是冷的。
-    manager.get_atom_model(atom_model_name=AtomicModelName.WirelessTable, lang="ch")
+    manager.get_atom_model(atom_model_name=AtomicModelName.LynxTable, lang="ch")
     manager.get_atom_model(atom_model_name=AtomicModelName.WiredTable, lang="ch")
     manager.get_atom_model(atom_model_name=AtomicModelName.OCR, lang="seal")
 
@@ -2441,7 +2440,7 @@ def _remote_vlm_idle_status(vlm_config: VlmConfig, timeout: float) -> dict[str, 
 
 def create_app(
     *,
-    upload_dir: str = "",
+    upload_dir: str | None = None,
     tiers: Collection[Tier] | None = None,
     concurrency: int = 1,
     url_timeout: int = 60,
@@ -2465,7 +2464,8 @@ def create_app(
     Parameters
     ----------
     upload_dir:
-        Directory for uploaded files and parse artifacts.
+        Directory for uploaded files and parse artifacts. If omitted, the server
+        creates a temporary directory and removes it on shutdown.
     tiers:
         Exact request tiers this server accepts.  Omit to publish the tiers
         recommended for this host at startup; an explicit non-empty collection
@@ -2516,7 +2516,6 @@ def create_app(
         托管宿主可显式接收实际执行与清理生命周期；普通内嵌调用无需提供。
     """
     task_timeout_seconds = validate_timeout(task_timeout_seconds, "task_timeout_seconds")
-    upload_dir = upload_dir or ""
     vlm_config = (vlm_config if vlm_config is not None else get_config().model.vlm).model_copy(deep=True)
     # 显式 `tiers=` 是人工声明的精确集合，跳过启动校准；省略才按本次启动的实测能力选档（上游同形）。
     server_tiers = resolve_server_tiers(tiers, vlm_config=vlm_config)
@@ -2876,6 +2875,24 @@ def _build_server_log_config(log_level: str) -> dict[str, Any]:
     return log_config
 
 
+class _OptionalDirectoryPath(click.ParamType):
+    name = "directory"
+
+    def __init__(self) -> None:
+        """复用 Click 的目录校验和路径解析规则。"""
+        self._path = click.Path(file_okay=False, writable=True, resolve_path=True)
+
+    def convert(self, value: Any, param: click.Parameter | None, ctx: click.Context) -> str | None:
+        """在路径解析前将空值视为未指定，避免将空字符串解析为当前目录。"""
+        if value is None or (isinstance(value, (str, bytes)) and not value):
+            return None
+        return os.fsdecode(self._path.convert(value, param, ctx))
+
+    def shell_complete(self, ctx: click.Context, param: click.Parameter, incomplete: str) -> list[str]:
+        """保留 Click 原生的目录补全行为。"""
+        return self._path.shell_complete(ctx, param, incomplete)
+
+
 @click.command()
 @click.option("--host", default="127.0.0.1", help="Server host")
 @click.option("--port", default=8000, type=int, help="Server port")
@@ -2891,9 +2908,9 @@ def _build_server_log_config(log_level: str) -> dict[str, Any]:
 )
 @click.option(
     "--upload-dir",
-    default="",
+    default=None,
     help="Upload directory (default: auto-created temp dir)",
-    type=click.Path(file_okay=False, writable=True, resolve_path=True),
+    type=_OptionalDirectoryPath(),
 )
 @click.option(
     "--tier",
@@ -3003,7 +3020,7 @@ def _build_server_log_config(log_level: str) -> dict[str, Any]:
 def main(
     host: str,
     port: int,
-    upload_dir: str,
+    upload_dir: str | None,
     tier: ServerTier | None,
     concurrency: int,
     url_timeout: int,
@@ -3095,18 +3112,18 @@ def main(
             control_watcher.close()
         raise click.ClickException(str(exc)) from exc
 
-    config = uvicorn.Config(
-        application,
-        host=host,
-        port=port,
-        log_level=server_log_level,
-        log_config=_build_server_log_config(server_log_level),
-    )
-    server = ServerWithDocs(config, docs_path="/docs" if application.openapi_url is not None else None)
-    server_ref[0] = server
-    if shutdown_requested.is_set():
-        server.should_exit = True
     try:
+        config = uvicorn.Config(
+            application,
+            host=host,
+            port=port,
+            log_level=server_log_level,
+            log_config=_build_server_log_config(server_log_level),
+        )
+        server = ServerWithDocs(config, docs_path="/docs" if application.openapi_url is not None else None)
+        server_ref[0] = server
+        if shutdown_requested.is_set():
+            server.should_exit = True
         server.run()
     except KeyboardInterrupt:
         # Uvicorn 关闭后会重新触发 SIGINT；在服务边界消费正常中断，避免 Click 转为 Abort。
@@ -3114,6 +3131,11 @@ def main(
     finally:
         if control_watcher is not None:
             control_watcher.close()
+        # 上游 4.5 语义：启动失败时可能尚未进入 FastAPI 生命周期，只回收自动创建的临时目录。
+        if not upload_dir:
+            temp_upload_dir = getattr(getattr(application, "state", None), "upload_dir", None)
+            if isinstance(temp_upload_dir, pathlib.Path) and temp_upload_dir.exists():
+                shutil.rmtree(temp_upload_dir, ignore_errors=True)
 
 
 # ═══════════════════════════════════════════════════════════════════════

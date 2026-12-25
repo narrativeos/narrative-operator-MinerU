@@ -1,6 +1,6 @@
 # 当前待办与待决问题
 
-本页是后续工作的唯一索引，不授权自动执行历史计划。整理基于 4.1.2；标为“待复核”的项目来自旧评审，
+本页是后续工作的唯一索引，不授权自动执行历史计划。D-01 至 D-12 基于 4.1.2 整理。标为“待复核”的项目来自旧评审，
 领取前必须用当前调用链和回归验证仍然存在，不把旧报告的“未处理”直接当作当前缺陷。
 
 ## 已收敛，不再重复排期
@@ -70,6 +70,62 @@ CLI 文档收口移出）与 `test_api_model_ownership`
 | D-32 | `mineru/kit/router/workers.py:apply_to_env()` 把 Router 配置写进**父进程** `os.environ`（为 uvicorn reload 的子进程准备环境），是一个跨组件、跨用例的泄漏面 | **已关闭（2026-11-13）**，且**记下的收口方向不可实现**：uvicorn 的内建 reloader 不接受 `env=`，环境变量是 reload 子进程唯一的配置通道。写入者也不是产品路径而是 `tests/unittest/test_kit_commands.py:944` 在测试进程内跑 `router --reload`——一条命令之后 `os.environ` 永久留下 7 个键（含 `MINERU_API_RETENTION_SECONDS=86400`，探针实测）。三条通道分开看：非 reload 分支 `create_app(settings)` 直接拿对象、写环境**没有读者**；reload 分支必须写，但没必要写得比那次 `run` 更长；保留期**从来没有消费者**（`from_env()` 不读它，托管 worker 命令行显式带 `--retention-seconds`）。改法：`apply_to_env()` 拆成 `as_env_mapping()` + `env_scope()` 上下文（进入写入、退出逐项还原到先前的值或缺失状态），cli 只在 reload 分支 `with` 使用，非 reload 分支不再碰环境；新门 `test_router_reload_restores_process_environment` 钉住「运行期确实写入／保留期不在通道里／返回后一个键不剩」；parity 门扩到 router→api-server 这条边；reload 路径经探针复核仍拿得到配置。同轮把 `test_managed_process_control_works_across_subprocess` 那 3 秒「等待关闭确认」的预算改为覆盖子进程冷导入（父侧 30s／子侧 35s）并把 `returncode`／stdout／stderr 放进断言消息——**该测试本轮未复现**（单跑 0.07s，16 busy loop 下 12 次全绿，只在完整套件里红），机制是推断，取证边界写在 `upstream-behavior-review.md` D-32。同轮把 `test_runtime_ownership::test_owner_close_waits_for_document_and_allows_its_lazy_models` 的 3 秒**线程调度**安全阀抬到 30 秒（该测试单跑 0.07s，不是慢测试；本轮身份跑结束时一分钟负载 460），语义断言 `closing.result(timeout=0.05)` 保持不动；同文件其余 10 多处同类安全阀**没有批量改**，因为它们没红过。身份门禁本轮 **no new red**（failing 2，单跑均通过）；`test_gradio_lifecycle::test_real_launch_queue_and_first_interrupt` 仍是唯一没查清为什么对负载敏感的已知条目 |
 | D-33 | `test_gradio_lifecycle::test_real_launch_queue_and_first_interrupt` 是唯一**没有查清**为什么对负载敏感的已知条目 | **待办（2026-11-13 记）**。它真的起 Gradio 服务并用 `gradio_client` 开两个会话跑上传与排队，外层预算 50 秒。前两条同名标签（router 传输、CLI 接线）最后都被证明是**真缺陷**，所以这条不接受「负载敏感」结案：要么给出可复现的确定性最小复现（像 D-30 用假 httpx transport 那样在秒级钉住），要么指出它内部哪一段等待覆盖的是调度／启动而不是断言。取证入口：单跑该测试并打印各阶段耗时（服务启动 → `config` 200 → 两个 `Client` 建连 → 两次提交 → 首次 SIGINT） |
 | D-34 | 独立 `vlm-server` 进程的显存没有空闲回收路径：默认 `api` 拓扑里 vLLM 预分配那一份（实测 9310 MiB）在服务空闲 19 小时后仍整份占着，而 `/monitor/state` 已经报 `model_status: unloaded` | **vLLM 已收口（2026-11-21，方案 A）**：`mineru/kit/vlm_server/vllm_server.py` 默认给 `vllm serve` 追加 `--enable-sleep-mode` 与自有 ASGI middleware `mineru/model/vlm/idle_sleep.py`，在本进程内做「空闲 `sleep(level=1, mode=wait)` + 推理前 `wake_up`」，TTL 复用 `model.idle_ttl_s`，`MINERU_VLM_IDLE_SLEEP=0` 可关。实测 sleep 4472→842 MiB／1.6s、wake 0.77s、首个请求 0.90s；宿主内存睡眠期间多约 3.4 GiB。不开 `VLLM_SERVER_DEV_MODE`（那会暴露 `/rpc`、`/cache/*`），改由 middleware 直接调引擎客户端，并自带只读 `GET /v1/idle_status` 供监控页显示 `sleeping`。测试见 `tests/unittest/test_vlm_idle_sleep.py`；方案与全部实测见 [ADR-0045](./decisions/0045-vlm-server-idle-vram.md)。活动口径必须排除 `/v1/models`，否则监控页的轮询让它永远不睡。同轮已落地 `clean_memory` 的 gc→empty_cache 顺序修复（本进程那半边，需重启生效） |
+| D-35 | [4.5 迭代计划 · Basic PDF 双窗口调度](#basic-window-scheduling) | 已按所选设备自动开启。待补原生 Linux、低内存和真实长文档验证 |
+| D-36 | Windows 与 Linux 的 ONNX 推理路径统一 | 4.5 在 Windows x64 迁移到 [Windows ML + WebGPU](onnx-device.md#installation)，各厂商保留混合路径。后续固定运行时、权重和公式输入，优先解决 Intel 公式耗时和比较符误识别，复测 AMD 双窗口吞吐后再评估统一使用 WebGPU |
+
+## 4.5 迭代计划 · Basic PDF 双窗口调度 {#basic-window-scheduling}
+
+**本轮目标是缩短 Basic 长 PDF 和批量 OCR 的处理时间。** Torch MPS 与 CUDA 同批开发，ONNX GPU 复用调度逻辑。
+Windows 和 Linux 选中 NVIDIA 或 AMD GPU、macOS 选中 Torch MPS 时默认允许双窗口。保留现有后端选型、ORT 版本约束和默认 64 页分窗。
+首轮覆盖 Basic PDF 强制 OCR 及自动分类后走 OCR 的路径。保留同步批量的文件顺序和现有 API 语义。
+
+### 排期依据
+
+以下为 dev `5ecbcb97d` 隔离原型的强制 OCR 热跑。三份原件共 29 页，重复拼接成 128 页后按 64 + 64 处理。
+单文档对比包含窗口调度、PDF 句柄和缓存回收变化。结果只用于安排开发优先级。
+
+| 128 页单文档 | 原调度 → 双窗口 | 耗时降幅 | 资源与验证边界 |
+|---|---:|---:|---|
+| Apple M6 24 GiB · Torch MPS | 85.10 → 71.96 秒 | 15.43% | 两轮，MPS 驱动分配峰值平均增加 1.02 GiB。首轮系统发生换出，反序复测无新增换出 |
+| RTX 3060 Ti · Torch CUDA | 143.36 → 115.01 秒 | 19.78% | 两轮，进程工作集峰值平均增加 1.96 GiB，Torch 分配峰值增加 290 MiB |
+| AMD 8060S · ONNX DML + WebGPU | 215.42 → 167.70 秒 | 22.16% | 单轮，保留跨后端执行互斥，进程工作集峰值由 5,938 增至 6,668 MiB |
+
+Mac 三文档保持两路输入，整批从 21.24 秒降到 18.65 秒，减少 12.19%。与逐份串行相比，整批耗时减少 15.71%，
+首份完成时间从 8.34 秒延长到 12.54 秒。含预热的 39 份输出逐一与各自基准比较，Markdown 和完整 Middle JSON 均一致。
+仍需验证低内存机型、真实长文档和长短任务混跑。
+
+### 实施顺序
+
+1. **管理共享资源和内存。** 在 `mineru/model/runtime/execution.py` 按进程内的实际运行设备管理窗口名额。
+   复用[运行时设备选择](decisions/0036-process-runtime-device.md)，避免把 ONNX GPU 的本地 `cpu` 标记当作纯 CPU。
+   分配页图前申请名额，取消或失败后停止派发，等在途工作和资源清理结束再归还。保留 PDFium 共享锁和文档租约。
+   设备仍有窗口工作时避免清缓存，所有者退出后核验回收。派发第二窗前检查页图预估、可用内存和加速器余量。
+   MPS 还要检查系统内存压力，避免重复累加共享内存指标。预算不足时保持原分窗和后端，等待当前窗结束。
+2. **先让两份 Basic 文档交错执行。** 在 `mineru/backend/analysis/pdf/window.py` 的模型调用处保护共享实例，分开版面、公式、
+   表格、检测、识别和印章。跨档位或跨阶段复用同一实例时共用保护，特别核对正文、表格和公式编号的 OCR。
+   CUDA 按模型互斥。MPS 跨窗口共享推理锁，避免 Metal 命令编码冲突。WebGPU 保留进程级执行锁。Windows 混合路径须让 DML 与 WebGPU 共用可重入执行锁，
+   覆盖普通推理和公式解码的 I/O 绑定、上传与读回。三台 Windows 直接去掉外层锁均发生过原生崩溃，禁止以此方式启用。
+3. **再支持一份长 PDF 滚动并发。** 在 `mineru/backend/analysis/pdf/window.py` 沿用既有窗口边界。每窗独立管理 PDF 句柄、
+   页图和几何回填，按原页序归并并只做一次文档后处理。限制在途窗口及等待归并的结果，避免慢窗导致后续页图堆积。
+   短文档不为并发改小分窗。第二个任务排队后，下一空闲名额优先给它，避免长文档持续占用两窗。
+4. **按设备自动调度。** `MINERU_MAX_CONCURRENT_WINDOWS` 默认为 `auto`，跨文档和单文档使用同一设备策略。
+   Intel、未知设备和 CPU 默认沿用原调度。`1` 恢复原调度，`2` 允许支持的 GPU 尝试双窗口，仍受资源和安全条件限制。
+
+API 的 `--concurrency` 仍限制任务数，默认 1。一个长任务可使用两窗，多个 Basic 任务共用同一设备的两个名额。
+VLM 请求并发额度独立，详见[现有异步运行时](../native-async-analysis.md)。
+
+### 验收与回退
+
+| 验收项 | 覆盖与放行条件 |
+|---|---|
+| 正确性 | 同版本、同权重、同后端、同分窗比较原调度与候选。覆盖强制和自动 OCR、1／64／65／128／129 页边界、至少 256 页的真实长 PDF，以及旋转页、公式、跨页表格和指定页范围。核对 Markdown、完整 Middle JSON、素材、页序和几何，未解释的差异阻止该路径自动启用 |
+| 性能与内存 | 分别测单文档、两路文档、长短混跑。冷启动单列，热跑正反序重复，记录整批、首份、排队、各阶段、峰值和批末内存。验证低内存 Mac 与 CUDA 显存不足时只派一窗。收益无法复现或持续换出时保留原调度 |
+| 稳定性 | 覆盖 CLI、SDK、API、WebUI，测试任务并发 1、2、4，混合档位、乱序完成、排队与执行中取消、异常、模型卸载和连续运行。检查实际在途数、无资源泄漏、无死锁、无静默 CPU 回退，失败或取消后不发布残缺结果 |
+| 平台 | 三台 Windows 分别核对实际执行后端。Intel 单独定位 DML 与 llama.cpp Vulkan 交错时的设备丢失，验证跨引擎隔离和故障传播。Windows 模拟 Linux 未覆盖原生驱动，需补原生 Linux WebGPU 实测。各后端独立回退 |
+
+**后续迭代。** Standard 暂保留本地阶段锁，仅评估等待 VLM 时提前准备下一窗。AMD 和 RTX 的 Standard、Advanced
+三文档全文对照中，VLM 调用覆盖整批用时的 93.7%–97.0%，缩小本地锁均未提速。Advanced、Flash、纯 CPU 维持现状。
+独立 Session 并发不纳入双窗口调度。Windows 运行时迁移和纯 WebGPU 评估单独跟踪，见 D-36。
 
 ## 证据与历史背景
 

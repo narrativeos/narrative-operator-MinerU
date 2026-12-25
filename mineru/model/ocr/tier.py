@@ -78,13 +78,12 @@ def describe_ocr_tier(configured: str, device: RuntimeDevice | None) -> str:
 def describe_formula_variant(configured: str, device: RuntimeDevice | None) -> str:
     """monitor 用：公式模型档位的显式决策说明。
 
-    auto 规则与 OCR 同源：CUDA 家族用 plus-L（约 182M 参数），其余 plus-M
-    （约 154M）。plus-L 走独立 HF 仓库 ``PP-FormulaNet_plus-L_safetensors``。
+    4.5.x 起与 ``hybrid._resolved_formula_variant`` 同源：auto/M 走 Plus-M Lite
+    默认链，设备家族推断退役；``L`` 为 fork 增量，显式切换 plus-L 精度链
+    （约 182M 参数，独立 HF 仓库 ``PP-FormulaNet_plus-L_safetensors``，
+    ONNX 后端未接入时回退 Lite）。``device`` 仅为调用方形态保留。
     """
     if configured != "auto":
-        return f"explicit:{configured}"
-    if device is None:
-        return "auto"
-    variant = "L" if _is_cuda_family(device) else "M"
-    reason = "cuda" if variant == "L" else str(device.selection.device)
-    return f"auto:{reason}→plus-{variant}"
+        chain = "plus-L" if configured == "L" else "plus-M-Lite"
+        return f"explicit:{configured}→{chain}"
+    return "auto→plus-M-Lite"

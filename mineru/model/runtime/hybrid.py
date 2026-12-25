@@ -14,7 +14,7 @@ from loguru import logger
 from ...utils.timing import stage_timer
 
 from ..ocr.language import normalize_ocr_model_lang
-from ..ocr.resources import PPOCRV6_DICT_PATH
+from ..ocr.resources import PPOCRV6_DICT_PATH, ocr_detector
 from ..registry import MINERU_4_MODELS_ONNX, small_model_repo
 from .contracts import AtomicModelName
 from .local_cache import (
@@ -29,10 +29,9 @@ from .ownership import RuntimeOwner
 
 if TYPE_CHECKING:
     from ..table.cls.mineru_table_ori_cls import MineruTableOrientationClsModel
-    from ..table.cls.paddle_table_cls import PaddleTableClsModel
-    from ..table.rec.slanet_plus.main import PaddleTableModel
+    from ..table.rec.lynxtsr.main import LynxTSR
     from ..table.rec.unet_table.main import UnetTableModel
-    from ..layout.pp_doclayoutv2 import PPDocLayoutV2LayoutModel
+    from ..layout.pp_doclayout_v4 import PPDocLayoutV4LayoutModel
     from ..mfr.pp_formulanet.predict_formula import FormulaRecognizer
     from ..ocr.pytorch_paddle import PytorchPaddleOCR
 
@@ -97,25 +96,12 @@ def table_orientation_cls_model_init(
 
     atom_model_manager = AtomModelSingleton()
     ocr_engine = atom_model_manager.get_atom_model(
-        atom_model_name=AtomicModelName.OCR,
+        atom_model_name=AtomicModelName.TableOCR,
         small_backend=small_backend,
         device=device,
-        det_db_box_thresh=0.5,
-        det_db_unclip_ratio=1.6,
         lang="ch",
-        enable_merge_det_boxes=False,
     )
-    cls_model = MineruTableOrientationClsModel(ocr_engine)
-    return cls_model
-
-
-def table_cls_model_init(small_backend: str | None = None) -> PaddleTableClsModel:
-    """初始化有线与无线表格类型分类模型。"""
-    from ..table.cls.paddle_table_cls import PaddleTableClsModel
-
-    return PaddleTableClsModel(
-        model_path=str(small_model_repo(small_backend).paddle_table_cls.ensure()), small_backend=small_backend
-    )
+    return MineruTableOrientationClsModel(ocr_engine, det_lock=ocr_engine.table_ocr_lock)
 
 
 def wired_table_model_init(
@@ -126,13 +112,10 @@ def wired_table_model_init(
 
     atom_model_manager = AtomModelSingleton()
     ocr_engine = atom_model_manager.get_atom_model(
-        atom_model_name=AtomicModelName.OCR,
+        atom_model_name=AtomicModelName.TableOCR,
         small_backend=small_backend,
         device=device,
-        det_db_box_thresh=0.5,
-        det_db_unclip_ratio=1.6,
         lang=lang,
-        enable_merge_det_boxes=False,
     )
     table_model = UnetTableModel(
         ocr_engine, model_path=str(small_model_repo(small_backend).unet_structure.ensure()), small_backend=small_backend
@@ -140,58 +123,51 @@ def wired_table_model_init(
     return table_model
 
 
-def wireless_table_model_init(
-    lang: str | None = None, *, small_backend: str | None = None, device: str | None = None
-) -> PaddleTableModel:
-    """初始化无线表格识别模型，并注入指定语言的 OCR 引擎。"""
-    from ..table.rec.slanet_plus.main import PaddleTableModel
+def lynx_table_model_init(lang: str | None = None, *, small_backend: str | None = None, device: str | None = None) -> LynxTSR:
+    """初始化 LynxTSR 表格识别模型，并注入指定语言的 OCR 引擎。"""
+    from ..table.rec.lynxtsr.main import LynxTSR
 
     atom_model_manager = AtomModelSingleton()
     ocr_engine = atom_model_manager.get_atom_model(
-        atom_model_name=AtomicModelName.OCR,
+        atom_model_name=AtomicModelName.TableOCR,
         small_backend=small_backend,
         device=device,
-        det_db_box_thresh=0.5,
-        det_db_unclip_ratio=1.6,
         lang=lang,
-        enable_merge_det_boxes=False,
     )
-    table_model = PaddleTableModel(
-        ocr_engine, model_path=str(small_model_repo(small_backend).slanet_plus.ensure()), small_backend=small_backend
+    repo = small_model_repo(small_backend)
+    return LynxTSR(
+        str(repo.lynxtsr_splitter.ensure()), str(repo.lynxtsr_head.ensure()), ocr_engine, small_backend=small_backend
     )
-    return table_model
 
 
 def _resolved_formula_variant(kwargs: dict) -> str:
-    """解析公式模型档位：显式配置优先，auto 按设备家族推断。"""
-    from ...config import get_config
-    from ..ocr.tier import _is_cuda_family
-    from .device_state import resolve_model_device
+    """解析公式模型档位：显式配置优先；4.5.x 起 auto 走 Plus-M Lite 链。
 
-    configured = get_config().model.formula_variant
-    device_state = resolve_model_device(kwargs.get("small_backend"), kwargs.get("device"))
-    if configured != "auto":
-        return configured
-    return "L" if _is_cuda_family(device_state) else "M"
+    4.4.x 的 auto 曾按设备家族推断 plus-L；4.5 把默认链换成上游的 Plus-M Lite
+    （紧凑词表 + 草稿解码器），fork 保留 plus-L 精度链，仅在显式配置 `L` 时启用。
+    """
+    from ...config import get_config
+
+    return get_config().model.formula_variant  # auto / M 走 Lite 链；L 走 plus-L
 
 
 def mfr_model_init(weight_dir: str, device: str = "cpu", *, variant: str = "M") -> "FormulaRecognizer":
-    """初始化 Torch 公式模型，按档位选 plus-M 或 plus-L，精度由设备策略决定。"""
+    """初始化 Torch 公式模型 plus-M/plus-L 权重目录；Lite 链走 load_plus_m_lite，不经这里。"""
     from ..mfr.pp_formulanet.predict_formula import FormulaRecognizer
 
     return FormulaRecognizer(weight_dir, device, model_name=f"PP-FormulaNet_plus-{variant}")
 
 
-def pp_doclayout_v2_model_init(weight: str, device: str = "cpu") -> "PPDocLayoutV2LayoutModel":
-    """在指定设备上初始化 PP-DocLayoutV2 版面分析模型。"""
+def pp_doclayout_v4_model_init(weight: str, device: str = "cpu") -> "PPDocLayoutV4LayoutModel":
+    """在指定设备上初始化 PP-DocLayoutV4 版面分析模型。"""
 
-    from ..layout.pp_doclayoutv2 import PPDocLayoutV2LayoutModel
+    from ..layout.pp_doclayout_v4 import PPDocLayoutV4LayoutModel
 
     if str(device).startswith("npu"):
         import torch
 
         device = torch.device(device)
-    model = PPDocLayoutV2LayoutModel(weight, device)
+    model = PPDocLayoutV4LayoutModel(weight, device)
     return model
 
 
@@ -201,6 +177,8 @@ def ocr_model_init(
     det_db_unclip_ratio: float = 1.5,
     enable_merge_det_boxes: bool = True,
     device: str | None = None,
+    *,
+    table_ocr: bool = False,
 ) -> "PytorchPaddleOCR":
     """按语言和检测阈值初始化本地 Paddle OCR 模型。"""
 
@@ -213,7 +191,7 @@ def ocr_model_init(
         "det_db_unclip_ratio": det_db_unclip_ratio,
         "enable_merge_det_boxes": enable_merge_det_boxes,
     }
-    return PytorchPaddleOCR(**ocr_kwargs)
+    return PytorchPaddleOCR(table_ocr=table_ocr, **ocr_kwargs)
 
 
 class AtomModelSingleton:
@@ -243,7 +221,7 @@ class AtomModelSingleton:
         lang = kwargs.get("lang", None)
         ocr_singleton_lang = normalize_ocr_model_lang(lang)
 
-        if atom_model_name in [AtomicModelName.WiredTable, AtomicModelName.WirelessTable]:
+        if atom_model_name in [AtomicModelName.WiredTable, AtomicModelName.LynxTable, AtomicModelName.TableOCR]:
             key = (atom_model_name, ocr_singleton_lang)
         elif atom_model_name in [AtomicModelName.OCR]:
             key = (
@@ -287,7 +265,11 @@ def atom_model_init(model_name: str, **kwargs: Any) -> Any:
     """将原子模型名称分派到具体初始化函数，并校验初始化结果。"""
     decision = resolve_model_device(kwargs.get("small_backend"), kwargs.get("device"))
     with model_device_scope(decision):
-        return _create_atom_model(model_name, **{**kwargs, "small_backend": decision.backend, "device": decision.model_device})
+        model = _create_atom_model(model_name, **{**kwargs, "small_backend": decision.backend, "device": decision.model_device})
+        if model_name == AtomicModelName.TableOCR and decision.supports_table_overlap:
+            # 方向初筛、表内主识别和结构补读共享同一个原子模型，锁随模型创建和释放。
+            model.table_ocr_lock = threading.Lock()
+        return model
 
 
 def _create_atom_model(model_name: str, **kwargs: Any) -> Any:
@@ -300,100 +282,86 @@ def _create_atom_model(model_name: str, **kwargs: Any) -> Any:
     atom_model = None
     if model_name == AtomicModelName.Layout:
         if small_backend == "onnx":
-            from ..layout.pp_doclayout_v2_onnx import PPDocLayoutV2LayoutModelONNX
+            from ..layout.pp_doclayout_v4_onnx import PPDocLayoutV4LayoutModelONNX
 
-            atom_model = PPDocLayoutV2LayoutModelONNX(
-                weight=str(MINERU_4_MODELS_ONNX.pp_doclayout_v2.ensure()),
-                config_path=str(MINERU_4_MODELS_ONNX.pp_doclayout_v2_config.ensure()),
+            atom_model = PPDocLayoutV4LayoutModelONNX(
+                weight=str(MINERU_4_MODELS_ONNX.pp_doclayout_v4.ensure()),
+                config_path=str(MINERU_4_MODELS_ONNX.pp_doclayout_v4_config.ensure()),
                 device=kwargs.get("device"),
             )
         else:
             from ..registry import MINERU_4_MODELS_TORCH
 
-            atom_model = pp_doclayout_v2_model_init(
-                str(MINERU_4_MODELS_TORCH.pp_doclayout_v2.ensure()),
+            atom_model = pp_doclayout_v4_model_init(
+                str(MINERU_4_MODELS_TORCH.pp_doclayout_v4.ensure()),
                 kwargs.get("device"),
             )
     elif model_name == AtomicModelName.MFR:
-        if small_backend == "onnx":
-            # 官方只提供 plus-M 的现成 ONNX 导出；plus-L 的 ONNX 侧在导出
-            # 落地前不接入，onnx 后端固定 plus-M。
-            from ..mfr.pp_formulanet_plus_m_onnx import PPFormulaNetPlusMONNX
+        variant = _resolved_formula_variant(kwargs)
+        if variant == "L" and small_backend != "onnx":
+            # fork 保留：显式配置选 plus-L 精度链（约 182M，官方 safetensors 导出）；
+            # 权重目录自带官方 inference.yml（PostProcess 字典与 768 预处理参数），
+            # 架构定义走 MinerU 的 pp_formulanet_arch_config.yaml。
+            # plus-L 的 ONNX 侧在导出落地前不接入，onnx 后端回退 Plus-M Lite。
+            from ..registry import PP_FORMULA_NET_PLUS_L_TORCH
 
-            atom_model = PPFormulaNetPlusMONNX(
-                model_path=str(MINERU_4_MODELS_ONNX.pp_formulanet_plus_m_weights.ensure()),
-                config_path=str(MINERU_4_MODELS_ONNX.pp_formulanet_plus_m_config.ensure()),
-                device=kwargs.get("device"),
-            )
+            PP_FORMULA_NET_PLUS_L_TORCH.mfr_config.ensure()
+            weights_path = PP_FORMULA_NET_PLUS_L_TORCH.mfr_weights.ensure()
+            logger.debug("MFR variant=plus-L ({})", weights_path.parent.name)
+            atom_model = mfr_model_init(str(weights_path.parent), kwargs.get("device"), variant="L")
         else:
-            from ..registry import MINERU_4_MODELS_TORCH, PP_FORMULA_NET_PLUS_L_TORCH
+            from ..mfr.plus_m_lite import load_plus_m_lite
 
-            # 按文件检查手工放置的资源，不要求模型目录存在下载完成标记。
-            variant = _resolved_formula_variant(kwargs)
-            if variant == "L":
-                # 显式配置或 CUDA 家族推断选中 plus-L；权重目录自带官方 inference.yml
-                # （PostProcess 字典与 768 预处理参数），架构定义走 MinerU 的
-                # pp_formulanet_arch_config.yaml；两个文件都必须先物化。
-                PP_FORMULA_NET_PLUS_L_TORCH.mfr_config.ensure()
-                weights_path = PP_FORMULA_NET_PLUS_L_TORCH.mfr_weights.ensure()
-                logger.debug("MFR variant=plus-L ({})", weights_path.parent.name)
-            else:
-                weights_path = MINERU_4_MODELS_TORCH.pp_formulanet_plus_m_weights.ensure()
-                MINERU_4_MODELS_TORCH.pp_formulanet_plus_m_config.ensure()
-            atom_model = mfr_model_init(
-                str(weights_path.parent),
-                kwargs.get("device"),
-                variant=variant,
-            )
-    elif model_name == AtomicModelName.OCR:
+            # 整个目录只入一次下载锁，包含本设备未选用的图，便于离线切换设备。
+            folder = small_model_repo(small_backend).pp_formulanet_plus_m.ensure()
+            atom_model = load_plus_m_lite(folder, small_backend, kwargs.get("device"))
+    elif model_name in (AtomicModelName.OCR, AtomicModelName.TableOCR):
+        table_ocr = model_name == AtomicModelName.TableOCR
+        lang = normalize_ocr_model_lang(kwargs.get("lang"))
+        # 方向检测、整表 OCR 和两个结构模型的补读共享同一配置和缓存。
+        box_thresh = 0.5 if table_ocr else kwargs.get("det_db_box_thresh", 0.5)
+        unclip_ratio = 1.6 if table_ocr else kwargs.get("det_db_unclip_ratio", 1.5)
+        merge = False if table_ocr else kwargs.get("enable_merge_det_boxes", True)
         if small_backend == "onnx":
             from ..ocr.pp_ocr_v6_onnx import PPOCRv6ONNX
             from ..ocr.tier import resolve_ocr_tier
             from ..runtime.device_state import resolve_model_device
 
-            lang = normalize_ocr_model_lang(kwargs.get("lang"))
-            # 离散 GPU 路由用服务器档；与推理同一设备决策，CPU 保持 small。
+            # fork D 系：离散 GPU 路由用服务器档；与推理同一设备决策，CPU 保持 small。
             device_state = resolve_model_device(small_backend, kwargs.get("device"))
             from ...config import get_config
 
             tier, decision = resolve_ocr_tier(get_config().model.ocr_tier, device_state)
             if tier == "medium" and lang != "seal":
-                # 服务器档：det/rec 成对切到 medium；印章链路仍用 v4 检测。
+                # 服务器档：det/rec 成对切到 medium；印章链路仍走 ocr_detector 的专用权重。
                 from ..registry import PP_OCR_V6_MEDIUM_DET_ONNX, PP_OCR_V6_MEDIUM_REC_ONNX
 
                 det_model_path = str(PP_OCR_V6_MEDIUM_DET_ONNX.det.ensure())
                 rec_path = str(PP_OCR_V6_MEDIUM_REC_ONNX.rec.ensure())
                 logger.debug("OCR tier=medium ({}) det/rec: {} / {}", decision, det_model_path, rec_path)
             else:
-                detector = MINERU_4_MODELS_ONNX.seal_det if lang == "seal" else MINERU_4_MODELS_ONNX.ocr_det
+                # ONNX 包装层的 device 字符串始终是 cpu，权重必须跟随当前作用域中的实际选型。
+                detector = ocr_detector(
+                    MINERU_4_MODELS_ONNX, lang, table=table_ocr, accelerated=not resolve_model_device("onnx").is_cpu
+                )
                 det_model_path = str(detector.ensure())
-                if tier == "medium":
-                    from ..registry import PP_OCR_V6_MEDIUM_REC_ONNX
-
-                    rec_path = str(PP_OCR_V6_MEDIUM_REC_ONNX.rec.ensure())
-                else:
-                    rec_path = str(MINERU_4_MODELS_ONNX.ocr_rec.ensure())
+                rec_path = str(MINERU_4_MODELS_ONNX.ocr_rec.ensure())
 
             atom_model = PPOCRv6ONNX(
                 det_model_path=det_model_path,
                 rec_model_path=rec_path,
                 dict_path=str(PPOCRV6_DICT_PATH),
                 lang=lang,
+                table_ocr=table_ocr,
                 device=kwargs.get("device"),
-                det_db_box_thresh=kwargs.get("det_db_box_thresh", 0.5),
-                det_db_unclip_ratio=kwargs.get("det_db_unclip_ratio", 1.5),
-                enable_merge_det_boxes=kwargs.get("enable_merge_det_boxes", True),
+                det_db_box_thresh=box_thresh,
+                det_db_unclip_ratio=unclip_ratio,
+                enable_merge_det_boxes=merge,
             )
         else:
-            atom_model = ocr_model_init(
-                kwargs.get("det_db_box_thresh", 0.5),
-                kwargs.get("lang"),
-                kwargs.get("det_db_unclip_ratio", 1.5),
-                kwargs.get("enable_merge_det_boxes", True),
-                device=kwargs.get("device"),
-            )
-    elif model_name == AtomicModelName.WirelessTable:
-        atom_model = wireless_table_model_init(
+            atom_model = ocr_model_init(box_thresh, lang, unclip_ratio, merge, device=kwargs.get("device"), table_ocr=table_ocr)
+    elif model_name == AtomicModelName.LynxTable:
+        atom_model = lynx_table_model_init(
             kwargs.get("lang"),
             small_backend=small_backend,
             device=kwargs.get("device"),
@@ -404,8 +372,6 @@ def _create_atom_model(model_name: str, **kwargs: Any) -> Any:
             small_backend=small_backend,
             device=kwargs.get("device"),
         )
-    elif model_name == AtomicModelName.TableCls:
-        atom_model = table_cls_model_init(small_backend=small_backend)
     elif model_name == AtomicModelName.TableOrientationCls:
         atom_model = table_orientation_cls_model_init(small_backend=small_backend, device=kwargs.get("device"))
     else:
@@ -494,6 +460,7 @@ class HybridLocalModelContext:
         self._device_decision = resolve_model_device(small_backend, device)
         self.small_backend = self._device_decision.backend
         self.device = self._device_decision.model_device
+        self.enable_table_overlap = self._device_decision.supports_table_overlap
         with model_device_scope(self._device_decision):
             self.enable_ocr_det_batch = True if self.small_backend == "onnx" else ocr_det_batch_setting()
 
@@ -528,19 +495,21 @@ class HybridLocalModelContext:
         return self.get_mfr_model()
 
     @cached_property
-    def wireless_table_model(self) -> PaddleTableModel:
-        """首次访问时加载无线表格识别模型，并在当前 Context 内复用。"""
-        return self.get_wireless_table_model()
+    def table_ocr_model(self) -> PytorchPaddleOCR:
+        """表格专用 OCR，与同一设备的方向识别及结构模型共用 Small Det。"""
+        return self._get_atom_model(
+            atom_model_name=AtomicModelName.TableOCR, small_backend=self.small_backend, device=self.device, lang="ch"
+        )
+
+    @cached_property
+    def lynx_table_model(self) -> LynxTSR:
+        """首次访问时加载 LynxTSR 表格识别模型，并在当前 Context 内复用。"""
+        return self.get_lynx_table_model()
 
     @cached_property
     def wired_table_model(self) -> UnetTableModel:
         """首次访问时加载有线表格识别模型，并在当前 Context 内复用。"""
         return self.get_wired_table_model()
-
-    @cached_property
-    def table_cls_model(self) -> PaddleTableClsModel:
-        """首次访问时加载表格类型分类模型，并在当前 Context 内复用。"""
-        return self.get_table_cls_model()
 
     @cached_property
     def table_orientation_cls_model(self) -> MineruTableOrientationClsModel:
@@ -569,7 +538,7 @@ class HybridLocalModelContext:
             enable_merge_det_boxes=enable_merge_det_boxes,
         )
 
-    def get_layout_model(self) -> "PPDocLayoutV2LayoutModel":
+    def get_layout_model(self) -> "PPDocLayoutV4LayoutModel":
         """获取 Layout 原子模型，供 Hybrid 本地 layout、标题拆分和公式框检测复用。"""
         return self._get_atom_model(
             small_backend=self.small_backend,
@@ -585,12 +554,12 @@ class HybridLocalModelContext:
             atom_model_name=AtomicModelName.MFR,
         )
 
-    def get_wireless_table_model(self) -> PaddleTableModel:
-        """获取无线表格识别原子模型。"""
+    def get_lynx_table_model(self) -> LynxTSR:
+        """获取 LynxTSR 表格识别原子模型。"""
         return self._get_atom_model(
             small_backend=self.small_backend,
             device=self.device,
-            atom_model_name=AtomicModelName.WirelessTable,
+            atom_model_name=AtomicModelName.LynxTable,
             lang="ch",
         )
 
@@ -601,14 +570,6 @@ class HybridLocalModelContext:
             device=self.device,
             atom_model_name=AtomicModelName.WiredTable,
             lang="ch",
-        )
-
-    def get_table_cls_model(self) -> PaddleTableClsModel:
-        """获取表格分类原子模型。"""
-        return self._get_atom_model(
-            small_backend=self.small_backend,
-            device=self.device,
-            atom_model_name=AtomicModelName.TableCls,
         )
 
     def get_table_orientation_cls_model(self) -> MineruTableOrientationClsModel:

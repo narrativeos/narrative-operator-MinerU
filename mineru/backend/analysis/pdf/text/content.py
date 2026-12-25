@@ -5,15 +5,15 @@ from __future__ import annotations
 
 
 import math
+from statistics import median
 from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 from docvortex.analyzers.pdf import PDF_NATIVE_SCRIPT_MARKUP_KEY, PDFTextEvidence, apply_text_evidence, prepare_text_evidence
+from docvortex.assets import rotate_image_to_upright
 from docvortex.content.text import merge_text_line_contents
 from docvortex.document.pdf import PDFPage, PDFPageTextGeometry, PDFPageVectorGeometry, get_lines_from_chars
 from PIL import Image
-
-from ..snapshots import PageSnapshotCache, get_page_snapshot_entry, get_page_unicode_map_errors
 
 from .....model.ocr.image import rotate_vertical_crop_if_needed
 from .....model.ocr.results import OcrConfidence
@@ -21,13 +21,23 @@ from .....types import BBox, BlockType, ContentType
 from ..constants import (
     CODE_CONTENT_BLOCK_TYPES,
     LINE_METADATA_BLOCK_TYPES,
+    NATURAL_LANGUAGE_CONTENT_BLOCK_TYPES,
     TITLE_BLOCK_TYPES,
 )
-from ..model_inputs import _bbox_to_pixel_bbox, _sidecar_bbox_to_page_bbox
+from ..model_inputs import _basic_inline_math_parts, _bbox_to_pixel_bbox, _sidecar_bbox_to_page_bbox, _unescape_text_dollars
+from ..snapshots import (
+    PageSnapshotCache,
+    get_page_snapshot_entry,
+    get_page_unicode_map_errors,
+    get_visible_chars,
+    get_visible_chars_with_geometry,
+)
+from .inline_images import record_inline_images
 from .lines import group_spans_to_lines
 from .models import _AnalyzeLine, _AnalyzeSpan
 from .native import (
     MAX_NATIVE_TEXT_CHARS_PER_PAGE,
+    POST_OCR_ANGLE_KEY,
     POST_OCR_FALLBACK_CONTENT_KEY,
     SpanBlockMatcher,
     __replace_ligatures,
@@ -41,6 +51,9 @@ from .native import (
 
 if TYPE_CHECKING:
     from .....model.runtime.hybrid import HybridLocalModelContext
+
+
+__all__ = ["_fill_window_block_content_and_lines", "_validate_text_formula_window_inputs"]
 
 
 def _validate_text_formula_window_inputs(
@@ -70,7 +83,7 @@ def _validate_text_formula_window_inputs(
 def _build_pdf_text_line_spans(pdf_page: PDFPage) -> list[_AnalyzeSpan]:
     """将标准方向的 共享原生文本行 转为私有 span，并复用现有字符清洗规则。"""
     page_spans: list[_AnalyzeSpan] = []
-    for pdf_line in get_lines_from_chars(pdf_page.get_chars()):
+    for pdf_line in get_lines_from_chars(get_visible_chars(pdf_page)):
         try:
             rotation = float(pdf_line.get("rotation", 0.0) or 0.0)
         except (TypeError, ValueError):
@@ -104,6 +117,19 @@ def _build_pdf_text_line_spans(pdf_page: PDFPage) -> list[_AnalyzeSpan]:
             )
         )
     return page_spans
+
+
+def _normalize_basic_inline_formula(formula: dict[str, Any]) -> dict[str, Any]:
+    """将 Basic 行内 MFR 自带的单美元公式交给混排路径，避免外层再包裹后形成双美元定界符。"""
+    latex = str(formula.get("latex") or "").strip()
+    if formula.get("content_format") == "text_with_inline_math":
+        return formula
+    parts = _basic_inline_math_parts(latex)
+    if parts is None:
+        return formula
+    for i in range(1, len(parts), 2):
+        parts[i] = rf"\({parts[i]}\)"
+    return {**formula, "content": "".join(parts), "content_format": "text_with_inline_math"}
 
 
 def _build_page_text_formula_spans(
@@ -252,6 +278,7 @@ def _group_page_spans_by_block(
     span_matcher = SpanBlockMatcher(page_spans)
     block_lines: dict[int, list[_AnalyzeLine]] = {}
     for block_idx, block_item in enumerate(page_model_list):
+        vertical_hint = block_item.pop("_vertical_text", False)
         block_type = str(block_item.get("type") or block_item.get("label") or "")
         if block_type not in target_block_types:
             continue
@@ -260,7 +287,9 @@ def _group_page_spans_by_block(
             block_lines[block_idx] = []
             continue
 
-        block_lines[block_idx] = group_spans_to_lines(span_matcher.collect_for_block(block_bbox))
+        block_lines[block_idx] = group_spans_to_lines(
+            span_matcher.collect_for_block(block_bbox), vertical_bbox=block_bbox if vertical_hint else None
+        )
     return block_lines
 
 
@@ -373,7 +402,12 @@ def _apply_window_post_ocr(
                     if span.image is None:
                         continue
                     need_ocr_spans.append(span)
-                    img_crop_list.append(rotate_vertical_crop_if_needed(span.image))
+                    angle = span.metadata.pop(POST_OCR_ANGLE_KEY, None)
+                    if angle is None:
+                        crop = rotate_vertical_crop_if_needed(span.image)
+                    else:
+                        crop = rotate_image_to_upright(span.image, angle) if angle else span.image
+                    img_crop_list.append(crop)
                     span.image = None
 
     if not img_crop_list:
@@ -404,9 +438,9 @@ def _apply_window_post_ocr(
             span.score = 0.0
 
 
-def _line_content_parts(line: _AnalyzeLine) -> list[tuple[str, str]]:
+def _line_content_parts(line: _AnalyzeLine) -> list[tuple[str, str, BBox]]:
     """提取一行内可输出的文本与行内公式，公式统一包装为反斜杠圆括号格式。"""
-    parts: list[tuple[str, str]] = []
+    parts: list[tuple[str, str, BBox]] = []
     for span in line.spans:
         if span.type == ContentType.TEXT:
             content = str(span.content or "").strip()
@@ -416,7 +450,7 @@ def _line_content_parts(line: _AnalyzeLine) -> list[tuple[str, str]]:
         else:
             continue
         if content:
-            parts.append((span.type, content))
+            parts.append((span.type, content, span.bbox))
     return parts
 
 
@@ -429,14 +463,53 @@ def _replace_residual_private_use_text(block_lines: dict[int, list[_AnalyzeLine]
                     span.content = _replace_private_use_chars(span.content)
 
 
+def _project_code_lines(lines: list[_AnalyzeLine]) -> str:
+    """保留已有组行，按字宽还原行号、缩进和空行；缺少可靠横排几何时沿用原顺序。"""
+    rows = [parts for line in lines if (parts := _line_content_parts(line))]
+    items = [item for row in rows for item in row]
+    if not items:
+        return ""
+    valid_geometry = all(
+        box is not None and len(box) == 4 and all(map(math.isfinite, box)) and box[2] > box[0] and box[3] > box[1]
+        for _, _, box in items
+    )
+    if not valid_geometry or any(line.is_vertical for line in lines):
+        return "\n".join(" ".join(text for _, text, _ in row) for row in rows)
+
+    width_items = [item for item in items if item[0] == ContentType.TEXT] or items
+    width = max(0.1, median((box[2] - box[0]) / len(text) for _, text, box in width_items))
+    height = max(0.1, median(box[3] - box[1] for _, _, box in items))
+    left = min(box[0] for _, _, box in items)
+    projected = []
+    previous_bottom = None
+    for row in rows:
+        top = min(box[1] for _, _, box in row)
+        if previous_bottom is not None and top - previous_bottom > 1.25 * height:
+            projected.extend([""] * max(1, round((top - previous_bottom) / height) - 1))
+        line_text = ""
+        for _, text, box in sorted(row, key=lambda item: item[2][0]):
+            minimum_column = len(line_text)
+            if line_text and not line_text.endswith(" "):
+                minimum_column += 1
+            column = max(round((box[0] - left) / width), minimum_column)
+            line_text = line_text.ljust(column) + text
+        projected.append(line_text.rstrip())
+        previous_bottom = max(box[3] for _, _, box in row)
+    # rows 只含可渲染的非空文本，首尾无空行；仅去掉所有行共有的缩进。
+    indent = min(len(line) - len(line.lstrip(" ")) for line in projected if line)
+    return "\n".join(line[indent:] for line in projected)
+
+
 def _lines_to_block_content(lines: list[_AnalyzeLine], block_type: str) -> str:
     """将真实行折叠为统一 block content，保留目录/代码换行并处理自然语言跨行连接。"""
+    if block_type in CODE_CONTENT_BLOCK_TYPES:
+        return _project_code_lines(lines)
     content_lines = [parts for line in lines if (parts := _line_content_parts(line))]
     if not content_lines:
         return ""
 
-    rendered_lines = [" ".join(content for _, content in parts) for parts in content_lines]
-    if block_type == BlockType.INDEX or block_type in CODE_CONTENT_BLOCK_TYPES:
+    rendered_lines = [" ".join(content for _, content, _ in parts) for parts in content_lines]
+    if block_type == BlockType.INDEX:
         return "\n".join(rendered_lines).strip()
 
     return merge_text_line_contents(rendered_lines)
@@ -486,6 +559,15 @@ def _apply_block_content_and_line_metadata(
 
         if block_type in LINE_METADATA_BLOCK_TYPES:
             block_item["lines"] = _build_ocr_det_line_items(lines, page_size)
+
+
+def _unescape_vlm_text_spans(spans: list[dict[str, Any]]) -> None:
+    """只还原 VLM 普通文字和链接显示文字中的美元符号，保留公式、代码和链接地址。"""
+    for span in spans:
+        if span["type"] == ContentType.TEXT:
+            span["content"] = _unescape_text_dollars(span["content"])
+        elif span["type"] == ContentType.HYPERLINK:
+            _unescape_vlm_text_spans(span["content"])
 
 
 def _fill_window_block_content_and_lines(
@@ -542,7 +624,14 @@ def _fill_window_block_content_and_lines(
     ):
         page_pil_image = image_dict["img_pil"]
         render_scale = float(image_dict["scale"])
-        page_size = (float(pdf_page.size[0]), float(pdf_page.size[1]))
+        logical_page_size = image_dict.get("logical_page_size")
+        page_size = (
+            (float(logical_page_size[0]), float(logical_page_size[1]))
+            if logical_page_size is not None
+            else (float(pdf_page.size[0]), float(pdf_page.size[1]))
+        )
+        if effort == "medium":
+            page_inline_formula_list = [_normalize_basic_inline_formula(formula) for formula in page_inline_formula_list]
         page_spans = _build_page_text_formula_spans(
             page_inline_formula_list,
             page_ocr_res_list,
@@ -574,6 +663,7 @@ def _fill_window_block_content_and_lines(
                 or page_char_count <= MAX_NATIVE_TEXT_CHARS_PER_PAGE
             ):
                 vector_geometry = page_vector_geometries[page_idx] if page_vector_geometries is not None else None
+                supplied_geometry = page_text_geometry is not None
                 snapshot_entry = get_page_snapshot_entry(
                     page_snapshots,
                     page_idx,
@@ -582,10 +672,7 @@ def _fill_window_block_content_and_lines(
                     vector_geometry=vector_geometry,
                 )
                 if snapshot_entry is not None:
-                    if callable(getattr(snapshot_entry.text_owner, "assign_spans", None)) and callable(
-                        getattr(snapshot_entry.text_owner, "supports_span_matching", None)
-                    ):
-                        native_text_owner = snapshot_entry.text_owner
+                    native_text_owner = snapshot_entry.text_owner
                     evidence = prepare_text_evidence(
                         pdf_page,
                         snapshot=snapshot_entry.get_full_snapshot(pdf_page),
@@ -593,6 +680,8 @@ def _fill_window_block_content_and_lines(
                         table_regions=table_regions,
                     )
                 else:
+                    if page_text_geometry is None:
+                        page_text_geometry = get_visible_chars_with_geometry(pdf_page)
                     evidence = prepare_text_evidence(
                         pdf_page,
                         geometry=page_text_geometry,
@@ -609,7 +698,7 @@ def _fill_window_block_content_and_lines(
                         pdf_page,
                         evidence.geometry,
                         page_snapshots[page_idx] if page_snapshots is not None else None,
-                        supplied_geometry=page_text_geometry is not None,
+                        supplied_geometry=supplied_geometry,
                     )
                 page_text_geometry = evidence.geometry
                 if page_text_geometries is not None:
@@ -657,20 +746,38 @@ def _fill_window_block_content_and_lines(
             [block_lines for _, block_lines, _, _evidence in page_block_line_results],
         )
 
-    for (
-        page_model_list,
-        block_lines,
-        page_size,
-        evidence,
-    ) in page_block_line_results:
+    for image_dict, (page_model_list, block_lines, page_size, evidence) in zip(
+        images_list, page_block_line_results, strict=True
+    ):
         if parse_mode == "txt":
             _replace_residual_private_use_text(block_lines)
+        record_inline_images(
+            page_model_list,
+            block_lines,
+            page_size,
+            image=image_dict["img_pil"],
+            ocr_context=local_model_context if parse_mode == "ocr" and effort in {"flash", "medium"} else None,
+        )
+        # 原生文本和 OCR 行回填前，只有 VLM 整块识别的自然语言块已有正文。
+        vlm_dollar_blocks = []
+        if effort in {"high", "xhigh"}:
+            vlm_dollar_blocks = [
+                block
+                for block in page_model_list
+                if block.get("type") in NATURAL_LANGUAGE_CONTENT_BLOCK_TYPES
+                and isinstance(block.get("content"), str)
+                and r"\$" in block["content"]
+                # 脚注、题注等可能保留未拆分的方括号公式，整块保留以免改写 LaTeX。
+                and r"\[" not in block["content"]
+            ]
         _apply_block_content_and_line_metadata(
             page_model_list,
             block_lines,
             page_size,
         )
         apply_text_evidence(page_model_list, evidence)
+        for block in vlm_dollar_blocks:
+            _unescape_vlm_text_spans(block["content"])
     return model_list
 
 
