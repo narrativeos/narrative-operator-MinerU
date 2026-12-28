@@ -168,8 +168,8 @@ def test_unknown_weight_sentinel_without_source_key_passes() -> None:
 def test_extract_from_dict_and_typed_middle() -> None:
     middle_dict = {
         "schema": "docvortex.middle",
-        "schema_version": "2.0",
-        "metadata": {"file_suffix": "pdf", "producer": {"name": "mineru", "version": "4.4.4+narrative"}},
+        "schema_version": "2.1",
+        "metadata": {"file_suffix": "pdf", "producer": {"name": "mineru", "version": "4.5.6+narrative"}},
         "extensions": {TYPOGRAPHY_EXTENSION: _extension()},
         "is_full_document": True,
         "pages": [{"page_idx": 0, "blocks": []}],
@@ -184,8 +184,8 @@ def test_extract_from_dict_and_typed_middle() -> None:
 def test_validate_mineru_metadata_accepts_and_rejects_typography() -> None:
     middle_dict = {
         "schema": "docvortex.middle",
-        "schema_version": "2.0",
-        "metadata": {"file_suffix": "pdf", "producer": {"name": "mineru", "version": "4.4.4+narrative"}},
+        "schema_version": "2.1",
+        "metadata": {"file_suffix": "pdf", "producer": {"name": "mineru", "version": "4.5.6+narrative"}},
         "extensions": {TYPOGRAPHY_EXTENSION: _extension()},
         "is_full_document": True,
         "pages": [{"page_idx": 0, "blocks": []}],

@@ -38,25 +38,23 @@ def test_expected_transformers_conflict(
 
 
 def test_docvortex_excludes_legacy_windows_runtime() -> None:
-"""排除旧版 Windows 运行时和仍输出 Middle JSON 2.0 的 DocVortex。
+    """排除旧版 Windows 运行时和仍输出 Middle JSON 2.0 的 DocVortex。
 
-    4.5.6 要求 docvortex>=0.10,<0.11；fork 目标钉版 0.10.1+narrative
-    （Release wheel 就位后切三条平台条目，此处断言随之恢复 fork 形态）。
+    4.5.6 要求 docvortex>=0.10,<0.11；fork 把 0.10.1+narrative 钉成三条平台条目：
+    已覆盖平台引 Release 自产 wheel，其余平台回退 git 源码（tag v0.10.1+narrative
+    即 4a6329b，该 tag 的 peeled commit）。
     """
     pyproject = Path(__file__).resolve().parents[2] / "pyproject.toml"
     dependencies = tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]["dependencies"]
-    (docvortex,) = (req for req in map(Requirement, dependencies) if req.name == "docvortex")
-    assert docvortex.marker is None
-    assert "0.8.13" not in docvortex.specifier
-    assert "0.9.0" not in docvortex.specifier
-    assert "0.9.1" not in docvortex.specifier
-    assert "0.9.2" not in docvortex.specifier
-    assert "0.9.3" not in docvortex.specifier
-    assert "0.9.4" not in docvortex.specifier
-    assert "0.9.5" not in docvortex.specifier
-    assert "0.9.6" not in docvortex.specifier
-    assert "0.10.1" in docvortex.specifier
-    assert "0.11.0" not in docvortex.specifier
+    pins = [req for req in map(Requirement, dependencies) if req.name == "docvortex"]
+    assert len(pins) == 3
+    urls = [req.url or "" for req in pins]
+    assert all(req.marker is not None for req in pins)
+    wheels = [url for url in urls if "/releases/download/" in url]
+    assert len(wheels) == 2 and all("0.10.1%2Bnarrative" in url for url in wheels)
+    git = [url for url in urls if url.startswith("git+")]
+    assert len(git) == 1 and "4a6329b28c670771a66714b87bfefc5b1e4adfd8" in git[0]
+    assert all("0.8." not in url and "0.9." not in url and "0.11." not in url for url in urls)
 
 
 def test_webgpu_dependency_is_shared_by_all_platforms() -> None:
