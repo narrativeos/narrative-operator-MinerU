@@ -21,7 +21,7 @@ from PIL import Image, ImageDraw
 
 from mineru.backend import analyze
 from mineru.backend.analysis import office
-from mineru.backend.analysis.pdf import constants, formulas, normalization, pipeline, tables, visual_containers, window
+from mineru.backend.analysis.pdf import constants, formulas, normalization, ocr, pipeline, tables, visual_containers, window
 from mineru.types import (
     FILE_SUFFIXES,
     RAW_ALGORITHM,
@@ -64,10 +64,17 @@ def _decode_webp_data_uri(data_uri: str) -> Image.Image:
     """解码 WebP data URI 并返回独立的 RGB 图片对象。"""
     assert data_uri.startswith(WEBP_DATA_URI_PREFIX)
     image_bytes = base64.b64decode(data_uri[len(WEBP_DATA_URI_PREFIX) :])
-    assert image_bytes[8:16] == b"WEBPVP8L"
+    assert image_bytes[8:16] == b"WEBPVP8 "
     with Image.open(BytesIO(image_bytes)) as image:
         assert image.format == "WEBP"
         return image.convert("RGB")
+
+
+def _assert_webp_crop(data_uri: str, expected: np.ndarray) -> None:
+    """独立编码预期裁片，精确核对取图区域和方向，避免把有损解码值直接与原像素比较。"""
+    with Image.fromarray(expected) as image, BytesIO() as buffer:
+        image.save(buffer, format="WEBP", lossless=False, quality=90, method=0)
+        assert data_uri == WEBP_DATA_URI_PREFIX + base64.b64encode(buffer.getvalue()).decode("ascii")
 
 
 def _sample_quadrant_colors(image: Image.Image) -> tuple[tuple[int, int, int], ...]:
@@ -110,7 +117,7 @@ def test_visual_block_crop_rotates_to_upright(
     crop_image = _decode_webp_data_uri(block["image_base64"])
     try:
         assert crop_image.size == expected_size
-        assert _sample_quadrant_colors(crop_image) == expected_colors
+        np.testing.assert_allclose(_sample_quadrant_colors(crop_image), expected_colors, atol=3)
     finally:
         crop_image.close()
         page_image.close()
@@ -143,15 +150,127 @@ def test_medium_table_task_reuses_visual_block_upright_rotation() -> None:
         page_image.close()
 
 
-def test_medium_table_inline_image_uses_lossless_webp() -> None:
-    """表内图沿用表格的回正角度并保留原始像素。"""
+def test_medium_table_inline_image_uses_q90_webp() -> None:
+    """表内图沿用表格的回正角度，并以与普通裁图一致的参数编码。"""
     page = np.arange(80 * 100 * 3, dtype=np.uint8).reshape(80, 100, 3)
     table = {"type": BlockType.TABLE, "bbox": [0, 0, 1, 1], "angle": 90}
     image = {"type": BlockType.IMAGE, "bbox": [0.25, 0.25, 0.5, 0.5]}
     task = tables._collect_medium_table_tasks([[table, image]], [[]], [page])[0]
     tag = task["inline_objects"][0]["content"]
-    with _decode_webp_data_uri(tag.removeprefix('<img src="').removesuffix('"/>')) as decoded:
-        np.testing.assert_array_equal(np.asarray(decoded), np.rot90(page[20:40, 25:50]))
+    _assert_webp_crop(tag.removeprefix('<img src="').removesuffix('"/>'), np.rot90(page[20:40, 25:50]))
+
+
+def test_basic_table_keeps_seal_pixels_and_ordinary_image_token() -> None:
+    """真正的插图继续入表，印章和章下格线原样进入表格 OCR。"""
+    page = np.full((100, 200, 3), 255, np.uint8)
+    page[45:48] = 0
+    page[20:80, 45:49] = RED
+    page[20:80, 120:180] = BLUE
+    table = {"type": "table", "bbox": [0, 0, 1, 1]}
+    seal = {"type": "image", "sub_type": "seal", "bbox": [0.1, 0.2, 0.4, 0.8]}
+    blocks = [table, seal, {"type": "image", "bbox": [0.6, 0.2, 0.9, 0.8]}]
+    tasks = tables._collect_medium_table_tasks([blocks], [[]], [page])
+    assert blocks == [table, seal]
+    assert len(tasks[0]["inline_objects"]) == 1
+    model = MagicMock()
+    model.ocr.return_value = [[]]
+    tables._prepare_medium_table_ocr_results(model, tasks)
+    actual = model.ocr.call_args.args[0]
+    np.testing.assert_array_equal(actual[:, :100], page[:, :100, ::-1])
+    assert np.all(actual[30:70, 130:170] == 255)
+    assert tasks[0]["ocr_result"][0][1].startswith("<img ")
+
+
+@pytest.mark.parametrize("guard", ["none", "red_text", "illustration", "touch", "gray", "faint"])
+def test_table_seal_cleanup_is_limited_to_recognition_copies(guard: str) -> None:
+    """两档只在章与表相交处淡化印色，遇到同色正文或插图时保留输入和原检测结果。"""
+    page = np.full((100, 160, 3), 255, dtype=np.uint8)
+    ink = {"gray": (110, 110, 110), "faint": (240, 220, 220)}.get(guard, (231, 123, 129))
+    page[35:65, 85:126] = ink
+    page[50:52] = 0
+    page[40:42, 88:96] = (126, 18, 23)
+    page[44:46, 88:96] = RED
+    if guard == "red_text":
+        page[35:44, 28:56] = (243, 128, 135)
+    original = page.copy()
+    left = 100 if guard == "touch" else 80
+    table = {"type": "table", "bbox": [10, 10, 100, 90], "angle": 90}
+    seal = {"type": "image", "sub_type": "seal", "bbox": [left, 25, 140, 75]}
+    blocks = [table, seal]
+    if guard == "illustration":
+        blocks.append({"type": "image", "bbox": [105, 30, 130, 65]})
+    expected = page.copy()
+    if guard == "none":
+        overlap = expected[35:65, 85:100]
+        overlap[np.all(overlap == ink, axis=2)] = 255
+    boxes = np.ones((1, 4, 2), dtype=np.float32)
+    tasks = tables._collect_medium_table_tasks([[*blocks]], [[]], [page], {(0, (10, 10, 100, 90), 90): boxes})
+    np.testing.assert_array_equal(tasks[0]["table_img"], np.rot90(expected[10:90, 10:100]))
+    assert tasks[0]["det_boxes"] is (None if guard == "none" else boxes)
+
+    vlm, held = tables._split_vlm_input_blocks([blocks])
+    with Image.fromarray(page) as image:
+        state = SimpleNamespace(
+            images_pil_list=[image],
+            np_images=[page],
+            vl_style_layout_blocks=[blocks],
+            high_vlm_blocks=vlm,
+            retained_local_blocks=held,
+        )
+        batches = window._inference_batches(state, "high", "ocr", False)
+        _, _, options = next(batches)
+        submitted = options["images"][0]
+        assert (submitted is image) == (guard != "none")
+        np.testing.assert_array_equal(np.asarray(submitted), expected)
+        assert seal not in options["blocks_list"][0]
+        batches.close()
+        if guard == "none":
+            with pytest.raises(ValueError, match="closed image"):
+                submitted.getpixel((0, 0))
+        np.testing.assert_array_equal(np.asarray(image), original)
+    np.testing.assert_array_equal(page, original)
+
+
+@pytest.mark.parametrize(
+    "right,ink,background,cleaned",
+    [
+        (1.0, RED, "text", True),
+        (0.4, RED, "text", True),
+        (0.211, RED, "text", False),
+        (0.2, RED, "text", False),
+        (1.0, RED, "blank", False),
+        (1.0, RED, "line", False),
+        (1.0, (96, 96, 96), "text", False),
+        (1.0, (246, 225, 227), "text", False),
+    ],
+)
+def test_seal_ocr_only_cleans_overlapping_red_stamp_copy(
+    right: float, ink: tuple[int, int, int], background: str, cleaned: bool
+) -> None:
+    """精确贴边时不能因取整触发去灰，压边时仍识别整章，导出像素始终取自原图。"""
+    page = np.full((100, 100, 3), 255, np.uint8)
+    page[12:23, 24:84] = ink
+    if background == "text":
+        page[34:70:4, 25:85:3] = 35
+    elif background == "line":
+        page[44:47, :] = 0
+    original = page.copy()
+    seal = {"type": "image", "sub_type": "seal", "bbox": [0.211, 0.1, 0.9, 0.9]}
+    blocks = [[{"type": "table", "bbox": [0, 0, right, 1]}, seal]]
+    model = MagicMock()
+    model.seal_model.ocr.return_value = [[[None, ("合同专用章", 1.0)]]]
+    ocr._apply_seal_ocr(model, blocks, [page])
+    model.seal_model.ocr.assert_called_once()
+    crop = original[10:90, 21:90]
+    expected = crop.copy()
+    if cleaned:
+        expected[24:60:4, 4:64:3] = 255
+    np.testing.assert_array_equal(model.seal_model.ocr.call_args.args[0], expected[:, :, ::-1])
+    np.testing.assert_array_equal(page, original)
+    assert seal["content"] == "合同专用章"
+    with Image.fromarray(page) as image:
+        visuals._attach_visual_block_images(blocks, [{"img_pil": image}])
+    _assert_webp_crop(seal["image_base64"], crop)
 
 
 def test_visual_block_types_receive_webp_data_uri_only() -> None:
@@ -1118,6 +1237,10 @@ def test_doc_analyze_effort_annotation_exposes_only_supported_values() -> None:
         "odt",
         "ods",
         "odp",
+        "tex",
+        "pages",
+        "numbers",
+        "key",
     )
     assert get_args(get_type_hints(analyze.doc_analyze)["effort"]) == expected_efforts
     assert get_args(get_type_hints(analyze.aio_doc_analyze)["effort"]) == expected_efforts

@@ -75,6 +75,7 @@
 | [ADR-0045](0045-vlm-server-idle-vram.md) | Accepted | 独立 VLM 服务的空闲显存归还（vLLM 空闲休眠；D-34） |
 | [ADR-0046](0046-mineru-popo-boundary.md) | Accepted | MinerU / MinerU-Popo 分工边界契约（交接面、字段所有权、llm_aided 裁决） |
 | [ADR-0036](0036-process-runtime-device.md) | Accepted | 进程默认设备决策与 ONNX 配置边界（上游 origin；编号与 fork 的 0036-monitor-shared-snapshot 撞号，按原文件保留） |
+| [ADR-0037](0037-visual-block-bounds.md) | Accepted | Middle JSON 2.1 视觉整体框与主体框（上游 origin；与 fork 的 0037-default-first-gpu 撞号，按原文件保留） |
 
 ## 模板
 

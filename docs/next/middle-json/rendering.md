@@ -108,7 +108,7 @@ LaTeX 固定使用共享 planner 的 DEFAULT 连续语义：隐藏页面辅助�
 document-wide target；Index 与 fragment 链接只跳转到真实目标。普通文字、样式、代码、metadata、
 链接和路径均执行 TeX 转义；MiddleJson 中不含外层定界符的行内/行间 LaTeX 公式按原始内容输出。
 
-PDF 解析生成的常规截图和表格内裁图默认使用无损 WebP。Tasks 和 WebUI 导出 LaTeX 包时，
+解析生成的切图统一使用有损 WebP（`quality=90`、`method=0`）。Tasks 和 WebUI 导出 LaTeX 包时，
 会把这些 WebP 转成 PNG 并更新 TeX 引用。同一任务同时请求 `default` 和 `latex` 时，
 Markdown 和 JSON 仍引用原始 WebP，压缩包内同时保留两种素材。
 
@@ -375,6 +375,8 @@ Markdown 字符串转 HTML、离线单文件、主题切换、侧边 TOC 或用�
 
 ## 3.4.5 兼容 Content List V1/V2
 
+视觉项的 `bbox` 继续取唯一主体框并转换为 0–1000 的整数坐标，保持与主体素材的对应关系。
+
 严格 render 层同时提供两个由当前 MiddleJson 派生的兼容结构：
 
 ```python
@@ -401,6 +403,8 @@ planner，也不合并 `continues_prev` 文本或跨页表格。同页连续 `re
 现有 `render_structured_content()` 仍是独立的树形文档级 dict，不是 V2 的别名。
 
 ## 树形 Markdown Structured Content
+
+视觉项的 `bbox` 保留主体的归一化坐标。整体定位请使用 Middle JSON 2.1 的父框。
 
 严格 render 层还提供不合并、不丢块的树形内容输出：
 
