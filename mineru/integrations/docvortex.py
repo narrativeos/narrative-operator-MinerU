@@ -16,6 +16,7 @@ from docvortex.document.contracts import HtmlSourceContext
 
 from ..backend.analysis.pdf.page_facts import PAGE_FACTS_KEY, validate_page_facts
 from ..errors import InvalidRequestError
+from .chinesechars_font import CHINESECHARS_FONT_EXTENSION, validate_chinesechars_font
 from .typography import TYPOGRAPHY_EXTENSION, validate_typography
 from ..types import Tier
 
@@ -135,6 +136,12 @@ def validate_mineru_metadata(document: ModelJson | MiddleJson) -> None:
         # 排版扩展的 page_idx 是输出页索引，只在文档确实带该键时校验成员关系。
         validate_typography(
             document.extensions[TYPOGRAPHY_EXTENSION],
+            page_indices=[page.page_idx for page in document.pages],
+        )
+    if CHINESECHARS_FONT_EXTENSION in document.extensions:
+        # 双轴识别扩展的 crops/pending 键式含输出页索引，同口径校验成员关系。
+        validate_chinesechars_font(
+            document.extensions[CHINESECHARS_FONT_EXTENSION],
             page_indices=[page.page_idx for page in document.pages],
         )
 

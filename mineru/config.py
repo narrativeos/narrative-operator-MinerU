@@ -509,6 +509,24 @@ class RenderConfig(BaseModel):
     latex_delimiters: LatexDelimitersConfig = Field(default_factory=LatexDelimitersConfig)
 
 
+class ChinesecharsFontConfig(BaseModel):
+    """ChineseCharacters 书体/字体双轴识别 postprocess 配置（MinerU 件 198）。
+
+    目录解析序：字段 > 同名环境变量（``MINERU_CHINESECHARS_PACKAGE_DIR`` /
+    ``MINERU_CHINESECHARS_MODELS_DIR`` / ``MINERU_CHINESECHARS_CACHE_DIR``）>
+    包目录与模型目录互为默认。未配置任何目录时 postprocess 静默跳过
+    （无数据不是错误）。``local_fonts_dir`` 透传给 ``cc.fonts.load_local()``
+    （加载入口归包侧，数据标准 §8 对齐结论 4）。
+    """
+
+    enabled: bool = True
+    package_dir: str = ""
+    models_dir: str = ""
+    local_fonts_dir: str = ""
+    cache_dir: str = ""
+    device: str = "cpu"
+
+
 class LLMAidedFeaturesConfig(BaseModel):
     """LLM 辅助后处理的独立功能开关。"""
 
@@ -760,6 +778,7 @@ class Config(BaseModel):
     flash: FlashConfig = Field(default_factory=FlashConfig)
     doclib: DoclibConfig = Field(default_factory=DoclibConfig)
     render: RenderConfig = Field(default_factory=RenderConfig)
+    chinesechars_font: ChinesecharsFontConfig = Field(default_factory=ChinesecharsFontConfig)
     llm_aided: LLMAidedConfig = Field(default_factory=LLMAidedConfig)
     translate: TranslateConfig = Field(default_factory=TranslateConfig)
     model: ModelConfig = Field(default_factory=ModelConfig)
@@ -788,6 +807,7 @@ __all__ = [
     "LogLevel",
     "GlobalLogConfig",
     "UpdateCheckConfig",
+    "ChinesecharsFontConfig",
     "FlashConfig",
     "ModelConfig",
     "VlmConfig",

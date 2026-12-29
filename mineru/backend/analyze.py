@@ -98,6 +98,8 @@ def doc_analyze(
     middle_json = model_json_to_middle_json(
         model_json,
         llm_aided_config=get_config().llm_aided,
+        # 件 198 挂点：ChineseCharacters 双轴识别需要源字节切形；仅 PDF 传入。
+        source_bytes=file_bytes if file_suffix == "pdf" else None,
     )
     attach_inline_images(middle_json, result.inline_images)
     return middle_json, model_json
@@ -155,7 +157,11 @@ async def aio_doc_analyze(
     )
     await run_sync(_apply_page_traceability, result)
     model_json = await run_sync(_build_model_json, result, file_suffix, page_index_map, source_properties)
-    middle_json = await aio_model_json_to_middle_json(model_json, llm_aided_config=get_config().llm_aided)
+    middle_json = await aio_model_json_to_middle_json(
+        model_json,
+        llm_aided_config=get_config().llm_aided,
+        source_bytes=file_bytes if file_suffix == "pdf" else None,
+    )
     attach_inline_images(middle_json, result.inline_images)
     return middle_json, model_json
 

@@ -77,6 +77,16 @@ dependencies = [
     "typer>=0.9.0",
     "rich>=13.0.0",
     "jieba>=0.42.1",
+    # ChineseCharacters 双轴识别（书体 × 字体，MinerU 件 198）：pin 口径 = taxonomy
+    # semver 1.0.0（release v1.0.0 出包；字族扩批 1.0.1 包谱系不动，兼容可换）。
+    # 推理代码 cc 钉 main@1ebc166（含仓级 LICENSE 定择；留形待认数据标准文档在
+    # pending-font-standard 分支 a1cedb8/d5b37bf，src/cc 与其零差异）。包件与
+    # release 附件权重走 gitea release（CC BY-SA 4.0 权重 / MIT 代码，与 MinerU
+    # 现有依赖无冲突：pyyaml 已覆盖，scipy 为 cc.infer 推理侧新增依赖）。
+    # 私有仓走 ssh pin（gitea 无匿名 HTTP）；无 ssh 的机器经 MINERU_CHINESECHARS_*
+    # 目录变量离线供给，postprocess 静默跳过。
+    "chinesecharacters @ git+ssh://git@gitea.jiulu.ltd/narrativeos/ChineseCharacters.git@1ebc1663211a3f8255916d2b4a54160ef79cb6a6",
+    "scipy>=1.11,<2",
     "onnx>=1.20.1,<2",
     "onnxruntime-windowsml>=1.30.1,<2 ; sys_platform == 'win32' and (platform_machine == 'AMD64' or platform_machine == 'amd64' or platform_machine == 'x86_64')",
     "psutil>=5.9.8",
