@@ -34,7 +34,10 @@ from datetime import date
 from typing import TYPE_CHECKING, Any, Iterator
 
 from loguru import logger
-from PIL import Image
+
+# PIL 属渲染侧重依赖，门面导入链不得拉入（test_backend_architecture 门面惰性
+# 门禁）：注解已因 `from __future__ import annotations` 字符串化，仅运行期函数
+# 内部按需 `from PIL import Image`。
 
 from ...integrations.chinesechars_font import (
     CHINESECHARS_FONT_EXTENSION,
@@ -65,6 +68,8 @@ _FAMILY_MODEL_CLASSES_V1 = (
 )
 
 if TYPE_CHECKING:  # pragma: no cover
+    from PIL import Image
+
     from ...types import MiddleJson
     from ...config import ChinesecharsFontConfig
 
@@ -134,6 +139,7 @@ class AssetsError(RuntimeError):
 
 
 def _load_manifest(package_dir: pathlib.Path) -> dict[str, Any]:
+    """读取并解析包目录的 manifest.json。"""
     manifest_path = package_dir / "manifest.json"
     if not manifest_path.is_file():
         raise AssetsError(f"包缺 manifest.json：{package_dir}")
@@ -204,13 +210,17 @@ def resolve_chinesechars_assets(config: "ChinesecharsFontConfig") -> ChineseChar
     """
     if not config.enabled:
         return None
-    package_dir = pathlib.Path(config.package_dir or os.environ.get("MINERU_CHINESECHARS_PACKAGE_DIR", "")).expanduser()
-    models_dir = pathlib.Path(config.models_dir or os.environ.get("MINERU_CHINESECHARS_MODELS_DIR", "")).expanduser()
-    if not str(package_dir) and not str(models_dir):
+    # 注意：pathlib.Path("") 会规范化为 "."（str 后非空），必须先用原始字符串
+    # 判定“未配置”，否则 cwd 会被当成资产包目录，静默跳过失效并抛 AssetsError。
+    package_raw = (config.package_dir or os.environ.get("MINERU_CHINESECHARS_PACKAGE_DIR", "")).strip()
+    models_raw = (config.models_dir or os.environ.get("MINERU_CHINESECHARS_MODELS_DIR", "")).strip()
+    if not package_raw and not models_raw:
         return None
-    if not str(package_dir):
+    package_dir = pathlib.Path(package_raw).expanduser() if package_raw else None
+    models_dir = pathlib.Path(models_raw).expanduser() if models_raw else None
+    if package_dir is None:
         package_dir = models_dir
-    if not str(models_dir):
+    if models_dir is None:
         models_dir = package_dir
     if not package_dir.is_dir():
         if config.package_dir or os.environ.get("MINERU_CHINESECHARS_PACKAGE_DIR"):
@@ -303,6 +313,8 @@ def candidate_blocks(middle: "MiddleJson") -> list[tuple[int, Any]]:
 
 def _normalize_long_edge(image: Image.Image, long_edge: int = 1024) -> Image.Image:
     """白底 tight crop 后长边归一 1024（PACKAGE.md §2 存储口径）。"""
+    from PIL import Image
+
     grey = image.convert("L")
     mask = grey.point(lambda value: 255 if value < 250 else 0)
     bbox = mask.getbbox()
@@ -486,6 +498,7 @@ def _block_observed_family(middle: "MiddleJson", page_idx: int, block: Any) -> s
 
 
 def _crop_cache_key(page_idx: int, block_id: str, char: str) -> str:
+    """页码 + 块号 + 码点的切形缓存键。"""
     return f"{page_idx}:{block_id}:U+{ord(char):04X}"
 
 
@@ -586,6 +599,7 @@ def apply_chinesechars_font(
 
 
 def _default_cache_dir() -> pathlib.Path:
+    """未配置缓存目录时的系统临时目录默认位置。"""
     import tempfile
 
     return pathlib.Path(tempfile.gettempdir()) / "mineru-chinesechars-crops"
@@ -664,6 +678,7 @@ def _record_page_results(
     today: str,
 ) -> None:
     """对一块的特征字切形批量推理并按数据标准 §1 落 crops 或 pending。"""
+    from PIL import Image
 
     items: list[tuple[str, Image.Image]] = []
     key_of: list[tuple[str, str]] = []  # (block_id, crop key)
@@ -773,6 +788,8 @@ def reconcile_pending_fonts(
     pending；attempt 达上限 → parked。``illegible`` 重跑无益直接 parked。
     返回各段落账计数（幂等核对用）。
     """
+    from PIL import Image
+
     extension = middle.extensions.get(CHINESECHARS_FONT_EXTENSION) if isinstance(middle.extensions, dict) else None
     if not isinstance(extension, dict):
         return {"resolved": 0, "parked": 0, "kept": 0}
@@ -876,6 +893,7 @@ def _category_of_family(families: dict[str, dict[str, Any]], family_id: str) -> 
 
 
 def _family_classifier(assets: ChineseCharsAssets, cache_dir: pathlib.Path, device: str) -> Any:
+    """按可用权重书体轴外的家族轴分类器；附件缺失时返回 None。"""
     from cc.infer import StyleClassifier
 
     family_model = assets.family_model

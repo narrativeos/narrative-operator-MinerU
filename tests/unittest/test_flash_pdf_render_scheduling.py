@@ -117,10 +117,15 @@ def test_flash_sparse_render_keeps_page_mapping_and_title_gate(
     models: list[ModelJson] = []
     original_postprocess = postprocess_document.model_json_to_middle_json
 
-    def capture_internal_model(model: ModelJson, *, llm_aided_config: LLMAidedConfig) -> MiddleJson:
+    def capture_internal_model(
+        model: ModelJson,
+        *,
+        llm_aided_config: LLMAidedConfig,
+        source_bytes: bytes | None = None,
+    ) -> MiddleJson:
         """在内部后处理边界检查页映射和素材，不通过公开结果暴露模型对象。"""
         models.append(model)
-        return original_postprocess(model, llm_aided_config=llm_aided_config)
+        return original_postprocess(model, llm_aided_config=llm_aided_config, source_bytes=source_bytes)
 
     monkeypatch.setattr(postprocess_document, "model_json_to_middle_json", capture_internal_model)
     source = _source(tmp_path / "pages.pdf")
