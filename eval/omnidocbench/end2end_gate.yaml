@@ -1,0 +1,29 @@
+# 回归门评测配置：从 OmniDocBench configs/end2end.yaml 派生。
+# 路径占位由 run_eval.py score 阶段改写（ground_truth / prediction 绝对路径）。
+# 与官方差异：无 language filter（榜单全量口径）、quick_match、CDM 直连
+# （需 pdflatex + magick + CJK 字体；缺失时 CDM 报错归零，其余三项照常出分）。
+end2end_eval:
+  metrics:
+    text_block:
+      metric:
+        - Edit_dist
+    display_formula:
+      metric:
+        - Edit_dist
+        - CDM
+      cdm_workers: 8
+    table:
+      metric:
+        - TEDS
+        - Edit_dist
+      teds_workers: 8
+    reading_order:
+      metric:
+        - Edit_dist
+  dataset:
+    dataset_name: end2end_dataset
+    ground_truth:
+      data_path: ./PLACEHOLDER_gt.json
+    prediction:
+      data_path: ./PLACEHOLDER_preds
+    match_method: quick_match

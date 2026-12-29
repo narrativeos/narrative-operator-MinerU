@@ -1,0 +1,1916 @@
+{
+ "name": "OmniDocBench",
+ "version": "v1.7",
+ "source": "HuggingFace opendatalab/OmniDocBench",
+ "hf_commit": "aa1ee96d106dbe53d0ae59474d75c6e6d9b53fec",
+ "gt_sha256": "a45cd84b04ad8b793e775089640e6b681209abea33ead54c1828ddca35fae496",
+ "overall_formula": "(1 - text_edit) * 100 + table_teds + formula_cdm) / 3",
+ "subset": {
+  "name": "regression-gate",
+  "pages": 126,
+  "full_pages": 1651,
+  "seed": 20261216,
+  "min_table": 37,
+  "min_formula": 30,
+  "sampling": "stratified by page_attribute.subset x language (proportional, floor 1/stratum), deterministic random.Random(seed) over image_path-sorted pools, then deterministic top-up to >= 30 table pages and >= 30 formula pages; difficulty distribution inherits the full set",
+  "strata_coverage": [
+   "('equation_hard', 'english')",
+   "('equation_hard', 'simplified_chinese')",
+   "('layout_hard', 'en_ch_mixed')",
+   "('layout_hard', 'english')",
+   "('layout_hard', 'other')",
+   "('layout_hard', 'simplified_chinese')",
+   "('layout_hard', 'traditional_chinese')",
+   "('table_hard', 'en_ch_mixed')",
+   "('table_hard', 'english')",
+   "('table_hard', 'simplified_chinese')",
+   "('table_hard', 'traditional_chinese')",
+   "('v1.5', 'en_ch_mixed')",
+   "('v1.5', 'english')",
+   "('v1.5', 'simplified_chinese')"
+  ]
+ },
+ "pages": [
+  {
+   "image_path": "PPT_13 fallacies LALT2012_page_009.png",
+   "sha256": "5f925ad0d1c7c0505a933816677b4bce1ab88e90666df7f44258996850d8b957",
+   "page_attribute": {
+    "data_source": "PPT2PDF",
+    "language": "english",
+    "layout": "single_column",
+    "special_issue": [
+     "None"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": false,
+   "has_formula": false
+  },
+  {
+   "image_path": "PPT_B14_Claeys_Consistent Presentation of Images_v2_page_006.png",
+   "sha256": "26d25e9d25db4ddf61e5e0a9245d228d37c733c043653ad07d312507b7468fcb",
+   "page_attribute": {
+    "data_source": "PPT2PDF",
+    "language": "english",
+    "layout": "single_column",
+    "special_issue": [
+     "None"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": false,
+   "has_formula": false
+  },
+  {
+   "image_path": "PPT_CalculusReview_page_014.png",
+   "sha256": "a4618bdd0c1db9a73ba40c4d5c235f855533d1f664341d7e9f3e3234b6c3d6c9",
+   "page_attribute": {
+    "data_source": "PPT2PDF",
+    "language": "english",
+    "layout": "single_column",
+    "special_issue": [
+     "None"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": false,
+   "has_formula": true
+  },
+  {
+   "image_path": "PPT_CalculusReview_page_033.png",
+   "sha256": "244cdc43067438180612694466e158212dee2565457b224ba2a84bd2a6a845da",
+   "page_attribute": {
+    "data_source": "PPT2PDF",
+    "language": "english",
+    "layout": "single_column",
+    "special_issue": [
+     "None"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": false,
+   "has_formula": true
+  },
+  {
+   "image_path": "PPT_Keuk Chan Narith_page_019.png",
+   "sha256": "acf4898f87424c531f9b4bd35ba7edc1745e9faa8a65f95cce610dd892690d1f",
+   "page_attribute": {
+    "data_source": "PPT2PDF",
+    "language": "english",
+    "layout": "single_column",
+    "special_issue": [
+     "colorful_backgroud"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": false,
+   "has_formula": false
+  },
+  {
+   "image_path": "PPT_LEP power point presentation-English-FINAL-10-31-07_page_008.png",
+   "sha256": "4988ac9b139062038f1d06eb88832f0cee7a43da72bcce332b50e8b3b232d1fc",
+   "page_attribute": {
+    "data_source": "PPT2PDF",
+    "language": "english",
+    "layout": "single_column",
+    "special_issue": [
+     "None"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": false,
+   "has_formula": false
+  },
+  {
+   "image_path": "PPT_MMAT5390Lecture1_page_023.png",
+   "sha256": "58967ad0390bacd49a539627009d953feb0eee235b5a38a4dc741652692eb05a",
+   "page_attribute": {
+    "data_source": "PPT2PDF",
+    "language": "english",
+    "layout": "single_column",
+    "special_issue": [
+     "None"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": false,
+   "has_formula": true
+  },
+  {
+   "image_path": "PPT_MMAT5390Lecture1_page_024.png",
+   "sha256": "34c6c3bf8cb1b92aeeb49dbe978dd90cd3c7b150a3ce7eb6565597bf58d40eef",
+   "page_attribute": {
+    "data_source": "PPT2PDF",
+    "language": "english",
+    "layout": "single_column",
+    "special_issue": [
+     "None"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": false,
+   "has_formula": true
+  },
+  {
+   "image_path": "PPT_PresentationSpecification_page_010.png",
+   "sha256": "270087ff55290eacb8ef19bc9e37844e022001658f71b77e85525a880fe04be0",
+   "page_attribute": {
+    "data_source": "PPT2PDF",
+    "language": "english",
+    "layout": "single_column",
+    "special_issue": [
+     "None"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": true,
+   "has_formula": false
+  },
+  {
+   "image_path": "PPT_StewartCalcET7e_03_02_page_007.png",
+   "sha256": "2fea47743eed2bae256a65649009d6d9e9412578c5b85857f5d266cd07de6c2f",
+   "page_attribute": {
+    "data_source": "PPT2PDF",
+    "language": "english",
+    "layout": "single_column",
+    "special_issue": [
+     "None"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": false,
+   "has_formula": true
+  },
+  {
+   "image_path": "PPT_StewartCalcET7e_03_02_page_010.png",
+   "sha256": "68c8f81d4329677b0256f70e33b162cde7b603e9ebf149e47459c6cb9d76f26f",
+   "page_attribute": {
+    "data_source": "PPT2PDF",
+    "language": "english",
+    "layout": "single_column",
+    "special_issue": [
+     "None"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": false,
+   "has_formula": true
+  },
+  {
+   "image_path": "PPT_StewartCalcET7e_03_02_page_012.png",
+   "sha256": "103e881246bca516d287797d09097de2adad5b860b77ef4ea872e32da708bcde",
+   "page_attribute": {
+    "data_source": "PPT2PDF",
+    "language": "english",
+    "layout": "single_column",
+    "special_issue": [
+     "None"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": false,
+   "has_formula": true
+  },
+  {
+   "image_path": "PPT_all655920_page_001.png",
+   "sha256": "b681aef57ada4f97bfbd31a315e1e5bd83e8f00bda77a14245c8b6dddd0d84ba",
+   "page_attribute": {
+    "data_source": "PPT2PDF",
+    "language": "english",
+    "layout": "single_column",
+    "special_issue": [
+     "None"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": false,
+   "has_formula": false
+  },
+  {
+   "image_path": "PPT_session 10_page_022.png",
+   "sha256": "6cc0257838feeb013515a276584d490adcb0315dc2dca63f052c8a564f38d7ee",
+   "page_attribute": {
+    "data_source": "PPT2PDF",
+    "language": "english",
+    "layout": "single_column",
+    "special_issue": [
+     "table_full_line",
+     "table_horizontal"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": false,
+   "has_formula": false
+  },
+  {
+   "image_path": "PPT_session 10_page_028.png",
+   "sha256": "54fbd084b224d48a665f164d0c53bd279b1b01ae259de93b51d4babf6b87836c",
+   "page_attribute": {
+    "data_source": "PPT2PDF",
+    "language": "english",
+    "layout": "single_column",
+    "special_issue": [
+     "table_full_line",
+     "table_horizontal"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": false,
+   "has_formula": false
+  },
+  {
+   "image_path": "book_en_6.Complex.Analysis.-.Elias.M..Stein_page_051.png",
+   "sha256": "80466ece4ca426e3ed7f8ec478633011d8518bc781d2454d4ac414d1b1a151dd",
+   "page_attribute": {
+    "data_source": "book",
+    "language": "english",
+    "layout": "single_column",
+    "special_issue": [
+     "None"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": false,
+   "has_formula": true
+  },
+  {
+   "image_path": "book_en_国外数学教材-非数学专业教材-线性代数-Gilbert Strang—Linear Algebra and Its Applications 4e_0085.png",
+   "sha256": "8d520bcfc80f784822d2d1b5c0d86e2bc641f6f6733a16524c4139959ee05566",
+   "page_attribute": {
+    "data_source": "book",
+    "language": "english",
+    "layout": "single_column",
+    "special_issue": [
+     "None"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": false,
+   "has_formula": true
+  },
+  {
+   "image_path": "book_en_国外数学教材-非数学专业教材-线性代数-Gilbert Strang—Linear Algebra and Its Applications 4e_0119.png",
+   "sha256": "54c110855093f4662a2dd8b311c207dc4fa8355e010b36daf422369ab742779b",
+   "page_attribute": {
+    "data_source": "book",
+    "language": "english",
+    "layout": "single_column",
+    "special_issue": [
+     "None"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": false,
+   "has_formula": true
+  },
+  {
+   "image_path": "book_en_搬书匠-3289-The Successful Software Manager-2019-英文版_page_241.png",
+   "sha256": "76a008910896e4ce2acc538831eb69e5d6630160e4593a54f338bd9531ce631d",
+   "page_attribute": {
+    "data_source": "book",
+    "language": "english",
+    "layout": "single_column",
+    "special_issue": [
+     "None"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": false,
+   "has_formula": false
+  },
+  {
+   "image_path": "book_zh_GB115041989_extracted_page_9.png",
+   "sha256": "b55dbfee10d5439040436783c269dd55fa61aef2cc21944d98b942ec591b4c14",
+   "page_attribute": {
+    "data_source": "book",
+    "language": "simplified_chinese",
+    "layout": "single_column",
+    "special_issue": [
+     "table_fewer_line",
+     "table_horizontal",
+     "table_with_formula"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": true,
+   "has_formula": true
+  },
+  {
+   "image_path": "book_zh_GB14536.11998_extracted_page_145.png",
+   "sha256": "3865a0684075cc895701906e48aa472024d8488a09c332a98e344270c8ae8624",
+   "page_attribute": {
+    "data_source": "book",
+    "language": "simplified_chinese",
+    "layout": "single_column",
+    "special_issue": [
+     "table_omission_line",
+     "table_horizontal"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": true,
+   "has_formula": true
+  },
+  {
+   "image_path": "color_textbook_zhonggaokao_小学_13.人教新起点英语（4-5年级）_人教新起点五年级英语上册_课本_人教新起点英语5A电子课本_page_010.png",
+   "sha256": "c3efb22e8fd5a146454f4c699197981e97f8fb7fb171021c29fae06db5807d5c",
+   "page_attribute": {
+    "data_source": "colorful_textbook",
+    "language": "english",
+    "layout": "single_column",
+    "special_issue": [
+     "table_omission_line",
+     "table_horizontal",
+     "table_span"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": false,
+   "has_formula": false
+  },
+  {
+   "image_path": "color_textbook_zhonggaokao_小学_13.人教新起点英语（4-5年级）_人教新起点五年级英语上册_课本_人教新起点英语5A电子课本_page_055.png",
+   "sha256": "9811ced94691f184218eaefed7fa0153dd1892b8d32721733b625f2aabd5513b",
+   "page_attribute": {
+    "data_source": "colorful_textbook",
+    "language": "english",
+    "layout": "other_layout",
+    "special_issue": [
+     "None"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": false,
+   "has_formula": false
+  },
+  {
+   "image_path": "color_textbook_zhonggaokao_小学_13.人教新起点英语（4-5年级）_人教新起点五年级英语下册_课本_人教新起点英语5B电子课本_page_046.png",
+   "sha256": "0a00e0562cd745b62603b5f1aa2c47c990550834e5f40ec6684ad88913d3d182",
+   "page_attribute": {
+    "data_source": "colorful_textbook",
+    "language": "english",
+    "layout": "double_column",
+    "special_issue": [
+     "None"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": false,
+   "has_formula": false
+  },
+  {
+   "image_path": "color_textbook_zhonggaokao_小学_13.人教新起点英语（4-5年级）_人教新起点四年级英语下册_课本_人教新起点英语4B电子课本_page_043.png",
+   "sha256": "79e2fc174c7b3960706fb6a62af101dd8101c23183459025bc10ff1b98ae0baf",
+   "page_attribute": {
+    "data_source": "colorful_textbook",
+    "language": "english",
+    "layout": "other_layout",
+    "special_issue": [
+     "colorful_backgroud"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": false,
+   "has_formula": false
+  },
+  {
+   "image_path": "color_textbook_zhonggaokao_小学_KET听说读写逐项突破_KET听说读写逐项突破之轻松搞定KET口语25分【10 褚连一】_第02讲第二课口语部分Part1详解_第二课口语部分Part1详解_page_002.png",
+   "sha256": "6be7c4806c8c8d88665f9197bca44be59b3ebf3f52a11dbb24dfa9efb65f288a",
+   "page_attribute": {
+    "data_source": "colorful_textbook",
+    "language": "english",
+    "layout": "other_layout",
+    "special_issue": [
+     "None"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": false,
+   "has_formula": false
+  },
+  {
+   "image_path": "docstructbench_dianzishu_zhongwenzaixian-o.O-61510863.pdf_73.jpg",
+   "sha256": "cee5dfe5832d25aaf999a07ccee36b931340ae088152a0dee79ad05e33aedc54",
+   "page_attribute": {
+    "data_source": "magazine",
+    "language": "simplified_chinese",
+    "layout": "double_column",
+    "special_issue": [
+     "colorful_backgroud"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": false,
+   "has_formula": false
+  },
+  {
+   "image_path": "docstructbench_dianzishu_zhongwenzaixian-o.O-63690689.pdf_134.jpg",
+   "sha256": "8b1206fb8a202af6febd5daff404a71bc64e2e7062ad6f56fbdf0265573a0805",
+   "page_attribute": {
+    "data_source": "book",
+    "language": "simplified_chinese",
+    "layout": "double_column",
+    "special_issue": [
+     "None"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": false,
+   "has_formula": false
+  },
+  {
+   "image_path": "docstructbench_enbook-zlib-o.O-15322190.pdf_138.jpg",
+   "sha256": "1470770997002ad9e98143bdce698ff75fb4727ee2b6090027a3d45e780ee465",
+   "page_attribute": {
+    "data_source": "book",
+    "language": "simplified_chinese",
+    "layout": "single_column",
+    "special_issue": [
+     "table_horizontal",
+     "table_omission_line"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": true,
+   "has_formula": false
+  },
+  {
+   "image_path": "docstructbench_llm-raw-scihub-o.O-dneu.20401.pdf_2.jpg",
+   "sha256": "5b2e584e9f0266e0a3ec90a7a3b4792231ae5f60ed7aadf3520f490e6ff38a1e",
+   "page_attribute": {
+    "data_source": "academic_literature",
+    "language": "english",
+    "layout": "double_column",
+    "special_issue": [
+     "None"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": false,
+   "has_formula": false
+  },
+  {
+   "image_path": "docstructbench_llm-raw-scihub-o.O-dneu.20833.pdf_13.jpg",
+   "sha256": "f820a11cbddabb0467e09962bb299a19a9ac2096cddc9d12834e89db19178d90",
+   "page_attribute": {
+    "data_source": "academic_literature",
+    "language": "english",
+    "layout": "double_column",
+    "special_issue": [
+     "None"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": false,
+   "has_formula": false
+  },
+  {
+   "image_path": "docstructbench_llm-raw-scihub-o.O-hup.908.pdf_5.jpg",
+   "sha256": "86dc1e3d1e0b97c7c318dc5eca07f92ac7ecf2f1563f6f33f34dd3f2953e76b8",
+   "page_attribute": {
+    "data_source": "academic_literature",
+    "language": "english",
+    "layout": "double_column",
+    "special_issue": [
+     "table_fewer_line",
+     "table_horizontal"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": true,
+   "has_formula": false
+  },
+  {
+   "image_path": "docstructbench_llm-raw-scihub-o.O-j.1365-2818.2003.01210.x.pdf_7.jpg",
+   "sha256": "db7e0836e71fd66d44f96689aeefeffc25f65b141fb4a50983b28b03c21d1e0e",
+   "page_attribute": {
+    "data_source": "academic_literature",
+    "language": "english",
+    "layout": "other_layout",
+    "special_issue": [
+     "None"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": false,
+   "has_formula": false
+  },
+  {
+   "image_path": "docstructbench_llm-raw-the-eye-o.O-Something%27s%20Cooking.pdf_4.jpg",
+   "sha256": "362878d7910186ab3a7570b8ef06709b0ba7a29a718d19821b13a3bd2c0dcf84",
+   "page_attribute": {
+    "data_source": "magazine",
+    "language": "english",
+    "layout": "double_column",
+    "special_issue": [
+     "None"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": false,
+   "has_formula": false
+  },
+  {
+   "image_path": "docstructbench_llm-raw-the-eye-o.O-TFT-Traveller.pdf_6.jpg",
+   "sha256": "e8af8ed46edaf6da97c86f0fe4161c16661a52901abd9020b83d5479e31edace",
+   "page_attribute": {
+    "data_source": "magazine",
+    "language": "english",
+    "layout": "other_layout",
+    "special_issue": [
+     "table_full_line",
+     "table_horizontal"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": true,
+   "has_formula": false
+  },
+  {
+   "image_path": "eastmoney_8b3e01e3cd92a034f45945887a5170602774a8480effda5bd791451578a93b7d.pdf_5.jpg",
+   "sha256": "bdf966eac2013a39bdb9c06334266b8b3126649d983a85772cbed430e8b6bf97",
+   "page_attribute": {
+    "data_source": "research_report",
+    "language": "simplified_chinese",
+    "layout": "single_column",
+    "special_issue": [
+     "table_fewer_line",
+     "table_horizontal",
+     "table_span"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": true,
+   "has_formula": false
+  },
+  {
+   "image_path": "eastmoney_d64a9204564ad81332a4dc3767365740a00228323d2862604d15cb15b318f3af.pdf_3.jpg",
+   "sha256": "a80ffef25e85e9b8797233d2d25f548f7e5360fa2ebb70325ad599d0f8bca8b0",
+   "page_attribute": {
+    "data_source": "research_report",
+    "language": "simplified_chinese",
+    "layout": "single_column",
+    "special_issue": [
+     "table_horizontal",
+     "table_omission_line",
+     "table_span"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": true,
+   "has_formula": false
+  },
+  {
+   "image_path": "eastmoney_e42b6e1cd2d48113ff4db8854e539d828d632bf9b1757e10cb8ddb2cfc7b1393.pdf_12.jpg",
+   "sha256": "b7886678b067aa17e11a27e6f8908e334ac63741a6d60821a5d559214ad8e795",
+   "page_attribute": {
+    "data_source": "research_report",
+    "language": "simplified_chinese",
+    "layout": "single_column",
+    "special_issue": [
+     "table_full_line",
+     "table_horizontal"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": true,
+   "has_formula": false
+  },
+  {
+   "image_path": "eastmoney_ea3eda50a04cf431d7412a567497c91e8cc52f72b4c5ccb554776c5c57b13e29.pdf_4.jpg",
+   "sha256": "9b04f79e1bd45f8bb13b472ed68b2629428b96b842b064eefdf84752a2e1713d",
+   "page_attribute": {
+    "data_source": "research_report",
+    "language": "simplified_chinese",
+    "layout": "single_column",
+    "special_issue": [
+     "table_fewer_line",
+     "table_horizontal"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": true,
+   "has_formula": false
+  },
+  {
+   "image_path": "eastmoney_ea59610b9b1a8f0df46f7a89da1116cbf256c772e1148f26017991e28c8bca21.pdf_18.jpg",
+   "sha256": "357896a43bdce2d8cd3854477d732d4cc3f1fac3ba5e51533b6c1bfa32e180ef",
+   "page_attribute": {
+    "data_source": "research_report",
+    "language": "simplified_chinese",
+    "layout": "single_column",
+    "special_issue": [
+     "table_fewer_line",
+     "table_horizontal"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": true,
+   "has_formula": false
+  },
+  {
+   "image_path": "exam_paper_en-file-putnam-archive_2011_Problems_2011_page_001.png",
+   "sha256": "6ca241a5ea416d543a8fdff9d78a11c425ea9ab9856a4220fa1427eedc9d05b5",
+   "page_attribute": {
+    "data_source": "exam_paper",
+    "language": "english",
+    "layout": "1andmore_column",
+    "special_issue": [
+     "None"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": false,
+   "has_formula": true
+  },
+  {
+   "image_path": "exam_paper_en-file-putnam-archive_2016_Solutions_2016s_page_002.png",
+   "sha256": "792c01b5d3d1c98c6d9848eba9a1fdc1a55542af1ae50c106c140b0fcfcd2909",
+   "page_attribute": {
+    "data_source": "exam_paper",
+    "language": "english",
+    "layout": "double_column",
+    "special_issue": [
+     "None"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": false,
+   "has_formula": true
+  },
+  {
+   "image_path": "jiaocai_P0-9.pdf_9.jpg",
+   "sha256": "5bf43421558223d2467e343bcb6b1db74376afed1c89687f2e8bf5ae0723d877",
+   "page_attribute": {
+    "data_source": "colorful_textbook",
+    "language": "english",
+    "layout": "single_column",
+    "special_issue": [
+     "colorful_backgroud"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": false,
+   "has_formula": false
+  },
+  {
+   "image_path": "jiaocai_jiaocai_en_310.jpg",
+   "sha256": "ce80c48dda3d01427619beea6ff448f6c89143ff2eb6adcf5dcff5acc67f2e68",
+   "page_attribute": {
+    "data_source": "exam_paper",
+    "language": "en_ch_mixed",
+    "layout": "single_column",
+    "special_issue": [
+     "table_full_line",
+     "table_horizontal"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": true,
+   "has_formula": false
+  },
+  {
+   "image_path": "jiaocaineedrop_33137159.pdf_3.jpg",
+   "sha256": "b586623f22a6077ad7a580150423f2f9b3ec2bdf42cfefb1eb71dcd7b8c9f9ff",
+   "page_attribute": {
+    "data_source": "exam_paper",
+    "language": "simplified_chinese",
+    "layout": "double_column",
+    "special_issue": [
+     "table_full_line",
+     "table_horizontal"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": true,
+   "has_formula": true
+  },
+  {
+   "image_path": "jiaocaineedrop_55196913.pdf_0.jpg",
+   "sha256": "3b6067bb474e8d05d11d5404e4c8baf07f80d11c7fc327f8facf4b326c0a3c5d",
+   "page_attribute": {
+    "data_source": "exam_paper",
+    "language": "simplified_chinese",
+    "layout": "double_column",
+    "special_issue": [
+     "table_full_line",
+     "table_horizontal"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": true,
+   "has_formula": false
+  },
+  {
+   "image_path": "jiaocaineedrop_Chapter9.pdf_46.jpg",
+   "sha256": "b8cdaf5fcd0e52e2ff46e491d9f6d47d013c5b94592874dd8326ad71309881e4",
+   "page_attribute": {
+    "data_source": "exam_paper",
+    "language": "english",
+    "layout": "1andmore_column",
+    "special_issue": [
+     "table_horizontal",
+     "colorful_backgroud",
+     "table_wireless_line",
+     "table_span"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": true,
+   "has_formula": false
+  },
+  {
+   "image_path": "jiaocaineedrop_chap5.pdf_4.jpg",
+   "sha256": "ed01f2d5e8157c375502a926e24606751104abe70a1f95520a9fdf252310091c",
+   "page_attribute": {
+    "data_source": "exam_paper",
+    "language": "english",
+    "layout": "single_column",
+    "special_issue": [
+     "table_fewer_line",
+     "table_horizontal"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": true,
+   "has_formula": false
+  },
+  {
+   "image_path": "jiaocaineedrop_chem-354334.pdf_20.jpg",
+   "sha256": "953201d28e72fb7b6f345e0ce4defcfee7403761d9f3c80398dec8367f8d5acf",
+   "page_attribute": {
+    "data_source": "colorful_textbook",
+    "language": "english",
+    "layout": "single_column",
+    "special_issue": [
+     "table_horizontal",
+     "table_full_line",
+     "colorful_backgroud"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": true,
+   "has_formula": false
+  },
+  {
+   "image_path": "jiaocaineedrop_jiaocai_needrop_en_1000.jpg",
+   "sha256": "36c7655d7ea4a7467b85f2e24ab535e35163d960e9310d84a744f2195fd37702",
+   "page_attribute": {
+    "data_source": "colorful_textbook",
+    "language": "english",
+    "layout": "single_column",
+    "special_issue": [
+     "colorful_backgroud"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": false,
+   "has_formula": false
+  },
+  {
+   "image_path": "jiaocaineedrop_jiaocai_needrop_en_1358.jpg",
+   "sha256": "94a63db1afc3ecf7711fa06da8d2a0a6ca44b7659e32017754be2bc8867cc880",
+   "page_attribute": {
+    "data_source": "exam_paper",
+    "language": "en_ch_mixed",
+    "layout": "single_column",
+    "special_issue": [
+     "table_horizontal",
+     "table_full_line",
+     "table_span"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": true,
+   "has_formula": false
+  },
+  {
+   "image_path": "jiaocaineedrop_jiaocai_needrop_en_1761.jpg",
+   "sha256": "1dcf5c3ee540c9b82fe7d0aabda478d3de7dac80fc271f6ec3edc35408315804",
+   "page_attribute": {
+    "data_source": "colorful_textbook",
+    "language": "simplified_chinese",
+    "layout": "single_column",
+    "special_issue": [
+     "watermark"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": false,
+   "has_formula": true
+  },
+  {
+   "image_path": "jiaocaineedrop_jiaocai_needrop_en_1836.jpg",
+   "sha256": "0ea100919459285383d338457a53cffeba2d613030f094263df16d34f3c3583f",
+   "page_attribute": {
+    "data_source": "colorful_textbook",
+    "language": "simplified_chinese",
+    "layout": "double_column",
+    "special_issue": [
+     "colorful_backgroud"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": false,
+   "has_formula": false
+  },
+  {
+   "image_path": "jiaocaineedrop_jiaocai_needrop_en_1884.jpg",
+   "sha256": "030834a847026e3368497714382ae23c7bc0cff30fc5342fa4d635d20d7c42b2",
+   "page_attribute": {
+    "data_source": "colorful_textbook",
+    "language": "simplified_chinese",
+    "layout": "single_column",
+    "special_issue": [
+     "None"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": false,
+   "has_formula": false
+  },
+  {
+   "image_path": "jiaocaineedrop_jiaocai_needrop_en_2124.jpg",
+   "sha256": "c7a6c4651cd941f7759dd4a91650a6146c1be6cc029c7041da13b1a3389663dd",
+   "page_attribute": {
+    "data_source": "exam_paper",
+    "language": "en_ch_mixed",
+    "layout": "other_layout",
+    "special_issue": [
+     "table_full_line",
+     "table_horizontal",
+     "table_span"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": true,
+   "has_formula": false
+  },
+  {
+   "image_path": "jiaocaineedrop_jiaocai_needrop_en_2399.jpg",
+   "sha256": "eef6c21bb09527779db3f723a9ac60360d5456b76fb5094761dfbdc7eff64c68",
+   "page_attribute": {
+    "data_source": "colorful_textbook",
+    "language": "simplified_chinese",
+    "layout": "single_column",
+    "special_issue": [
+     "table_full_line",
+     "table_horizontal",
+     "table_span",
+     "table_with_formula",
+     "colorful_backgroud"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": true,
+   "has_formula": false
+  },
+  {
+   "image_path": "jiaocaineedrop_jiaocai_needrop_en_2449.jpg",
+   "sha256": "21ba21c653392e7864b27b628d52fb74938fa6c848b81cc039c9ae14e963f297",
+   "page_attribute": {
+    "data_source": "exam_paper",
+    "language": "simplified_chinese",
+    "layout": "double_column",
+    "special_issue": [
+     "table_full_line",
+     "table_horizontal",
+     "table_with_formula"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": true,
+   "has_formula": false
+  },
+  {
+   "image_path": "jiaocaineedrop_jiaocai_needrop_en_2554.jpg",
+   "sha256": "f84872ffaa357aa690c79d9482b2c55915f0cb020a000e76dde606fcc4fd77eb",
+   "page_attribute": {
+    "data_source": "exam_paper",
+    "language": "simplified_chinese",
+    "layout": "double_column",
+    "special_issue": [
+     "table_full_line",
+     "table_horizontal"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": true,
+   "has_formula": false
+  },
+  {
+   "image_path": "jiaocaineedrop_jiaocai_needrop_en_2991.jpg",
+   "sha256": "b1eacf24610e8f5f43b3cfe84b17c9bc23b81a6925a3969479b0292df5557e95",
+   "page_attribute": {
+    "data_source": "magazine",
+    "language": "simplified_chinese",
+    "layout": "other_layout",
+    "special_issue": [
+     "colorful_backgroud"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": false,
+   "has_formula": false
+  },
+  {
+   "image_path": "jiaocaineedrop_jiaocai_needrop_en_3146.jpg",
+   "sha256": "d3f0be5866fc5eb40aae5ba348cc0b97d2fb669623611b4f5324377b3de1c548",
+   "page_attribute": {
+    "data_source": "exam_paper",
+    "language": "simplified_chinese",
+    "layout": "single_column",
+    "special_issue": [
+     "table_full_line",
+     "table_horizontal"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": true,
+   "has_formula": false
+  },
+  {
+   "image_path": "jiaocaineedrop_jiaocai_needrop_en_546.jpg",
+   "sha256": "cfd9ed9d8756ee6eb63f7e1556577c91d0249d08bb3d882f2d8bf1a891336659",
+   "page_attribute": {
+    "data_source": "colorful_textbook",
+    "language": "simplified_chinese",
+    "layout": "other_layout",
+    "special_issue": [
+     "watermark"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": false,
+   "has_formula": true
+  },
+  {
+   "image_path": "jiaocaineedrop_jiaocai_needrop_en_693.jpg",
+   "sha256": "ab0b872b6bf05b4488e7214de333483d98bc760116adc3e7fbd4002a66342064",
+   "page_attribute": {
+    "data_source": "colorful_textbook",
+    "language": "simplified_chinese",
+    "layout": "1andmore_column",
+    "special_issue": [
+     "colorful_backgroud"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": false,
+   "has_formula": false
+  },
+  {
+   "image_path": "jiaocaineedrop_jiaocai_needrop_en_913.jpg",
+   "sha256": "ea3df293a181a05689c4a25b92626a3a743c8c4ae5122ae8df63c0ee9acc24c8",
+   "page_attribute": {
+    "data_source": "colorful_textbook",
+    "language": "simplified_chinese",
+    "layout": "double_column",
+    "special_issue": [
+     "fuzzy_scan",
+     "colorful_backgroud"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": false,
+   "has_formula": true
+  },
+  {
+   "image_path": "magazine_TheEconomist.2023.12.02_page_028.png",
+   "sha256": "7d7e9f47a70138a3eaa49ab49006cc24fda048d7298ea4fa19b127805b9e26a7",
+   "page_attribute": {
+    "data_source": "magazine",
+    "language": "english",
+    "layout": "other_layout",
+    "special_issue": [
+     "table_fewer_line",
+     "table_horizontal",
+     "table_span"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": false,
+   "has_formula": false
+  },
+  {
+   "image_path": "magazine_TheEconomist.2023.12.16_page_062.png",
+   "sha256": "2687dadaf67639462fad81d6d6a311dd249508bc3833d5c8df834abe3c769e28",
+   "page_attribute": {
+    "data_source": "magazine",
+    "language": "english",
+    "layout": "1andmore_column",
+    "special_issue": [
+     "None"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": false,
+   "has_formula": false
+  },
+  {
+   "image_path": "magazine_TheEconomist.2024.02.24_page_068.png",
+   "sha256": "bbcc998991b981e3b4fabed9794516ad905f7d01f8f79bb7c5c7260d97667de9",
+   "page_attribute": {
+    "data_source": "magazine",
+    "language": "english",
+    "layout": "three_column",
+    "special_issue": [
+     "None"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": false,
+   "has_formula": false
+  },
+  {
+   "image_path": "magazine_TheEconomist.2024.03.02_page_075.png",
+   "sha256": "7956a7221d6203c3e8904d063b9e5fc7589776359cf3a82e05366c642ad57024",
+   "page_attribute": {
+    "data_source": "magazine",
+    "language": "english",
+    "layout": "other_layout",
+    "special_issue": [
+     "None"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": false,
+   "has_formula": false
+  },
+  {
+   "image_path": "magazine_TheEconomist.2024.03.09_page_016.png",
+   "sha256": "2f525045c23916a3b4b48894bec7a3311e91e93f9cea098ba63af1092c1e3180",
+   "page_attribute": {
+    "data_source": "magazine",
+    "language": "english",
+    "layout": "other_layout",
+    "special_issue": [
+     "None"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": false,
+   "has_formula": false
+  },
+  {
+   "image_path": "magazine_TheEconomist.2024.03.09_page_029.png",
+   "sha256": "97f3d3a3c10caf447d583f17dfa3c2e293745b4f423dddf86a30886255fb31e0",
+   "page_attribute": {
+    "data_source": "magazine",
+    "language": "english",
+    "layout": "three_column",
+    "special_issue": [
+     "None"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": false,
+   "has_formula": false
+  },
+  {
+   "image_path": "newspaper_2a6b4fa088699701a6fa9ccecfb5c25d_9.jpg",
+   "sha256": "b5aff94116d8b095319b9c549483160cf6c069f55fe1b76c0a13c8f34319cc3b",
+   "page_attribute": {
+    "data_source": "newspaper",
+    "language": "english",
+    "layout": "three_column",
+    "special_issue": [],
+    "subset": "v1.5"
+   },
+   "has_table": false,
+   "has_formula": false
+  },
+  {
+   "image_path": "newspaper_5bba361b0a5ca11745edbef140e2a431_1.jpg",
+   "sha256": "54f5badd60764a7737d685e26930b2b5ae94184b04e7fa1601be6f365c84fa53",
+   "page_attribute": {
+    "data_source": "newspaper",
+    "language": "simplified_chinese",
+    "layout": "other_layout",
+    "special_issue": [],
+    "subset": "v1.5"
+   },
+   "has_table": false,
+   "has_formula": false
+  },
+  {
+   "image_path": "newspaper_7d8b25729455f1d061a95ec4269d72dc_1.jpg",
+   "sha256": "7a76e498bb58059657dc60fa529c45967494ab5f6bbba43ec20309cfc21c4413",
+   "page_attribute": {
+    "data_source": "newspaper",
+    "language": "english",
+    "layout": "three_column",
+    "special_issue": [],
+    "subset": "v1.5"
+   },
+   "has_table": false,
+   "has_formula": false
+  },
+  {
+   "image_path": "newspaper_fe5ed29024932fad071afc53807b16ba_1.jpg",
+   "sha256": "38ddc5fdc07dbc5824950f1371c1881113f10205bfb8903f85152a9e451ebbc1",
+   "page_attribute": {
+    "data_source": "newspaper",
+    "language": "english",
+    "layout": "three_column",
+    "special_issue": [],
+    "subset": "v1.5"
+   },
+   "has_table": false,
+   "has_formula": false
+  },
+  {
+   "image_path": "notes_1ba14cb325bc448f7201b20502ecf2b5_96.jpg",
+   "sha256": "19bfc9390b6009149e2980aaeb4295cba5a6f916f05fad30c3c655d7f9c1a465",
+   "page_attribute": {
+    "data_source": "note",
+    "language": "simplified_chinese",
+    "layout": "single_column",
+    "special_issue": [],
+    "subset": "v1.5"
+   },
+   "has_table": true,
+   "has_formula": false
+  },
+  {
+   "image_path": "notes_1ba14cb325bc448f7201b20502ecf2b5_99.jpg",
+   "sha256": "ebdd5d4cf0c71ae8fc21563cebdc4d72f1f51b782533a6cad5ee3f8158d30d81",
+   "page_attribute": {
+    "data_source": "note",
+    "language": "simplified_chinese",
+    "layout": "single_column",
+    "special_issue": [],
+    "subset": "v1.5"
+   },
+   "has_table": false,
+   "has_formula": false
+  },
+  {
+   "image_path": "notes_9e951846094758afac08c620144e3a76_9.jpg",
+   "sha256": "7a41c51bf9bef6a0a932368662194b317f37564c8d686622e4d8dc3d5a018ae7",
+   "page_attribute": {
+    "data_source": "note",
+    "language": "en_ch_mixed",
+    "layout": "single_column",
+    "special_issue": [],
+    "subset": "v1.5"
+   },
+   "has_table": false,
+   "has_formula": false
+  },
+  {
+   "image_path": "notes_f7f010b78016aeebd76e56d9283eb67f_25.jpg",
+   "sha256": "35ed4594723973cabc1536415d251c58b4bf44224bbf2e0b17895f0634ae249d",
+   "page_attribute": {
+    "data_source": "note",
+    "language": "en_ch_mixed",
+    "layout": "single_column",
+    "special_issue": [],
+    "subset": "v1.5"
+   },
+   "has_table": false,
+   "has_formula": false
+  },
+  {
+   "image_path": "notes_f7f010b78016aeebd76e56d9283eb67f_31.jpg",
+   "sha256": "da21df24fc8b138db7128bda6b9a97761652366a68a4875c178e49b13651ed56",
+   "page_attribute": {
+    "data_source": "note",
+    "language": "en_ch_mixed",
+    "layout": "single_column",
+    "special_issue": [],
+    "subset": "v1.5"
+   },
+   "has_table": false,
+   "has_formula": false
+  },
+  {
+   "image_path": "notes_f7f010b78016aeebd76e56d9283eb67f_51.jpg",
+   "sha256": "1df886bdd7ff88d4f1593c16a09cc1b3d8ec57b86444c5751e50b842388c92b5",
+   "page_attribute": {
+    "data_source": "note",
+    "language": "en_ch_mixed",
+    "layout": "single_column",
+    "special_issue": [],
+    "subset": "v1.5"
+   },
+   "has_table": false,
+   "has_formula": false
+  },
+  {
+   "image_path": "notes_f7f010b78016aeebd76e56d9283eb67f_92.jpg",
+   "sha256": "b9c3d2e75ccd6401c9c980c47542dbd40480ed2d724abc70d583c39cca3da493",
+   "page_attribute": {
+    "data_source": "note",
+    "language": "simplified_chinese",
+    "layout": "single_column",
+    "special_issue": [],
+    "subset": "v1.5"
+   },
+   "has_table": false,
+   "has_formula": false
+  },
+  {
+   "image_path": "page-0b772bee-71ec-4d4a-a406-d7691b1a6e86.png",
+   "sha256": "eed0dce4809c134fffdcc8da2c1810d1e178269e3bf7c8cd3701cc73a8cacff2",
+   "page_attribute": {
+    "data_source": "magazine",
+    "language": "other",
+    "layout": "other_layout",
+    "special_issue": [
+     "colorful_backgroud"
+    ],
+    "subset": "layout_hard"
+   },
+   "has_table": false,
+   "has_formula": false
+  },
+  {
+   "image_path": "page-14a6b411-9097-4eec-86da-92075868d243.png",
+   "sha256": "910cf8db3bf5b05fcf91430d096e5b2a78882733f248964d615d58ae8fb8b023",
+   "page_attribute": {
+    "data_source": "academic_literature",
+    "language": "english",
+    "layout": "double_column",
+    "special_issue": [],
+    "subset": "table_hard"
+   },
+   "has_table": true,
+   "has_formula": false
+  },
+  {
+   "image_path": "page-1f9a7efa-1d99-46c5-a2aa-48402d699f06.png",
+   "sha256": "8473a0c5cd857b4412978b8cd48dfa5ca1e61d93ad86549bef4eeccad34fec39",
+   "page_attribute": {
+    "data_source": "book",
+    "language": "english",
+    "layout": "single_column",
+    "special_issue": [],
+    "subset": "layout_hard"
+   },
+   "has_table": false,
+   "has_formula": false
+  },
+  {
+   "image_path": "page-27a46d41-49b5-4562-a546-6cbbafd23a81.png",
+   "sha256": "c29c3a1b3084226aade4142d2b9d5d7bd5e64042e31d3be623c177ee0ea8bdaf",
+   "page_attribute": {
+    "data_source": "book",
+    "language": "english",
+    "layout": "single_column",
+    "special_issue": [],
+    "subset": "equation_hard"
+   },
+   "has_table": false,
+   "has_formula": true
+  },
+  {
+   "image_path": "page-2ff22832-e343-46a7-b94f-47ed864ce486.png",
+   "sha256": "2a82c54d8fc27fd79b88fd6b3e2b56d154d8a3fc9b8ae73d97969df7a5b68600",
+   "page_attribute": {
+    "data_source": "research_report",
+    "language": "simplified_chinese",
+    "layout": "single_column",
+    "special_issue": [],
+    "subset": "table_hard"
+   },
+   "has_table": true,
+   "has_formula": false
+  },
+  {
+   "image_path": "page-39551bb3-1b65-4562-b258-1bc97898cdf9.png",
+   "sha256": "7fc30b3e16486f598217dba1c41683a99a2644f524256a947c93d399989b1d19",
+   "page_attribute": {
+    "data_source": "PPT2PDF",
+    "language": "simplified_chinese",
+    "layout": "other_layout",
+    "special_issue": [
+     "colorful_backgroud"
+    ],
+    "subset": "equation_hard"
+   },
+   "has_table": false,
+   "has_formula": true
+  },
+  {
+   "image_path": "page-3ce15378-6ffd-4f3c-9473-8b897451c770.png",
+   "sha256": "bd2954743dc7651f76a7772f4657900a63f96607247e7a760d3edcb3866694e0",
+   "page_attribute": {
+    "data_source": "academic_literature",
+    "language": "en_ch_mixed",
+    "layout": "single_column",
+    "special_issue": [
+     "with_watermark"
+    ],
+    "subset": "table_hard"
+   },
+   "has_table": true,
+   "has_formula": false
+  },
+  {
+   "image_path": "page-6486c98f-3fc3-4c8f-b35c-ce6005ecb876.png",
+   "sha256": "ca123d8a85eaa5d5208e17a19f814dbcb07a683772071bd7c9fafbe0165b3043",
+   "page_attribute": {
+    "data_source": "book",
+    "language": "english",
+    "layout": "single_column",
+    "special_issue": [],
+    "subset": "equation_hard"
+   },
+   "has_table": false,
+   "has_formula": true
+  },
+  {
+   "image_path": "page-658add0f-ce6e-4007-8a99-de47dbc92a57.png",
+   "sha256": "912f00a6bdbbad0a64fc342b75a0db7f2f709657cad3f87a11fff330c93b61cc",
+   "page_attribute": {
+    "data_source": "colorful_textbook",
+    "language": "en_ch_mixed",
+    "layout": "single_column",
+    "special_issue": [
+     "with_watermark"
+    ],
+    "subset": "layout_hard"
+   },
+   "has_table": false,
+   "has_formula": false
+  },
+  {
+   "image_path": "page-6788acda-bfb0-479c-bc2a-9b471ec2cc33.png",
+   "sha256": "9efeef314c352afaf077bf56547e9743d93e496dadbed3011f3998b033dbbc74",
+   "page_attribute": {
+    "data_source": "book",
+    "language": "simplified_chinese",
+    "layout": "other_layout",
+    "special_issue": [
+     "with_watermark"
+    ],
+    "subset": "layout_hard"
+   },
+   "has_table": false,
+   "has_formula": true
+  },
+  {
+   "image_path": "page-8f6792bd-b5e4-435e-b1b0-1b2daa3f7234.png",
+   "sha256": "33c95a984c3f22a6534c7fa003d12616fb7ac6344d19367fc00080507ec42ddd",
+   "page_attribute": {
+    "data_source": "colorful_textbook",
+    "language": "simplified_chinese",
+    "layout": "other_layout",
+    "special_issue": [
+     "text_O-shaped_wrap"
+    ],
+    "subset": "layout_hard"
+   },
+   "has_table": false,
+   "has_formula": true
+  },
+  {
+   "image_path": "page-91b20bf2-3ad5-41f4-b739-4cc4b18ab1eb.png",
+   "sha256": "9562b12305565f26e777f4cb4bb19bb19dc279af070e6fea7c7b54c9316e8fa5",
+   "page_attribute": {
+    "data_source": "academic_literature",
+    "language": "simplified_chinese",
+    "layout": "single_column",
+    "special_issue": [],
+    "subset": "table_hard"
+   },
+   "has_table": true,
+   "has_formula": false
+  },
+  {
+   "image_path": "page-9bcba6da-bdb0-4403-97cb-8874898ac8ab.png",
+   "sha256": "b5e4af2572323d5174d7e4ff33ae010d6e6929cd7c1a3c48b4f85a4d1330dd79",
+   "page_attribute": {
+    "data_source": "colorful_textbook",
+    "language": "simplified_chinese",
+    "layout": "single_column",
+    "special_issue": [],
+    "subset": "equation_hard"
+   },
+   "has_table": false,
+   "has_formula": false
+  },
+  {
+   "image_path": "page-9d14b692-a01c-45bd-9726-929bd3c4b726.png",
+   "sha256": "c39b7f467870b195f3203dae6b99ece581ee30871dafd6218825d00eb2d163f9",
+   "page_attribute": {
+    "data_source": "book",
+    "language": "simplified_chinese",
+    "layout": "single_column",
+    "special_issue": [
+     "transparent_pages"
+    ],
+    "subset": "layout_hard"
+   },
+   "has_table": false,
+   "has_formula": false
+  },
+  {
+   "image_path": "page-b527edec-3363-4d38-a390-2f3a307f2392.png",
+   "sha256": "008985ff47c6dd9780540830ec7e3cec403ebc90b07efdee45c7feb153f152e6",
+   "page_attribute": {
+    "data_source": "research_report",
+    "language": "simplified_chinese",
+    "layout": "single_column",
+    "special_issue": [],
+    "subset": "table_hard"
+   },
+   "has_table": true,
+   "has_formula": false
+  },
+  {
+   "image_path": "page-c7fec126-2adb-4094-8110-5d81a92e05b0.png",
+   "sha256": "e47cd1c7fe0140ede359eae80d78f8e6acf81699a3eb189aff0a96436cb4ef5d",
+   "page_attribute": {
+    "data_source": "academic_literature",
+    "language": "english",
+    "layout": "single_column",
+    "special_issue": [],
+    "subset": "equation_hard"
+   },
+   "has_table": false,
+   "has_formula": true
+  },
+  {
+   "image_path": "page-d0b2bb59-ce8e-4a1c-9ba1-a805606a477f.png",
+   "sha256": "9eb092c5f47397736fe2480449085aee039cddd252e26a25c3913abdf1e3ad88",
+   "page_attribute": {
+    "data_source": "research_report",
+    "language": "traditional_chinese",
+    "layout": "single_column",
+    "special_issue": [],
+    "subset": "layout_hard"
+   },
+   "has_table": true,
+   "has_formula": false
+  },
+  {
+   "image_path": "page-d5c82c0e-2a7d-4573-9dce-bff939504367.png",
+   "sha256": "8e7740c95c31cc94427d73a8006e5c94c1bc58f9d828692f901058ff9c7e7bf4",
+   "page_attribute": {
+    "data_source": "academic_literature",
+    "language": "english",
+    "layout": "single_column",
+    "special_issue": [],
+    "subset": "equation_hard"
+   },
+   "has_table": false,
+   "has_formula": true
+  },
+  {
+   "image_path": "page-d9cbe0d2-9aa5-4be4-8b43-e328e2bea931.png",
+   "sha256": "8db877269223cca3b266639d07ab32ac2e4e1bedbeaca1a779165fbfbe10ee0b",
+   "page_attribute": {
+    "data_source": "book",
+    "language": "simplified_chinese",
+    "layout": "single_column",
+    "special_issue": [],
+    "subset": "layout_hard"
+   },
+   "has_table": false,
+   "has_formula": false
+  },
+  {
+   "image_path": "page-e13fef95-c179-4a0f-94f9-1cc970aab788.png",
+   "sha256": "a1f63360628eb6703288ab59fb5a6a6dcc77caf6613bdc92c3f9db44ddb01922",
+   "page_attribute": {
+    "data_source": "academic_literature",
+    "language": "english",
+    "layout": "single_column",
+    "special_issue": [],
+    "subset": "equation_hard"
+   },
+   "has_table": false,
+   "has_formula": true
+  },
+  {
+   "image_path": "page-e9e8bc8e-e22d-4d1a-a3fb-5d175e5e4d70.png",
+   "sha256": "4248bdd7e9128b539ede8d0049f2d7025f07d4b533d5ff825c6c1c11b7aba227",
+   "page_attribute": {
+    "data_source": "academic_literature",
+    "language": "english",
+    "layout": "single_column",
+    "special_issue": [],
+    "subset": "equation_hard"
+   },
+   "has_table": false,
+   "has_formula": true
+  },
+  {
+   "image_path": "page-eff3dc3a-8d44-4c68-9c3a-55df4aaf1e36.png",
+   "sha256": "bb25a08dacf5bbd16904f98164e401ebd5d50d39ba57c15db2f4ffd8b02bdc95",
+   "page_attribute": {
+    "data_source": "academic_literature",
+    "language": "english",
+    "layout": "single_column",
+    "special_issue": [],
+    "subset": "table_hard"
+   },
+   "has_table": true,
+   "has_formula": false
+  },
+  {
+   "image_path": "page-f6b6cfb8-3bb5-4393-b3fb-70efef72aca5.png",
+   "sha256": "279254b2ef0d242ce1433938c646e4b35f6b1ff30a03ecd029274f96592ce93f",
+   "page_attribute": {
+    "data_source": "research_report",
+    "language": "simplified_chinese",
+    "layout": "single_column",
+    "special_issue": [],
+    "subset": "table_hard"
+   },
+   "has_table": true,
+   "has_formula": false
+  },
+  {
+   "image_path": "page-fd7003ba-9af2-4b60-8c45-1e2ac1c7f474.png",
+   "sha256": "9d4a673801a305ff3de65c047496a0d50108cfcae9ee923cd738c8d31fd3f1be",
+   "page_attribute": {
+    "data_source": "research_report",
+    "language": "traditional_chinese",
+    "layout": "single_column",
+    "special_issue": [],
+    "subset": "table_hard"
+   },
+   "has_table": true,
+   "has_formula": false
+  },
+  {
+   "image_path": "scihub_ijcac.2012040101.pdf_5.jpg",
+   "sha256": "9bbd23d6550a75052239b1c58db04e9fe4ff260044501398284a2d34a9d1c2ba",
+   "page_attribute": {
+    "data_source": "academic_literature",
+    "language": "english",
+    "layout": "1andmore_column",
+    "special_issue": [
+     "table_full_line",
+     "table_horizontal"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": true,
+   "has_formula": false
+  },
+  {
+   "image_path": "yanbaopptmerge_11eeaa31ab6171a9d1ea55aeb0b167e51bffeaa8a83a97cb5e2c3fb7963bf1bf.pdf_7.jpg",
+   "sha256": "f501710ec82d044bc1cbd9f03a1b0c7a0b97bc199f1aa5ae1f1adeac32105afc",
+   "page_attribute": {
+    "data_source": "research_report",
+    "language": "simplified_chinese",
+    "layout": "single_column",
+    "special_issue": [
+     "table_horizontal",
+     "table_omission_line"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": true,
+   "has_formula": false
+  },
+  {
+   "image_path": "yanbaopptmerge_3aa9b6677e17fd012b0a7a230b9f18db.pdf_1327.jpg",
+   "sha256": "58b806bbeaf78051ed6a4b32a54d335dcd32da2ad0e47b762faea63ee178d614",
+   "page_attribute": {
+    "data_source": "book",
+    "language": "english",
+    "layout": "single_column",
+    "special_issue": [
+     "table_full_line",
+     "table_horizontal",
+     "table_with_formula"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": true,
+   "has_formula": true
+  },
+  {
+   "image_path": "yanbaopptmerge_9081a70ff98b3e7d640660a9412c447d.pdf_1287.jpg",
+   "sha256": "d977045fd2d26873c81268f425bb3be86fc3b60ce0d10f12c91336f7940c1489",
+   "page_attribute": {
+    "data_source": "book",
+    "language": "english",
+    "layout": "three_column",
+    "special_issue": [
+     "None"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": false,
+   "has_formula": true
+  },
+  {
+   "image_path": "yanbaopptmerge_SE14.pdf_1.jpg",
+   "sha256": "f3ee3738b25b56996cde73680e3d6467ad04662a4ed07733953a1dd0d418c684",
+   "page_attribute": {
+    "data_source": "PPT2PDF",
+    "language": "english",
+    "layout": "single_column",
+    "special_issue": [
+     "colorful_backgroud"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": false,
+   "has_formula": false
+  },
+  {
+   "image_path": "yanbaopptmerge_yanbaoPPT_1685.jpg",
+   "sha256": "a8b7c369ace454b443ad6b581ddca6b82deeb41a6689e370ccf6fe339a3ea1a2",
+   "page_attribute": {
+    "data_source": "PPT2PDF",
+    "language": "simplified_chinese",
+    "layout": "single_column",
+    "special_issue": [
+     "colorful_backgroud"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": false,
+   "has_formula": false
+  },
+  {
+   "image_path": "yanbaopptmerge_yanbaoPPT_2545.jpg",
+   "sha256": "1aea9c9db31318536780ad03b25f57d869825aeaa440ac084a70f40dae5a9979",
+   "page_attribute": {
+    "data_source": "PPT2PDF",
+    "language": "simplified_chinese",
+    "layout": "single_column",
+    "special_issue": [
+     "colorful_backgroud"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": false,
+   "has_formula": false
+  },
+  {
+   "image_path": "yanbaopptmerge_yanbaoPPT_3125.jpg",
+   "sha256": "8ff8912bacc767b4f602ca9609af7d0f6fcaf2ca4f2fba20e6bcbc0bf6588b58",
+   "page_attribute": {
+    "data_source": "PPT2PDF",
+    "language": "simplified_chinese",
+    "layout": "single_column",
+    "special_issue": [
+     "colorful_backgroud"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": false,
+   "has_formula": false
+  },
+  {
+   "image_path": "yanbaopptmerge_yanbaoPPT_3215.jpg",
+   "sha256": "281075705e0901d26859b9573b069fa5d12fd8cb19a53468b7431fe07148376b",
+   "page_attribute": {
+    "data_source": "PPT2PDF",
+    "language": "simplified_chinese",
+    "layout": "single_column",
+    "special_issue": [
+     "colorful_backgroud"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": false,
+   "has_formula": false
+  },
+  {
+   "image_path": "yanbaopptmerge_yanbaoPPT_4310.jpg",
+   "sha256": "98870baf09eea5d6ac9bc71268be2bfaca1f2900fdc26aef9186da5c6630b8e6",
+   "page_attribute": {
+    "data_source": "PPT2PDF",
+    "language": "simplified_chinese",
+    "layout": "single_column",
+    "special_issue": [
+     "colorful_backgroud"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": false,
+   "has_formula": true
+  },
+  {
+   "image_path": "yanbaopptmerge_yanbaoPPT_4630.jpg",
+   "sha256": "6d82e324eae5be67d6cbbbc98950704b0a95dc02434711a596531b41072a3d87",
+   "page_attribute": {
+    "data_source": "PPT2PDF",
+    "language": "simplified_chinese",
+    "layout": "single_column",
+    "special_issue": [
+     "colorful_backgroud"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": false,
+   "has_formula": false
+  },
+  {
+   "image_path": "yanbaopptmerge_yanbaoPPT_5175.jpg",
+   "sha256": "5b5e6ac62026865e5eb48b252277270d31c1f540ab3e7d5cf8a475e0f86f71db",
+   "page_attribute": {
+    "data_source": "PPT2PDF",
+    "language": "simplified_chinese",
+    "layout": "single_column",
+    "special_issue": [
+     "colorful_backgroud"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": false,
+   "has_formula": false
+  },
+  {
+   "image_path": "yanbaopptmerge_yanbaoPPT_5300.jpg",
+   "sha256": "9e4e8a02ff5bd56c7bf623d31e7f13591ea68b8504c1fb136549847418261a82",
+   "page_attribute": {
+    "data_source": "PPT2PDF",
+    "language": "simplified_chinese",
+    "layout": "single_column",
+    "special_issue": [
+     "colorful_backgroud"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": false,
+   "has_formula": false
+  },
+  {
+   "image_path": "yanbaopptmerge_yanbaoPPT_5560.jpg",
+   "sha256": "e6c28040ea0f53d67bd31f2703be982ced7011ebd5436996a3f055485d4b16a3",
+   "page_attribute": {
+    "data_source": "PPT2PDF",
+    "language": "simplified_chinese",
+    "layout": "single_column",
+    "special_issue": [
+     "colorful_backgroud"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": false,
+   "has_formula": false
+  },
+  {
+   "image_path": "yanbaor2_864cbd5f0adeb98dea6cf7105cc8dfb272a9be974757633b2db8cf3f9a11c92b.pdf_40.jpg",
+   "sha256": "b3d9fb99f058951a634078e46b5dfe9523147afd447c0442e3169e765e549973",
+   "page_attribute": {
+    "data_source": "magazine",
+    "language": "simplified_chinese",
+    "layout": "double_column",
+    "special_issue": [
+     "colorful_backgroud"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": false,
+   "has_formula": false
+  },
+  {
+   "image_path": "yanbaor2_b5cf8249bdf8eebf7625f4b0e39ad38d684d7797ac7bf1617452cd0565ca28a2.pdf_29.jpg",
+   "sha256": "764a49e4998a98b7884bbcbc822c0cf9fba4d665c856e5f21440e4fabf706d64",
+   "page_attribute": {
+    "data_source": "book",
+    "language": "simplified_chinese",
+    "layout": "1andmore_column",
+    "special_issue": [
+     "None"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": false,
+   "has_formula": false
+  },
+  {
+   "image_path": "yanbaor2_c1ba77569ecdcc4e0ce5903a503f817fe347683a893426dc4acefd8b8770f047.pdf_9.jpg",
+   "sha256": "a6327004f9ba7dfb5fb0d62ec50241404e79689bfb1b514b45757df4083a5c51",
+   "page_attribute": {
+    "data_source": "book",
+    "language": "simplified_chinese",
+    "layout": "double_column",
+    "special_issue": [
+     "None"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": false,
+   "has_formula": false
+  },
+  {
+   "image_path": "yanbaor2_c23ab881b15885d295fd4ea93d0c36a058ba1a53a36574087ddd39df2811d34d.pdf_3.jpg",
+   "sha256": "8058b2e1e8493c867edcb8381c3a0df04f16d815f170f074d658226d98b88a11",
+   "page_attribute": {
+    "data_source": "magazine",
+    "language": "simplified_chinese",
+    "layout": "1andmore_column",
+    "special_issue": [
+     "None"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": false,
+   "has_formula": false
+  },
+  {
+   "image_path": "yanbaor2_ec10ef335b55af1612e6ab51b5ebdff506d496da9eb8c17c74fe2751661c22f7.pdf_1.jpg",
+   "sha256": "1d83116a6f047cd11c7f9fda019a4f3bbca5a0181330d915edd4354d36d9aa28",
+   "page_attribute": {
+    "data_source": "magazine",
+    "language": "simplified_chinese",
+    "layout": "other_layout",
+    "special_issue": [
+     "None"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": false,
+   "has_formula": false
+  },
+  {
+   "image_path": "yanbaor2_ey-icl-harnessing-the-power-of-data.pdf_13.jpg",
+   "sha256": "29da7ed23c482cfd5edf0182d0c915b37f71f385dc81e10f0a6ff63505bef975",
+   "page_attribute": {
+    "data_source": "magazine",
+    "language": "english",
+    "layout": "double_column",
+    "special_issue": [
+     "None"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": false,
+   "has_formula": false
+  },
+  {
+   "image_path": "yanbaor2_yanbaoPPT_469.jpg",
+   "sha256": "835478748f763bb18fda857d89ab784c62913588e3f49b79272ef77036325ada",
+   "page_attribute": {
+    "data_source": "book",
+    "language": "english",
+    "layout": "1andmore_column",
+    "special_issue": [
+     "None"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": false,
+   "has_formula": false
+  },
+  {
+   "image_path": "yanbaor2_yanbaoPPT_569.jpg",
+   "sha256": "558fca57623196a30f7d6a3f19c3fc516bc5a52e137cb772f5e8937d536c0d95",
+   "page_attribute": {
+    "data_source": "book",
+    "language": "simplified_chinese",
+    "layout": "single_column",
+    "special_issue": [
+     "table_full_line",
+     "table_horizontal",
+     "table_span"
+    ],
+    "subset": "v1.5"
+   },
+   "has_table": true,
+   "has_formula": false
+  }
+ ]
+}
