@@ -13,8 +13,8 @@ from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 from docvortex.analyzers.pdf import PDFTableRecoveryError, prepare_table_page, recover_table_region
-from docvortex.image import gray_image
 from docvortex.analyzers.pdf import project_table_text as project_ocr_table_text
+from docvortex.image import gray_image
 from docvortex.assets import encode_crop_as_webp_data_uri
 from docvortex.assets import image_size as _normalize_page_size
 from docvortex.assets import rotate_image_to_upright as _rotate_visual_block_image_to_upright
@@ -1070,13 +1070,11 @@ def _demote_wireless_dense_list_tables(
             table_bbox = _pending_medium_table_bbox(block, page_size)
             if table_bbox is None:
                 continue
-            x0, y0, x1, y1 = table_bbox
             angle = _normalize_visual_block_angle(block.get("angle", 0))
             if angle:
                 # 旋转表格的方向检测与竖排文本另有路径，收窄不碰。
                 continue
-            x0, y0, x1, y1 = table_bbox
-            crop = np_image[y0:y1, x0:x1]
+            crop = np_image[table_bbox[1] : table_bbox[3], table_bbox[0] : table_bbox[2]]
             if _is_wireless_dense_list(gray_image(crop)):
                 block["type"] = BlockType.INDEX
 
