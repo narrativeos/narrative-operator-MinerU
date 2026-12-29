@@ -967,6 +967,7 @@ def _trim_medium_table_html(html_code: Any) -> str:
 # 行数与行距取自 42 卷韵书索引段实测（每栏 22–40 行、行距一致），有框表格与
 # 韵图矩阵一律被表线或行距不齐挡在外面。
 _DEMOTE_LIST_MIN_HEIGHT = 120
+_DEMOTE_LIST_MIN_ASPECT = 3.0
 _DEMOTE_LIST_MIN_BANDS = 12
 _DEMOTE_LIST_MIN_BAND_HEIGHT = 6
 _DEMOTE_LIST_MAX_BAND_HEIGHT_RATIO = 0.05
@@ -1003,11 +1004,15 @@ def _is_wireless_dense_list(gray: np.ndarray) -> bool:
 
     双栏字典的栏体与多栏索引列在版面检测里都容易被判成表格，但这类页真正的
     需求是词目级行切分：结构识别会把相邻词目并格丢行。只有同时满足
-    「两向都无长表线」「行带数量多且行距规整」「行带覆盖大部分栏高」才收窄，
-    其余候选保持表格路由，宁可漏收不可误伤真实表格。
+    「窄高栏体（高宽比 ≥ 3）」「两向都无长表线」「行带数量多且行距规整」
+    「行带覆盖大部分栏高」才收窄，其余候选保持表格路由，宁可漏收不可误伤真实表格。
     """
     height, width = gray.shape
     if height < _DEMOTE_LIST_MIN_HEIGHT or width < 40:
+        return False
+    if height < _DEMOTE_LIST_MIN_ASPECT * width:
+        # 密排词目列表天然是窄高栏体（实测高宽比 3.3–5.4）；宽大的多行裁图更可能是
+        # 真实表格（OmniDocBench 子集实测 ≤ 2.0），一律保持表格路由。
         return False
     dark = gray < 160
     row_ink = dark.mean(axis=1)

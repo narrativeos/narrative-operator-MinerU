@@ -11,7 +11,7 @@ from mineru.types import BlockType
 
 def _dense_list_page(
     height: int = 620,
-    width: int = 420,
+    width: int = 140,
     bands: int = 30,
     pitch: int = 19,
     band_height: int = 10,
@@ -48,7 +48,7 @@ def test_wired_table_keeps_table_route() -> None:
     image = _dense_list_page()
     image[120:122, :] = 20
     image[320:322, :] = 20
-    image[:, 200:202] = 20
+    image[:, 60:62] = 20
     blocks = [_table_block([0.05, 0.03, 0.95, 0.97])]
     tables._demote_wireless_dense_list_tables([blocks], [image])
     assert blocks[0]["type"] == BlockType.TABLE
@@ -70,7 +70,15 @@ def test_sparse_irregular_content_keeps_table_route() -> None:
 
 def test_tiny_crop_keeps_table_route() -> None:
     """低于收窄下限的小裁图不做行带分析。"""
-    image = _dense_list_page(height=100, width=200, bands=4, pitch=19)
+    image = _dense_list_page(height=100, width=120, bands=4, pitch=19)
+    blocks = [_table_block([0.05, 0.03, 0.95, 0.97])]
+    tables._demote_wireless_dense_list_tables([blocks], [image])
+    assert blocks[0]["type"] == BlockType.TABLE
+
+
+def test_wide_dense_table_keeps_table_route() -> None:
+    """宽大的多行密排裁图（高宽比 < 3）更像真实表格，不降级。"""
+    image = _dense_list_page(width=420)
     blocks = [_table_block([0.05, 0.03, 0.95, 0.97])]
     tables._demote_wireless_dense_list_tables([blocks], [image])
     assert blocks[0]["type"] == BlockType.TABLE
