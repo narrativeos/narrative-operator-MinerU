@@ -1,0 +1,73 @@
+{
+ "benchmark": {
+  "name": "OmniDocBench",
+  "version": "v1.7",
+  "source": "HuggingFace opendatalab/OmniDocBench",
+  "hf_commit": "aa1ee96d106dbe53d0ae59474d75c6e6d9b53fec",
+  "gt_sha256": "a45cd84b04ad8b793e775089640e6b681209abea33ead54c1828ddca35fae496",
+  "overall_formula": "(1 - text_edit) * 100 + table_teds + formula_cdm) / 3"
+ },
+ "leaderboard": {
+  "note": "官方榜 MinerU-Pipeline 行（OmniDocBench README 榜单，2026-12 更新），全量 1651 页、无 filter、quick_match 口径",
+  "scope": "full (1651 pages)",
+  "scores": {
+   "overall": 86.47,
+   "text_edit": 0.055,
+   "table_teds": 81.88,
+   "formula_cdm": 83.07,
+   "reading_order_edit": 0.153
+  }
+ },
+ "reproduced": {
+  "note": "同口径复测：全量 1651 页、无 filter、quick_match、omnidocbench-eval @ ae0617a（main, 2026-12）",
+  "date": "2026-12-16",
+  "host": "192.168.1.100 jiulu-GPU（2×RTX 3090；ONNX WebGPU/Vulkan ×2 进程 + CPU ×4 分片）",
+  "pipeline": {
+   "name": "MinerU (narrative-operator fork)",
+   "version": "4.4.4+narrative",
+   "commit": "679fde79cde94c9776120d6ab958834bfb5acbc3",
+   "tier": "basic"
+  },
+  "eval": {
+   "repo": "opendatalab/OmniDocBench main",
+   "commit": "ae0617a6d15daadc7f80ccb26dfee7f25503bca3"
+  },
+  "scope": "full (1651 pages)",
+  "match_method": "quick_match",
+  "scores": {
+   "overall": 88.5212,
+   "text_edit": 0.0506,
+   "table_teds": 78.8937,
+   "formula_cdm": 91.7283,
+   "reading_order_edit": 0.1522
+  },
+  "delta_vs_leaderboard": {
+   "overall": 2.05,
+   "text_edit": -0.0044,
+   "table_teds": -2.99,
+   "formula_cdm": 8.66,
+   "reading_order_edit": -0.0008,
+   "reading": "未逐项对上 86.47：CDM +8.66 与 TEDS −2.99 主导差异。评测器口径差异（我们的 main@ae0617a 比榜单提交时点的评测代码新：Hybrid matching、CDM 渲染 paper-size 重试、CJK 修复）与解析链版本差（4.4.4+narrative vs 榜单提交所用 pipeline）都在口径差清单内；回归门以本复测为自洽基准，不追榜面绝对值"
+  }
+ },
+ "gate_baseline": {
+  "note": "CI 抽查子集回归基准：同环境、同评测器对冻结 126 页子集的复测分。门禁判定 = 分项 ≥ 此值 − 容忍度",
+  "date": "2026-12-16",
+  "host": "192.168.1.100 jiulu-GPU（同上）",
+  "pipeline": {
+   "name": "MinerU (narrative-operator fork)",
+   "version": "4.4.4+narrative",
+   "commit": "679fde79cde94c9776120d6ab958834bfb5acbc3",
+   "tier": "basic"
+  },
+  "scope": "subset (126 pages, seed=20261216)",
+  "match_method": "quick_match",
+  "scores": {
+   "overall": 89.8203,
+   "text_edit": 0.053,
+   "table_teds": 84.5391,
+   "formula_cdm": 90.223,
+   "reading_order_edit": 0.1745
+  }
+ }
+}

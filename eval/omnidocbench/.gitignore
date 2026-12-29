@@ -1,0 +1,4 @@
+# 评测资产与产物不入库：GT 42MB + 图像 ~900MB + 预测/结果目录。
+# 复现入口：download_assets.py（GT+图像）与 run_eval.py（预测+打分）。
+data/
+omnidocbench/

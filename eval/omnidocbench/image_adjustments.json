@@ -1,0 +1,80 @@
+{
+ "name": "OmniDocBench v1.7 image adjustments",
+ "recorded_at": "2026-12-16T19:54:54+0800",
+ "reason": "4 页扫描图超过 docvortex 单片像素预算（_MAX_MONOLITHIC_PIXELS=80M 且宽 >8192 走非流式整图路径，无配置面可调），按预算内缩放后解析，其余页不受影响。",
+ "constraint": {
+  "max_width_px": 8192,
+  "max_pixels": 78000000,
+  "upstream_constants": {
+   "_MAX_MONOLITHIC_PIXELS": 80000000,
+   "_STREAMING_MAX_WIDTH": 8192
+  }
+ },
+ "pages": [
+  {
+   "image_path": "jiaocaineedrop_jiaocai_needrop_en_2263.jpg",
+   "original_size": [
+    11112,
+    7925
+   ],
+   "original_pixels": 88062600,
+   "original_sha256": null,
+   "adjusted_size": [
+    8192,
+    5842
+   ],
+   "adjusted_pixels": 47857664,
+   "adjusted_sha256": "a0189d599a053fdecccbcdad10a1171e55eff0445e28ed3749fbfb2bd55437fc",
+   "scale": 0.737221
+  },
+  {
+   "image_path": "jiaocaineedrop_jiaocai_needrop_en_2374.jpg",
+   "original_size": [
+    11112,
+    7925
+   ],
+   "original_pixels": 88062600,
+   "original_sha256": null,
+   "adjusted_size": [
+    8192,
+    5842
+   ],
+   "adjusted_pixels": 47857664,
+   "adjusted_sha256": "c13cdb0222f14fbbf34bc797311dda12912a9c92a40c36e75338ffa22176ee02",
+   "scale": 0.737221
+  },
+  {
+   "image_path": "jiaocaineedrop_jiaocai_needrop_en_3222.jpg",
+   "original_size": [
+    10142,
+    14342
+   ],
+   "original_pixels": 145456564,
+   "original_sha256": null,
+   "adjusted_size": [
+    7427,
+    10502
+   ],
+   "adjusted_pixels": 77998354,
+   "adjusted_sha256": "0c0ddd3c26513ea487293c48663363cdd0162bb326d7cdbe0ae554f3554629d6",
+   "scale": 0.732286
+  },
+  {
+   "image_path": "jiaocaineedrop_jiaocai_needrop_en_3341.jpg",
+   "original_size": [
+    11112,
+    7925
+   ],
+   "original_pixels": 88062600,
+   "original_sha256": null,
+   "adjusted_size": [
+    8192,
+    5842
+   ],
+   "adjusted_pixels": 47857664,
+   "adjusted_sha256": "d383f0cebd30d0dbfff2d4e48beafd7fc32334e3ca3cb73ea28e94df11b8b771",
+   "scale": 0.737221
+  }
+ ],
+ "note": "入库口径记录；运行时副本在 data/image_adjustments.json（data/ 不入库）。assets_lock.json 已同步为缩放后 sha。"
+}
