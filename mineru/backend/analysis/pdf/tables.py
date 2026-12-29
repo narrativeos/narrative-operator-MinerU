@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 from docvortex.analyzers.pdf import PDFTableRecoveryError, prepare_table_page, recover_table_region
+from docvortex.image import gray_image
 from docvortex.analyzers.pdf import project_table_text as project_ocr_table_text
 from docvortex.assets import encode_crop_as_webp_data_uri
 from docvortex.assets import image_size as _normalize_page_size
@@ -962,6 +963,123 @@ def _trim_medium_table_html(html_code: Any) -> str:
     return stripped_html
 
 
+# 双栏字典式词目列表的路由收窄阈值：无表线、等距密排行带才可降级回文本行切分。
+# 行数与行距取自 42 卷韵书索引段实测（每栏 22–40 行、行距一致），有框表格与
+# 韵图矩阵一律被表线或行距不齐挡在外面。
+_DEMOTE_LIST_MIN_HEIGHT = 120
+_DEMOTE_LIST_MIN_BANDS = 12
+_DEMOTE_LIST_MIN_BAND_HEIGHT = 6
+_DEMOTE_LIST_MAX_BAND_HEIGHT_RATIO = 0.05
+_DEMOTE_LIST_MIN_COVERAGE = 0.40
+_DEMOTE_LIST_WIRE_H_INK = 0.80
+_DEMOTE_LIST_MAX_WIRE_H_RUN = 4
+_DEMOTE_LIST_MAX_WIRE_H_RUNS = 2
+_DEMOTE_LIST_WIRE_V_INK = 0.80
+_DEMOTE_LIST_MAX_WIRE_V_COLS = 0
+_DEMOTE_LIST_BAND_OUTLIER_RATIO = 0.20
+_DEMOTE_LIST_BAND_OUTLIER_FACTOR = 1.9
+_DEMOTE_LIST_GAP_OUTLIER_RATIO = 0.25
+_DEMOTE_LIST_GAP_OUTLIER_FACTOR = 3.0
+_DEMOTE_LIST_MAX_MED_GAP_FACTOR = 2.5
+
+
+def _long_runs(mask: np.ndarray) -> list[int]:
+    """返回布尔向量中各连续 True 段的长度。"""
+    lengths: list[int] = []
+    start = None
+    for index, value in enumerate(mask):
+        if value and start is None:
+            start = index
+        elif not value and start is not None:
+            lengths.append(index - start)
+            start = None
+    if start is not None:
+        lengths.append(len(mask) - start)
+    return lengths
+
+
+def _is_wireless_dense_list(gray: np.ndarray) -> bool:
+    """判断表格裁图是否为无表线、等距密排的文本行带列表。
+
+    双栏字典的栏体与多栏索引列在版面检测里都容易被判成表格，但这类页真正的
+    需求是词目级行切分：结构识别会把相邻词目并格丢行。只有同时满足
+    「两向都无长表线」「行带数量多且行距规整」「行带覆盖大部分栏高」才收窄，
+    其余候选保持表格路由，宁可漏收不可误伤真实表格。
+    """
+    height, width = gray.shape
+    if height < _DEMOTE_LIST_MIN_HEIGHT or width < 40:
+        return False
+    dark = gray < 160
+    row_ink = dark.mean(axis=1)
+    col_ink = dark.mean(axis=0)
+
+    # 横线是细而全宽的暗行；竖线是几乎全高的暗列。两者任一出现都说明有表格骨架；
+    # 密排文本行/列的墨迹覆盖率到不了阈值，不会误判为表线。
+    wire_h_runs = [length for length in _long_runs(row_ink >= _DEMOTE_LIST_WIRE_H_INK) if length <= _DEMOTE_LIST_MAX_WIRE_H_RUN]
+    if len(wire_h_runs) > _DEMOTE_LIST_MAX_WIRE_H_RUNS:
+        return False
+    if int((col_ink >= _DEMOTE_LIST_WIRE_V_INK).sum()) > _DEMOTE_LIST_MAX_WIRE_V_COLS:
+        return False
+
+    active = row_ink >= 0.01
+    bands = [(start, length) for start, length in zip(_band_starts(active), _long_runs(active), strict=True) if length >= 3]
+    if len(bands) < _DEMOTE_LIST_MIN_BANDS:
+        return False
+    heights = np.asarray([length for _, length in bands], dtype=float)
+    median_height = float(np.median(heights))
+    if not _DEMOTE_LIST_MIN_BAND_HEIGHT <= median_height <= _DEMOTE_LIST_MAX_BAND_HEIGHT_RATIO * height:
+        return False
+    if float(heights.sum()) < _DEMOTE_LIST_MIN_COVERAGE * height:
+        return False
+    if float((heights > _DEMOTE_LIST_BAND_OUTLIER_FACTOR * median_height).mean()) > _DEMOTE_LIST_BAND_OUTLIER_RATIO:
+        return False
+
+    gaps = np.asarray([bands[k + 1][0] - (bands[k][0] + bands[k][1]) for k in range(len(bands) - 1)], dtype=float)
+    median_gap = float(np.median(gaps))
+    if median_gap > _DEMOTE_LIST_MAX_MED_GAP_FACTOR * median_height:
+        return False
+    if float((gaps > _DEMOTE_LIST_GAP_OUTLIER_FACTOR * max(median_gap, 1.0)).mean()) > _DEMOTE_LIST_GAP_OUTLIER_RATIO:
+        return False
+    return True
+
+
+def _band_starts(active: np.ndarray) -> list[int]:
+    """返回连续 True 段的起点下标，与 `_long_runs` 一一对应。"""
+    starts: list[int] = []
+    for index in range(len(active)):
+        if active[index] and (index == 0 or not active[index - 1]):
+            starts.append(index)
+    return starts
+
+
+def _demote_wireless_dense_list_tables(
+    model_list: list[list[dict[str, Any]]],
+    np_images: list[np.ndarray],
+) -> None:
+    """把无表线密排词目列表从表格路由收窄回文本行切分。
+
+    只在 Basic 的表格识别入口执行：待识别表格裁图满足密排行带证据时改标为
+    text，交给既有 OCR 文本行路径逐词目切行；有表线、行距不齐或带图
+    表的候选原样保留表格路由。
+    """
+    for page_model_list, np_image in zip(model_list, np_images, strict=True):
+        image_h, image_w = np_image.shape[:2]
+        page_size = (image_w, image_h)
+        for block in page_model_list:
+            table_bbox = _pending_medium_table_bbox(block, page_size)
+            if table_bbox is None:
+                continue
+            x0, y0, x1, y1 = table_bbox
+            angle = _normalize_visual_block_angle(block.get("angle", 0))
+            if angle:
+                # 旋转表格的方向检测与竖排文本另有路径，收窄不碰。
+                continue
+            x0, y0, x1, y1 = table_bbox
+            crop = np_image[y0:y1, x0:x1]
+            if _is_wireless_dense_list(gray_image(crop)):
+                block["type"] = BlockType.TEXT
+
+
 def _apply_medium_table_recognition(
     local_model_context: HybridLocalModelContext,
     model_list: list[list[dict[str, Any]]],
@@ -970,6 +1088,7 @@ def _apply_medium_table_recognition(
     table_detections: TableDetections | None = None,
 ) -> None:
     """基于共享 OCR 和物理格证据选择 UNet 或 LynxTSR，只有不确定的表格才双跑。"""
+    _demote_wireless_dense_list_tables(model_list, np_images)
     table_tasks = _collect_medium_table_tasks(model_list, inline_formula_list, np_images, table_detections)
     if table_tasks:
         _recognize_medium_tables(local_model_context, table_tasks)
