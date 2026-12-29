@@ -1056,11 +1056,12 @@ def _demote_wireless_dense_list_tables(
     model_list: list[list[dict[str, Any]]],
     np_images: list[np.ndarray],
 ) -> None:
-    """把无表线密排词目列表从表格路由收窄回文本行切分。
+    """把无表线密排词目列表从表格路由收窄回目录行切分。
 
     只在 Basic 的表格识别入口执行：待识别表格裁图满足密排行带证据时改标为
-    text，交给既有 OCR 文本行路径逐词目切行；有表线、行距不齐或带图
-    表的候选原样保留表格路由。
+    index（目录/索引块），交给既有 OCR 文本行路径逐词目切行并保留换行；
+    有表线、行距不齐或带图表的候选原样保留表格路由。text 会把多行折叠成
+    连续正文，只有 index 按行保留换行，所以收窄目标是 index 而不是 text。
     """
     for page_model_list, np_image in zip(model_list, np_images, strict=True):
         image_h, image_w = np_image.shape[:2]
@@ -1077,7 +1078,7 @@ def _demote_wireless_dense_list_tables(
             x0, y0, x1, y1 = table_bbox
             crop = np_image[y0:y1, x0:x1]
             if _is_wireless_dense_list(gray_image(crop)):
-                block["type"] = BlockType.TEXT
+                block["type"] = BlockType.INDEX
 
 
 def _apply_medium_table_recognition(

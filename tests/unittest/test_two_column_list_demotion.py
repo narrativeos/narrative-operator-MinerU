@@ -36,11 +36,11 @@ def _table_block(bbox: list[float], angle: int = 0) -> dict:
 
 
 def test_dense_wireless_list_is_demoted_to_text() -> None:
-    """无表线、等距密排的待识别表格收窄回文本行切分。"""
+    """无表线、等距密排的待识别表格收窄回目录行切分。"""
     image = _dense_list_page()
     blocks = [_table_block([0.05, 0.03, 0.95, 0.97])]
     tables._demote_wireless_dense_list_tables([blocks], [image])
-    assert blocks[0]["type"] == BlockType.TEXT
+    assert blocks[0]["type"] == BlockType.INDEX
 
 
 def test_wired_table_keeps_table_route() -> None:
@@ -98,4 +98,4 @@ def test_all_demoted_leaves_recognition_without_tasks() -> None:
     image = _dense_list_page()
     blocks = [_table_block([0.05, 0.03, 0.48, 0.97]), _table_block([0.52, 0.03, 0.95, 0.97])]
     tables._apply_medium_table_recognition(None, [blocks], [[]], [image])
-    assert all(block["type"] == BlockType.TEXT for block in blocks)
+    assert all(block["type"] == BlockType.INDEX for block in blocks)
